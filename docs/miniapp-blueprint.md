@@ -1,6 +1,6 @@
 # MiniApp 平台蓝图：定位、功能、接口与引擎升级
 
-> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**。
+> 快照：2026-12-09，分支 `feature/interior-design-miniapp`，schema **v56**。
 >
 > 角色：本文是 MiniApp 的**总纲**，合并「定位 / 功能 / 人机双表面接口 / 引擎升级 / 路线图」。
 > 现状细节以 [MiniApp 功能与架构现状](./miniapp-overview.md) 为准；产品取舍以 [MiniApp 产品定位与路线图](./miniapp-product-plan.md) 为准；引擎细节以 [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md) 为准。
@@ -100,12 +100,12 @@
 | 界面 | 能力清单 | ✅ | 14 个能力位，13 执行 + 1 预留 |
 | 界面 | 双层沙箱 + CSP + WebRTC 冻结 | ✅ | 写入校验 + wrapper + opaque origin |
 | 界面 | 2D/2.5D 渲染 | ✅ | HTML/SVG/Canvas；装修页已有轴测 |
-| 界面 | 3D / 跨端渲染档位 | ⛔ | 见 §5，规划中 |
+| 界面 | 3D / 跨端渲染档位 | ◐ | render profile + 档位回退已落地；设备矩阵/性能签收待做 |
 | **协作** | ACL / 协作者 / 交接 / 删除守卫 | ✅ | view / edit_data / edit_structure |
 | 协作 | 身份 v3：成员/guest/邀请/加入码 | ✅ | `authorize()`、行级 PII、host policy |
 | 协作 | IM 身份绑定 / `/link` | ✅ | `account_key` + `sender_id`、ToolScope |
 | **发布** | 只读公开链接 + 快照 | ✅ | token hash、OG/分享图、PII 脱敏、限流 |
-| 发布 | 公开看板 | ⛔ | 仅个人看板 |
+| 发布 | 公开看板 | ✅ | share token hash、`/api/public/boards/{token}`、`/p/board/{token}` |
 | 发布 | 公开填报/匿名写入 | ⛔ | P3 |
 | **AI** | 页面助手（只读工具 + 图表） | ✅ | SSE、历史、引用行 |
 | AI | 一次性文本生成 | ✅ | `ai.generate`、owner 额度 |
@@ -131,7 +131,7 @@
 
 ### 2.2 关键数字
 
-- 49 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由。
+- 49 个 `app_*` Agent 工具；约 164 个 MiniApp 相关 HTTP 路由。
 - 页面 SDK 24 个顶层方法；`service(name)` 8 个子方法；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间。
 - 14 个能力位：13 个执行 + 1 个预留（`schedules.manage`）。
 - 8 个系统模板；3 个 AI 任务类型。
@@ -157,7 +157,7 @@
 | 版本历史 / diff / 灰度 | 只有上一版 HTML，生产治理不足 | 发布治理 |
 | 实时 push / event→agent | 5 秒轮询；事件无法触发 Agent | 事件/运行时 |
 | 渲染档位 / 3D | ◐ 档位与 3D-lite 已落地；WebGPU/物理/异步作业待做 | 引擎 |
-| 公开看板 / Bundle v2 / 公开填报 | 分发与迁移不完整 | 路线图 |
+| 公开填报 / Bundle v2 CLI / 外部服务 promote | 分发链路已通，运维与命令行人机接口仍缺 | 路线图 |
 | 云端市场 / 插件生态 | 只有模板 + HTTP extension | 生态 |
 | 按应用选模型 | AI 固定 owning agent 默认模型 | AI |
 | 本地存储 / 离线 | 页面状态只能回写服务端 | UX/运行时 |
@@ -348,20 +348,21 @@ OctopOS 代理的是**能力与编排**，不是应用本身：
 | `app_render_3d` | 异步 3D 渲染作业（validate/preview/write_scene 已落地） |
 | `app_subscribe_event` / `app_create_trigger` | 事件 → Agent 任务 |
 
-### 4.6 HTTP API（约 156 条）
+### 4.6 HTTP API（约 164 条）
 
 | 分组 | 数量 | 代表路径 |
 |---|---:|---|
-| 应用 | ~108 | `/api/apps`、`/apps/{id}/rows`、`/schema`、`/publication`、`/sources`、`/schedules`、`/tasks`、`/services`、`/ingress`、`/webhooks` |
+| 应用 | ~115 | `/api/apps`、`/apps/{id}/rows`、`/schema`、`/publication`、`/sources`、`/schedules`、`/tasks`、`/services`、`/ingress`、`/webhooks`、`/bundle` |
 | 成员/邀请/加入码 | 16 | `/apps/{id}/members`、`/invites`、`/join-codes` |
 | Guest 门户 | 7 | `/guest/apps`、`/guest/session/refresh` |
 | 访问申请 | 4 | `/apps/access-requests` |
 | 认证链接 | 2 | `/auth/app-access/preview|exchange` |
 | IM 绑定 / `/link` | 4 | `/auth/channel-bindings`、`/apps/{id}/link-code` |
 | 宿主策略 | 2 | `/agents/{id}/external-sharing` |
-| 看板 | 6 | `/api/boards`、`/boards/{id}/layout` |
+| 看板 | 9 | `/api/boards`、`/boards/{id}/layout`、`/boards/{id}/share` |
 | 游戏 | 2 | `/apps/{id}/game-sessions`、`/game-sessions/{token}/results` |
 | 公开面 | 6 | `/api/public/apps/{token}`、`/rows`、`/assets`、`/share.png`、`/p/{token}` |
+| 公开看板 | 1 + 页面 | `/api/public/boards/{token}`、`/p/board/{token}` |
 
 规划新增：
 
@@ -531,7 +532,7 @@ Human Surface (canvas/HTML)  +  Agent Surface (preview/validate/render)
 
 > 2026-12-05 重排。执行顺序以 §6.1 的四阶段为准；「Now / Next / Later」保留为长期分层，不再作为排期表。
 >
-> 现状速览：引擎 P0 ✅；引擎 P1 ◐（Form B 评估、设备矩阵/性能签收待做）；AI 任务 ✅；AI 预算/成本 ◐；公开看板/Bundle v2 ⛔/◐。细节以 [MiniApp 功能与架构现状](./miniapp-overview.md) 的 2026-12-05 增量为准。
+> 现状速览：引擎 P0 ✅；引擎 P1 ◐（Form B 评估、设备矩阵/性能签收待做）；AI 任务 ✅；AI 预算/成本 ◐；公开看板 ✅；Bundle v2 API ✅（CLI 待做）。细节以 [MiniApp 功能与架构现状](./miniapp-overview.md) 的 2026-12-09 增量为准。
 
 ### 6.1 当前四阶段
 
@@ -539,7 +540,7 @@ Human Surface (canvas/HTML)  +  Agent Surface (preview/validate/render)
 |---|---:|---|---|---|
 | **0 收口** | 1–2 周 | 当前分支可验收 | 3D 端到端、性能/回退、CSP/公开链接 parity、AI 预算缺口清单、旧 P0 回归 | 定向测试绿 + 无 CSP 放宽 |
 | **1 标杆** | 4–6 周 | 装修 + AI 闭环 | Form B 评估、Agent 生成/校验/截图、AI S1/S2、任务 UI/通知 | PC 60fps / 移动 30fps + 低端回退 |
-| **2 分发** | 6–8 周 | 从工具到产品 | Bundle v2、公开看板、IM 认证链接、外部服务 promote、事件/调度收口 | 跨主机导入导出 + 公开面安全评审 |
+| **2 分发** | 6–8 周 | 从工具到产品 | Bundle v2、公开看板、IM 认证链接、外部服务 promote、事件/调度收口（Bundle v2 API/公开看板/IM 链接已于 2026-12-09 落地；CLI 与 promote 待做） | 跨主机导入导出 + 公开面安全评审 |
 | **3 生态** | 触发式 | 互操作 | Dimina PoC、Taro/uni-app 适配、MCP 门面、市场 | 外部需求 + 法务/安全评审 |
 
 \* 按 2 后端 + 1 前端估算；以 Gate 为准，不以日历为准。阶段 3 不进入主线排期。
@@ -550,7 +551,7 @@ Human Surface (canvas/HTML)  +  Agent Surface (preview/validate/render)
 |---|---|---|---|
 | **Now** | 应用模型 + 产物 + 治理 | App Contract + Action Executor；Artifact/Media Service v1；版本历史 + JS 错误 + 基础指标；per-user scopes/能力申请；跨端基线 | ✅/◐ |
 | **Next** | 双表面 + 3D-lite | Chat ↔ App action/artifact bridge；event→Agent；3D-lite；host KV/share/notification；TS SDK/组件/scene 校验 | ◐ |
-| **Later** | 平台化 | WebGPU/物理/LOD/异步 3D 作业；插件/市场/Bundle v2/MCP 门面；公开看板/公开填报；云函数/workflow（按需） | ⛔/◐ |
+| **Later** | 平台化 | WebGPU/物理/LOD/异步 3D 作业；插件/市场/MCP 门面；公开填报；云函数/workflow（按需）；Bundle v2 CLI/promote | ⛔/◐ |
 | **不做** | 避免偏离 | 支付/广告/直播/社交关系；NFC/蓝牙/全量传感器；原生小程序运行时；多页/BI/逐帧剪辑；每应用引擎/原生二进制 | — |
 
 ### 6.3 依赖
@@ -569,7 +570,7 @@ Human Surface (canvas/HTML)  +  Agent Surface (preview/validate/render)
 |---|---|
 | 阶段 0 | 定向测试绿；无 CSP 放宽；3D 端到端与公开链接 parity |
 | 阶段 1 | 装修 PC 60fps / 移动 30fps；低端回退 2.5D；AI 任务有预算/审计；Form B 结论 |
-| 阶段 2 | Bundle v2 round-trip；公开看板快照/撤销/限流；事件重复投递幂等 |
+| 阶段 2 | Bundle v2 round-trip（API 已通过）；公开看板快照/撤销/限流（已通过）；事件重复投递幂等；CLI/promote 待补 |
 | 阶段 3 | 外部需求 + 法务/安全评审；不改变 HTML 契约 |
 
 ---
@@ -626,6 +627,7 @@ Human Surface (canvas/HTML)  +  Agent Surface (preview/validate/render)
 | [MiniApp 平台蓝图](./miniapp-blueprint.md)（本文） | 总纲：定位/功能/接口/引擎/路线图 |
 | [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md) | 跨端渲染、3D、宿主 runtime、资产、PR 拆分 |
 | [MiniApp 真机测试方案](./miniapp-device-test-plan.md) | 设备矩阵、真机用例、调试度量与 Gate 1 记录表 |
+| [MiniApp 修复任务完成状态](./miniapp-fix-status.md) | 本轮修复、2A/2A.1/2A.2 完成项与未闭环索引 |
 | [MiniApp 开源容器/跨端框架调研](./miniapp-oss-engine-survey.md) | 外部方案对比与选型建议；结论是不替换 HTML 运行时 |
 | [MiniApp AI-native 增强开发计划](./miniapp-ai-native-plan.md) | AI 任务、预算、用量归因 |
 | [MiniApp 实施落地计划](./miniapp-implementation-plan.md) | 收敛项、数据所有权、执行顺序 |

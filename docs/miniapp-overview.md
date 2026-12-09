@@ -1,10 +1,12 @@
 # MiniApp 功能与架构现状
 
-> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**（049–055 已应用；2026-11-24 基线 v52 + 12-05/12-06 增量）；PR-11/12 已实现并部署（commit `f46f7a1c`）。
+> 快照：2026-12-09，分支 `feature/interior-design-miniapp`，schema **v56**（049–056 已应用；2026-11-24 基线 v52 + 12-05/12-06/12-09 增量）；PR-11/12 已实现并部署（commit `f46f7a1c`）。
 >
 > **2026-12-05 增量**：schema **v54** 新增 `light_apps.render_json`（render profile）与 `light_app_artifacts`（artifact 元数据）；新增 `/api/apps/{app_id}/artifacts` 上传/列表/元数据/下载/删除、artifact 短时签名下载 URL、Range/206、`app_list_artifacts` / `app_create_artifact` / `app_attach_artifact` 工具、GLB 结构/预算校验、retention 过期清理（上传后机会式 + 每小时全局 sweeper）、备份/恢复纳入 32MB 以内 artifact、应用详情「产物」页签与行详情「行产物」抽屉，以及公开链接显式 `public_link` artifact 的只读接口；`octopApp.device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 已加入 Dashboard 与公开链接 SDK；`scene.json` 已支持服务端校验、API/工具、Three.js 宿主 runtime（仅 `webgl2`/`webgpu` 档注入）与 Playwright 截图预览；`interior-plan` 模板已接入 3D 视图（elements → scene，门窗洞口剖切、家具 GLB/盒体，失败回退 2.5D）；页面 SDK 已收敛为单一源码 `src/octop/infra/apps/app_sdk.js`，公开链接通过 `__OCTOP_PUBLIC__` 进入只读模式。详见 [MiniApp 引擎升级方案与落地计划](./miniapp-engine-upgrade-plan.md)。
 >
 > **2026-12-06 增量**：schema **v55** 新增 `light_app_import_watermarks`（事件 replace 水位）；`app.import` 的 `replace` 旧快照会被忽略并记 metric；`expert.turn` 增加 turn receipt，崩溃重试不重跑已完成的回合；`ExternalEventWorker.cleanup` 同时清理 `light_app_events` 与已消费的 `team_events`。
+>
+> **2026-12-09 增量**：schema **v56** 为 `miniapp_boards` 增加 `share_token_hash` / `share_created_at`；新增公开看板 `GET/POST/DELETE /api/boards/{id}/share`、`GET /api/public/boards/{token}`、`GET /p/board/{token}`（只读、按格嵌入已发布应用）；新增 Bundle v2 入口 `GET /api/apps/{id}/bundle`、`POST /api/apps/bundle/preflight|import`；IM 完整应用复用既有 `/login/app-access` 一次性认证链接。
 >
 > 口径：**以当前代码与测试为准**。仓库里多份 `light-apps-*` / `miniapp-*` 文档是不同阶段的设计稿，只保留动机与历史记录，并在文首指向本文；本文把已落地的事实和明确未落地的部分分开写。
 >
@@ -46,13 +48,13 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 | 游戏 | ✅ 白名单外部游戏、一次性会话 token、结果回写、侧栏运行 |
 | 工作台 | ✅ 个人多 Board、12 列网格、缩放/锁定/撤销/全屏/自动排列 |
 | IM | ✅ `app_share_link` 一次调用交付、纯文本格式化、单轮预算 |
-| 集成/分发（R2/R3） | ◐ 外部服务、事件收件箱、出站 Webhook、应用级调度、IM 公开链接与 owner 身份绑定（D4-lite）已实现；公开看板、迁移包 v2 未实现 |
+| 集成/分发（R2/R3） | ✅ 外部服务、事件收件箱、出站 Webhook、应用级调度、IM 公开链接与 owner 身份绑定（D4-lite）、公开看板、跨主机 Bundle v2 已实现；CLI 迁移命令与 promote 待做 |
 | 外部写服务（V1-B） | ✅ `provider=extension`：读/写工具契约、幂等账本、两阶段确认、分片上传、媒体 Range 代理、动态 CSP；`video-workbench` 模板已随包发布 |
 | 身份与访问（v3） | ✅ P0/P1（PR-01~PR-10）+ P2a（PR-11/12）已实现并部署，schema v48 |
 
 关键数字：
 
-- 49 个 `app_*` Agent 工具（含 3 个 setup plan 工具、3 个只读集成诊断工具、8 个 HITL 集成运维工具、4 个 AI 任务工具）；约 156 个 MiniApp 相关 HTTP 路由（apps 108、成员/邀请/加入码 16、guest 门户 7、公开面 6、访问申请 4、看板 6 等），另含平台级 `external_events` 路由。
+- 49 个 `app_*` Agent 工具（含 3 个 setup plan 工具、3 个只读集成诊断工具、8 个 HITL 集成运维工具、4 个 AI 任务工具）；约 164 个 MiniApp 相关 HTTP 路由（apps 115、成员/邀请/加入码 16、guest 门户 7、公开面 6、访问申请 4、看板 9、公开看板 1 等），另含平台级 `external_events` 路由。
 - 每个用户最多 50 个应用；每个应用最多 12 张表、每表 50 列、2 万行、5 MB。
 - 单行读取上限 500；单文件 HTML 上限 2 MB；素材单文件 5 MB；扩展服务上传上限 50 MB（SDK 4 MB 分片）。
 - 14 个应用能力位：13 个已接入执行链路，1 个为后续预留（`schedules.manage`）。
@@ -209,7 +211,7 @@ MiniApp 是 **Agent 交付物的着陆场**：Agent 用一组 `app_*` 工具创�
 - **微信注意事项**：微信聊天里的转发卡片由服务端抓取页面；iframe 内的内容不会被抓取，所以缩略图必须来自宿主页的可见 `<img>` 或 OG 元数据。微信对无 JS-SDK 页面的首图/OG 解析并不稳定，实践上同时提供两者；右上角“分享给朋友”若需完全自定义标题/图片，仍需公众号 JS-SDK（当前未接入）。微信会缓存卡片，更新封面后可等待缓存过期或换带版本参数的链接（例如 `/p/{token}?v=2`）。
 - **撤销/过期**：`revoked_at` 或 `expires_at` 命中后 404。
 - **审计**：创建/撤销/公开访问写 `audit_log`。
-- **不支持**：公开写入、公开事件、公开看板分享。
+- **不支持**：公开写入、公开事件。
 
 #### 部分行公开：独立公开表/投影
 
@@ -361,7 +363,7 @@ owner/admin 可以让 Agent 使用两组工具：
 - 管理员可在自己的 Board 放置任意应用；普通用户只能放自己可访问的应用。
 - 被应用 ACL 阻断的用户可在权限卡片发起访问申请（`app_access_requests`）；应用所有者与专家所有者都会收到通知，各自完成自己那一半（应用所有者授予 `view` / `edit_data` / `edit_structure` 协作者权限，专家所有者共享专家）。只有申请人同时能访问专家和应用后才会标记 `approved`，否则保持 `pending` 等待另一方；批准与 ACL 写入在单事务内完成，重复/并发批准只有一个赢家。
 - 首次加载把旧 `localStorage` 单 Board 无损迁移为默认 Board。
-- **仅个人看板**：没有 `share_token_hash`，没有公开看板接口。
+- **公开看板**：Board 可创建/轮换/撤销公开分享；token 只存 SHA-256，公开页 `/p/board/{token}` 只读，按格嵌入各应用**已发布**的 `/p/{app_token}` iframe；未发布应用显示占位。分享入口在 Board 页，链接只在创建/轮换时返回一次。
 
 完整度与缺口（2026-11-15 核对）：
 
@@ -374,7 +376,7 @@ owner/admin 可以让 Agent 使用两组工具：
 | 单元格内容 | 仅渲染 MiniApp（复用 `MiniAppFrame`，继承能力位与桥） | ⚠️ 不能放标题/文本/分隔线/指标卡 |
 | 单元格上限 | 24（`MAX_BOARD_ITEMS`） | ⚠️ 「每屏一应用」的墙会撞顶 |
 | 自动刷新 | 无板级 `refresh_seconds`（原设计有），依赖每个 MiniApp 自身的 `data_version` 轮询（5 秒） | ◐ 可接受 |
-| 公开分享 | 无 `share_token_hash` / `/public/boards/*` | ⛔ 有意不做（roadmap P3），单应用公开链接可替代 |
+| 公开分享 | `share_token_hash` + `/api/public/boards/{token}` + `/p/board/{token}`；`GET/POST/DELETE /api/boards/{id}/share` | ✅（2026-12-09） |
 | 模板 / 预设布局 | 无 | ⛔ 低价值，等真实多板用户 |
 | 板内搜索 / 筛选 | 无 | ⛔ 应用多时才成问题 |
 
@@ -722,6 +724,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `light_app_tasks` | AI 任务状态机 | `task_id`、`app_id`、`table_key`、`row_id`、`task_type`、`status`、`input_json`、`result_json`、`actor_user_id`、`agent_id`、`model_ref`、`thread_id`、`idempotency_key`、`attempts`、`cancel_requested`、`lease_until` |
 | `light_app_artifacts` | 产物元数据（v54） | `artifact_id`、`app_id`、`table_key`、`row_id`、`kind`、`name`、`mime`、`bytes`、`sha256`、`storage_path`、`visibility`、`source`、`metadata_json`、`created_by`、`agent_id`、`task_id`、`expires_at`、`retention_days` |
 | `light_app_import_watermarks` | 事件 replace 水位（v55） | `app_id`、`table_key`、`source_key`、`snapshot_version`、`occurred_at`、`updated_at`；主键 `(app_id, table_key, source_key)` |
+| `miniapp_boards.share_token_hash` | 公开看板 token（v56） | `share_token_hash`、`share_created_at`；只存 SHA-256，token 只在创建/轮换时返回一次 |
 | `light_app_tables.row_scope` | 行级范围 | `app`（协作者共享）或 `user`（普通用户只看自己创建的行） |
 | `light_app_tables.member_visible` | 成员可见性 | 已约束 `participate` 可读表；默认 0，owner 在成员页逐表开启 |
 | `light_app_tables.rules_json` | 表规则 | v1 状态机：`state_field` + `transitions`；可选 `triggers.on_create/on_update`（写收件箱） |
@@ -729,7 +732,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `users.kind` | 主体类型 | `member` / `guest` 已参与登录、Principal 解析与运行时授权 |
 | `goal_deliverables` | 团队交付物 | `artifact_type` 支持 `app`，`artifact_ref=app_id` |
 
-迁移编号：025（应用/协作者/多表/助手/数据源）→ 026（交付物）→ 027（外部事件）→ 028（行入库）→ 029（公开链接）→ 030（表可见性/能力清单/HTML 回滚/看板）→ 031（访问申请）→ 032（服务绑定）→ 033（行级范围）→ 034（表规则）→ 035（访问申请双 owner / pending 唯一索引）→ 036（外部服务声明/缓存）→ 037（应用事件收件箱）→ 038（应用级调度）→ 039（通知收件箱）→ 040（行级变更历史）→ 041（事件幂等作用域 / delivery 结果）→ 042（出站 Webhook）→ 043（app-owned 入站入口）→ 044（服务请求头）→ 045（setup plans / channel identity / app access codes）→ 046（MiniApp identity primitives）→ 047（collaborator status / invites / join codes / app_sessions / host policy）→ 048（IM identity v2 / access-code sender fields / channel link codes）→ 049（调度加固：去重 + `snapshot_publication` 唯一索引）→ 050（AI 任务表）→ 051（用量归因 `app_id`/`task_id`）→ 052（外部写服务 + 幂等账本）→ 053（render profile）→ 054（artifact 元数据）→ 055（事件 replace 水位）。当前 `_schema_version = 55`，`tests/unit/db/test_db_pool.py` 断言为 55。
+迁移编号：025（应用/协作者/多表/助手/数据源）→ 026（交付物）→ 027（外部事件）→ 028（行入库）→ 029（公开链接）→ 030（表可见性/能力清单/HTML 回滚/看板）→ 031（访问申请）→ 032（服务绑定）→ 033（行级范围）→ 034（表规则）→ 035（访问申请双 owner / pending 唯一索引）→ 036（外部服务声明/缓存）→ 037（应用事件收件箱）→ 038（应用级调度）→ 039（通知收件箱）→ 040（行级变更历史）→ 041（事件幂等作用域 / delivery 结果）→ 042（出站 Webhook）→ 043（app-owned 入站入口）→ 044（服务请求头）→ 045（setup plans / channel identity / app access codes）→ 046（MiniApp identity primitives）→ 047（collaborator status / invites / join codes / app_sessions / host policy）→ 048（IM identity v2 / access-code sender fields / channel link codes）→ 049（调度加固：去重 + `snapshot_publication` 唯一索引）→ 050（AI 任务表）→ 051（用量归因 `app_id`/`task_id`）→ 052（外部写服务 + 幂等账本）→ 053（render profile）→ 054（artifact 元数据）→ 055（事件 replace 水位）→ 056（公开看板 share token）。当前 `_schema_version = 56`，`tests/unit/db/test_db_pool.py` 断言为 56。
 
 每条迁移除 SQL 文件（`.sql` / `.pg.sql` 成对）外，都有 `src/octop/infra/db/migrate.py` 里的幂等修复辅助函数（如 `_ensure_light_app_external_write_schema`），启动时对「记录版本跳过了文件」的库自愈；两份实现必须保持等价。
 
@@ -1012,14 +1015,14 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | 发布 | PII 脱敏 | ✅ | 列级 + 值级 |
 | 发布 | HTML 上一版回滚 | ✅ | `previous_html` |
 | 发布 | 分享卡片（OG / 首图 / `share.png`） | ✅ | `/p/{token}` 输出 OG/Twitter 元数据 + 宿主页可见首图；`share.png` 300×300；`public_base_url` 需对外可达的 HTTPS |
-| 发布 | 公开看板 | ⛔ | R2/P3 未实现 |
+| 发布 | 公开看板 | ✅ | `GET/POST/DELETE /api/boards/{id}/share`；`/api/public/boards/{token}` + `/p/board/{token}` 只读页，按格嵌入已发布应用 |
 | AI | 只读数据助手 | ✅ | 工具循环 + 图表 + SSE |
 | AI | 一次性文本生成 | ✅ | `ai.generate` + owner 额度 |
 | AI | 按应用选择模型 | ⛔ | 目前用 owning agent 默认模型 |
 | AI | 实时数据刷新 `data_version` 轮询 | ✅ | 宿主 5 秒轮询；`onDataChange` / `octop:data-changed` |
 | 游戏 | 外部游戏接入 | ✅ | 白名单 + 2h token + 结果回写 |
 | 看板 | 个人多 Board | ✅ | 12 列、CAS、锁定、撤销、全屏、自动排列 |
-| 看板 | 公开看板分享 | ⛔ | 无 `share_token_hash` / `/public/boards/*` |
+| 看板 | 公开看板分享 | ✅ | share token hash、轮换/撤销；服务端只读页嵌入已发布应用 |
 | IM | `app_share_link` | ✅ | 一次调用、复用公开链接、封面；已绑定 owner 的私聊返回 app-scoped 免密链接 |
 | IM | `app_open` 通道降级 | ✅ | dashboard → app_card；IM → 公开链接 / 文本降级 |
 | IM | 微信纯文本格式化 | ✅ | `format_channel_text` |
@@ -1027,7 +1030,7 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | IM | 渠道身份绑定 | ✅ | D4-lite：Dashboard 绑定码 + `/bind`；仅 owner 本人绑定生效，群聊不发个人链接 |
 | 事件 | 事件平面驱动 `app.refresh` / `app.import` / `app.inbox` | ✅ | 收件箱游标 + ack；`app.import` 幂等 append；触发器已接 |
 | 事件 | 应用收件箱 / `emitEvent` | ✅ | 收件箱游标 + ack；出站 Webhook（v42）：owner 声明 URL/事件类型，HMAC 签名、outbox 重试 |
-| 分发 | 跨主机 Bundle v2 | ⛔ | 只有同实例 zip 备份/恢复 |
+| 分发 | 跨主机 Bundle v2 | ✅ | `GET /api/apps/{id}/bundle`、`POST /api/apps/bundle/preflight`、`POST /api/apps/bundle/import`（复用 backup/restore v3；无 secret；CLI 未做） |
 | 运维 | 指标 | ✅ | 应用/行/导出/助手/生成/公开/CSP/沙箱 |
 | 运维 | 审计 | ✅ | 快速创建、分享、发布、导出、备份/恢复、游戏、CSP/沙箱、生成；行写入进 `light_app_row_history`（v40），schema/HTML 写入仍只靠版本与备份 |
 | 运维 | 限流 | ✅ | 每进程；非全局 |
@@ -1236,7 +1239,7 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | PUT | `/api/boards/{board_id}/layout` | CAS 保存布局 |
 | POST | `/api/game-sessions/{token}/results` | 游戏结果写入（JWT 豁免） |
 
-路由面共约 156 条 MiniApp 相关路由：`apps.py` 108、成员/邀请/加入码 16、guest 门户 7、访问申请 4、认证链接 2、IM 绑定 3、`/link` 握手 1、宿主策略 2、看板 6、游戏 2、公开面 5 + 宿主页 1。**JWT 豁免名单集中在 `src/octop/api/deps.py`**（公开应用前缀、邀请/加入码兑换、guest refresh、游戏结果、媒体代理正则等）；公开面另有按 `sha256(token)+IP` 的限流（20 并发 / 120 次每分钟，`src/octop/infra/apps/limits.py`），其余公开响应统一 `Cache-Control: no-store`。所有 MiniApp 路由必须在 `src/octop/api/routers/app_route_actions.py` 的 `APP_ROUTE_ACTIONS` 注册 action，未注册的新路由会直接被注册表测试打挂。
+路由面共约 164 条 MiniApp 相关路由：`apps.py` 115、成员/邀请/加入码 16、guest 门户 7、访问申请 4、认证链接 2、IM 绑定 3、`/link` 握手 1、宿主策略 2、看板 9、游戏 2、公开面 6 + 宿主页 1、公开看板 1 + 页面 1。**JWT 豁免名单集中在 `src/octop/api/deps.py`**（公开应用前缀、邀请/加入码兑换、guest refresh、游戏结果、媒体代理正则等）；公开面另有按 `sha256(token)+IP` 的限流（20 并发 / 120 次每分钟，`src/octop/infra/apps/limits.py`），其余公开响应统一 `Cache-Control: no-store`。所有 MiniApp 路由必须在 `src/octop/api/routers/app_route_actions.py` 的 `APP_ROUTE_ACTIONS` 注册 action，未注册的新路由会直接被注册表测试打挂。
 
 ### 4.4 路线图状态
 
@@ -1245,14 +1248,14 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | **R1** | 能力清单、发布快照、composeMessage、限流、HTML 回滚、多 Board | ✅ 全部落地（个人看板部分） |
-| **R2** | 实时外部服务、事件收件箱/发送、统一调度、公开看板 | ◐ 外部服务、事件收件箱、出站 Webhook、应用级调度已落地；公开看板未做 |
-| **R3** | 迁移包 v2、IM 公开链接、owner 身份绑定 | ◐ IM 公开链接、D4-lite 与 PR-11/12 sender 身份 / `/link` 已实现；迁移包 v2 未做 |
+| **R2** | 实时外部服务、事件收件箱/发送、统一调度、公开看板 | ✅ 外部服务、事件收件箱、出站 Webhook、应用级调度、公开看板已落地 |
+| **R3** | 迁移包 v2、IM 公开链接、owner 身份绑定 | ✅ IM 公开链接（含 app-scoped 认证链接）、D4-lite、Bundle v2 API 已落地；CLI 迁移命令待做 |
 
 R2/R3 的共同地基（能力清单）已经就位：`external.fetch`、`external.write`（v52）与 `events.emit` 已接入执行链路，`schedules.manage` 仍是可声明、不可执行的能力名，避免未来端点默认放行。
 
 > 2026-12 起的执行顺序见 [MiniApp 平台蓝图 §6](./miniapp-blueprint.md#6-统一路线图) 与 [产品路线图 §4.0](./miniapp-product-plan.md#40-2026-12-建议路线当前执行顺序)；上表保留为 R1–R3 历史里程碑。
 
-**V1-B 外部写服务（2026-11-23，schema v52）**：R2 的「实时外部服务」从只读升级到可写——`provider=extension` 的 HTTP 扩展声明、幂等账本、两阶段确认、`submission_unknown` 对账、分片上传、媒体 Range 代理与动态 CSP 均已落地，并以 `video-workbench` 系统模板作为参考实现。它是 V2「Bundle v2 / 第三方扩展」的地基，但**跨主机迁移包 v2 与公开看板仍未做**。
+**V1-B 外部写服务（2026-11-23，schema v52）**：R2 的「实时外部服务」从只读升级到可写——`provider=extension` 的 HTTP 扩展声明、幂等账本、两阶段确认、`submission_unknown` 对账、分片上传、媒体 Range 代理与动态 CSP 均已落地，并以 `video-workbench` 系统模板作为参考实现。它是 V2「Bundle v2 / 第三方扩展」的地基；2026-12-09 已补 Bundle v2 API 与公开看板。
 
 **身份 v3 状态（2026-11-22）**：P0/P1 已落地并部署（PR-01~PR-10，schema v47）：`PrincipalDirectory`、`authorize()`、路由 action 注册表、行级 PII、成员 / 邀请 / 加入码、guest 会话与门户、host policy、Dashboard 成员页。P2a（`account_key` / `sender_id`、`ToolScope`、IM 数据工具收口、`/link`）已实现并部署；submission / per-sender actor 仍属 P2b/P3。
 
@@ -1276,6 +1279,7 @@ R2/R3 的共同地基（能力清单）已经就位：`external.fetch`、`extern
 | `miniapp-product-plan.md` | 产品定位与路线图（2026-11-15；路线图 2026-12-05 重排） | ◐ 定位与取舍是当前准绳；§4.0 为当前执行顺序，阶段 0–6 保留为历史；规模数字以本文为准 |
 | `miniapp-ai-native-plan.md` | AI-native 增强开发计划（2026-11-23 重排） | ◐ P0 / P1a / P1b / P2a / P2b-* 已落地（AI 任务、任务 UI、页面上传、查询下推、任务通知、审核参考应用）；预算预扣/结算（S1）、成本可观察性（S2）待做 |
 | `miniapp-oss-engine-survey.md` | 开源小程序容器/跨端框架调研（2026-12-05） | ✅ 外部方案对比；结论：不替换 HTML 运行时，Dimina 仅作触发式 PoC |
+| `miniapp-fix-status.md` | MiniApp 修复任务完成状态（2026-12-08） | ✅ 本轮修复、2A/2A.1/2A.2 与未闭环索引 |
 | `video-workbench-implementation-plan.md` | V1-B 视频审片工作台设计（2026-11-23） | ✅ 已实现（schema v52）：扩展写服务 + 幂等账本 + 两阶段确认 + 分片上传 + 媒体 Range 代理 + 动态 CSP + `video-workbench` 模板 |
 | `docs/architecture-overview.md` | 2026-12-05 已同步 MiniApp 索引与调研入口 | ✅ 索引已同步；其余历史数据以本文为准 |
 
@@ -1304,11 +1308,11 @@ MiniApp 适合“结构化数据 + 轻界面 + 可分享交付”的场景。满
 | 场景 | 典型形态 | 现在可用的能力 | 当前边界 |
 |---|---|---|---|
 | **A. 台账与填报** | 门店 / 巡检 / 客户跟进表，按人可见、状态流转 | 快速创建、`row_scope=user`、状态机规则、页面写行、行级历史 | 填报者必须是平台用户 / 协作者；公开填报未做 |
-| **B. 轻看板与摘要卡** | Excel → 看板 / 台账 / 进度板；公开链接；工作台格子 | 快速模式三视图、服务端聚合与图表、发布快照、Board / 桌面 | 公开看板未做；快速模式图表类型有限 |
+| **B. 轻看板与摘要卡** | Excel → 看板 / 台账 / 进度板；公开链接；工作台格子 | 快速模式三视图、服务端聚合与图表、发布快照、Board / 桌面、公开看板 | 快速模式图表类型有限 |
 | **C. 外部数据速览** | 豆瓣读书、公开 JSON / 文本、连接器数据 | R2.1 外部服务（只读工具、URL 前缀、TTL 缓存、限流） | 连接器侧仍只读；写回外部系统由扩展写服务覆盖（见 §2.13）；builtin→external promote 未做 |
 | **D. 审核与内容流转** | 审片 / 质检 / 合规：列表 → 预览 → 通过 / 驳回 → 留痕 | 状态机、行级历史、页面写行、导出、ACL、50MB 上传、同源视频播放（Range 代理）、扩展写服务调审片接口 | 审片结论由扩展侧权威返回，不在表内复制状态；仍不能替代剪辑 / 工作流 |
 | **D2. 外部系统写回** | 把 MiniApp 当成外部系统的操作面板：提交任务、上传素材、拿回结果 | 扩展写服务（`invoke`）、幂等账本、两阶段确认、`submission_unknown` 对账、分片上传 | 需 admin 配置扩展声明；无自动补偿；跨服务事务待做 |
-| **E. 对外只读发布** | 政策 / 价目 / 名单 / 结果 / 活动页 | 发布快照、`public_visible`、PII 脱敏、限流、撤销 | 只读；公开事件 / 公开看板不支持 |
+| **E. 对外只读发布** | 政策 / 价目 / 名单 / 结果 / 活动页 | 发布快照、`public_visible`、PII 脱敏、限流、撤销、公开看板 | 只读；公开事件不支持 |
 | **F. 外部系统“最后一公里”** | CRM / 工单 / 订单数据落地成业务页面 | 入站 Webhook、出站 Webhook、数据源定时同步、应用级调度 | 不是双向实时集成；无 workflow runner |
 | **G. 个人 / 团队轻工具** | 番茄钟、报名表、资料目录、外部游戏 | 单文件 HTML、SDK、能力清单、游戏 token | 适合轻量工具，不适合重前端应用 |
 
@@ -1473,8 +1477,8 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 | R2 外部服务 `light_app_services` | 页面可通过宿主调用已声明的只读连接器工具 | 已支持 CRUD/调用/TTL 缓存/图片资产/公开缓存调用/Agent 工具；builtin→external promote 待做 |
 | 扩展写服务的补偿与对账 | 写调用失败后没有自动回滚；`submission_unknown` 需人工/页面侧对账 | 幂等账本保证不重复写，但不保证业务一致；跨服务事务/补偿待做 |
 | R2 应用级调度 `light_app_schedules` | 统一管理数据源同步与公开快照刷新 | `sync_source` / `snapshot_publication` 已落地；`run_agent` 等动作待做 |
-| R2 公开看板 | Board 不能分享 | 仅个人看板 |
-| R3 Bundle v2 | 不能跨主机迁移应用 | 只有同实例 zip 备份/恢复 |
+| R2 公开看板 | ✅ 2026-12-09 已实现 Board 分享与只读公开页 | 公开页无实时推送，刷新需手动/轮询 |
+| R3 Bundle v2 | ✅ 2026-12-09 已提供 `/bundle` 导出/导入 API | CLI `octop app export/import` 未做；导入后集成/调度仍需人工确认 |
 | R3 认证链接 / 渠道身份 | D4-lite 已落地：owner 绑定后发 app-scoped 免密链接；未绑定/群聊只读 | ✅ |
 | 云端模板市场 | 只能系统/专家模板 | 前端占位 |
 | 按应用选择模型 | 助手/生成固定用 owning agent 默认模型 | `model_access.py` |
@@ -1501,12 +1505,11 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 ### 7.3 文档漂移
 
 - 已修正：`docs/light-apps-architecture.md` 的“未实施”状态。
-- **已同步（2026-12-06）**：`docs/architecture-overview.md` 已更新 MiniApp 现状行（schema v55）与调研入口；其余历史数据仍以本文为准。
+- **已同步（2026-12-09）**：`docs/architecture-overview.md` 已更新 MiniApp 现状行（schema v56）与调研入口；其余历史数据仍以本文为准。
 - 已删除：`light-apps-multi-table-design.md`、`light-apps-assistant-and-import-design.md`（内容已并入本文 §2.2 / §2.6 / §2.7），以及过时的演示稿 `miniapp-platform-roadmap.html` / `.pptx`。
 - 所有保留的 MiniApp 设计稿已加统一的“当前实现状态见 `miniapp-overview.md`”指针；设计稿只保留动机、取舍和历史记录。
-- `docs/miniapp-platform-roadmap.md` 的 R1 状态准确；R2 的外部服务/事件/调度、R3 的 IM 公开链接与 owner 身份绑定（D4-lite）已落地；公开看板与迁移包 v2 仍未做。
-- `docs/miniapp-identity-access-plan.md` 是 v3 设计；P0/P1/P2a 已实现（v48，PR-01~12）。
-- **本文已对齐 schema v55**（2026-12-06：055 event import watermarks；此前 2026-12-05 对齐到 v54）：迁移链补到 055，`light_apps.render_json` / `light_app_artifacts` / `light_app_import_watermarks` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 156」，SDK 从 19 个顶层方法修正为 23 个（2026-12-06 增至 24，新增 `onEvent`）。
+- `docs/miniapp-platform-roadmap.md` 的 R1 状态准确；R2 的外部服务/事件/调度/公开看板、R3 的 IM 公开链接/owner 身份绑定（D4-lite）/Bundle v2 API 已落地。
+- **本文已对齐 schema v56**（2026-12-09：056 board share token；此前 2026-12-06 对齐到 v55）：迁移链补到 056，`light_apps.render_json` / `light_app_artifacts` / `light_app_import_watermarks` / `miniapp_boards.share_token_hash` 补进表清单，能力位从 12 补到 14，路由数从「约 102」修正为「约 164」，SDK 从 19 个顶层方法修正为 23 个（2026-12-06 增至 24，新增 `onEvent`）。
 - 本文作为当前状态的单一入口。
 
 ---

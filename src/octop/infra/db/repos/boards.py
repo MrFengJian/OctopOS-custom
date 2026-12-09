@@ -27,6 +27,8 @@ class LightAppBoardRow:
     version: int
     created_at: int
     updated_at: int
+    share_token_hash: str | None = None
+    share_created_at: int | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> LightAppBoardRow:
@@ -40,6 +42,12 @@ class LightAppBoardRow:
             version=int(r["version"] or 1),
             created_at=int(r["created_at"]),
             updated_at=int(r["updated_at"]),
+            share_token_hash=(
+                str(r["share_token_hash"]) if r["share_token_hash"] is not None else None
+            ),
+            share_created_at=(
+                int(r["share_created_at"]) if r["share_created_at"] is not None else None
+            ),
         )
 
 
@@ -122,6 +130,30 @@ class LightAppBoardRepo:
                 (layout_json, now_ts(), board_id, expected_version),
             )
         return int(cursor.rowcount or 0) > 0
+
+    def set_share_token(self, board_id: str, token_hash: str, *, now: int) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE miniapp_boards SET share_token_hash = ?, share_created_at = ?, "
+                "updated_at = ? WHERE board_id = ?",
+                (token_hash, int(now), int(now), board_id),
+            )
+
+    def clear_share_token(self, board_id: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE miniapp_boards SET share_token_hash = NULL, "
+                "share_created_at = NULL, updated_at = ? WHERE board_id = ?",
+                (now_ts(), board_id),
+            )
+
+    def get_by_share_token_hash(self, token_hash: str) -> LightAppBoardRow | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM miniapp_boards WHERE share_token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+        return LightAppBoardRow.from_row(row) if row else None
 
     def delete(self, board_id: str) -> None:
         with self._db.transaction() as conn:

@@ -23,6 +23,9 @@ export interface BoardSummary {
   /** CAS version; send it back when saving a layout. */
   version: number;
   item_count: number;
+  /** Whether a read-only public link exists for this board. */
+  shared: boolean;
+  share_created_at: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -39,6 +42,14 @@ export interface CreateBoardInput {
 export interface LayoutInput {
   version: number;
   items: BoardItem[];
+}
+
+export interface BoardShare {
+  shared: boolean;
+  /** Returned only when creating or rotating the link. */
+  token?: string | null;
+  url?: string | null;
+  created_at?: number | null;
 }
 
 function jsonBody(value: unknown): RequestInit {
@@ -73,5 +84,18 @@ export const boardsApi = {
     request<BoardDetail>(`/boards/${encodeURIComponent(boardId)}/layout`, {
       ...jsonBody(input),
       method: "PUT",
+    }),
+
+  shareStatus: (boardId: string) =>
+    request<BoardShare>(`/boards/${encodeURIComponent(boardId)}/share`),
+
+  createShare: (boardId: string) =>
+    request<BoardShare>(`/boards/${encodeURIComponent(boardId)}/share`, {
+      method: "POST",
+    }),
+
+  revokeShare: (boardId: string) =>
+    request<BoardShare>(`/boards/${encodeURIComponent(boardId)}/share`, {
+      method: "DELETE",
     }),
 };

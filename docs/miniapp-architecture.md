@@ -1,6 +1,6 @@
 # MiniApp 功能与架构（完整版）
 
-> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**。
+> 快照：2026-12-09，分支 `feature/interior-design-miniapp`，schema **v56**。
 >
 > 本文是 MiniApp 的**完整功能与架构参考**：定位、功能全景、系统分层、运行时、数据、权限、动作/产物/事件、接口、关键流程、安全、运维与演进。
 >
@@ -92,7 +92,7 @@
 | 协作 | 身份 v3：成员/guest/邀请/加入码 | ✅ | `authorize()`、行级 PII、host policy |
 | 协作 | IM 身份绑定 / `/link` | ✅ | `account_key` + `sender_id`、ToolScope |
 | **发布** | 只读公开链接 + 快照 | ✅ | token hash、OG/分享图、PII 脱敏、限流 |
-| 发布 | 公开看板 | ⛔ | 仅个人看板 |
+| 发布 | 公开看板 | ✅ | share token hash、`/api/public/boards/{token}`、`/p/board/{token}` |
 | 发布 | 公开填报/匿名写入 | ⛔ | P3 |
 | **AI** | 页面助手（只读工具 + 图表） | ✅ | SSE、历史、引用行 |
 | AI | 一次性文本生成 | ✅ | `ai.generate`、owner 额度 |
@@ -118,7 +118,7 @@
 
 ### 2.2 关键数字
 
-- 49 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由。
+- 49 个 `app_*` Agent 工具；约 164 个 MiniApp 相关 HTTP 路由。
 - 页面 SDK 24 个顶层方法；`service(name)` 8 个子方法；另有 `device` / `viewport` / `input` / `render` / `artifacts` / `assets` / `scene` / `engine` 命名空间。
 - 14 个能力位：13 个执行 + 1 个预留（`schedules.manage`）。
 - 8 个系统模板；3 个 AI 任务类型。
@@ -143,7 +143,7 @@
 | 版本历史 / diff / 灰度 | 只有上一版 HTML，生产治理不足 | 发布治理 |
 | 实时 push / event→agent | 5 秒轮询；事件无法触发 Agent | 事件/运行时 |
 | 渲染档位 / 3D | 单文件 2MB 放不下引擎；无跨端档位 | 引擎 |
-| 公开看板 / Bundle v2 / 公开填报 | 分发与迁移不完整 | 路线图 |
+| 公开填报 / Bundle v2 CLI / 外部服务 promote | 分发链路已通，运维与命令行人机接口仍缺 | 路线图 |
 | 云端市场 / 插件生态 | 只有模板 + HTTP extension | 生态 |
 | 按应用选模型 | AI 固定 owning agent 默认模型 | AI |
 | 本地存储 / 离线 | 页面状态只能回写服务端 | UX/运行时 |
@@ -634,20 +634,21 @@ octopApp.listRows()
 
 > artifacts / scene / render 的已落地工具见 §9.4；`app_render_3d`（异步作业）仍为规划。
 
-### 9.6 HTTP API（约 156 条）
+### 9.6 HTTP API（约 164 条）
 
 | 分组 | 数量 | 代表路径 |
 |---|---:|---|
-| 应用 | ~108 | `/api/apps`、`/rows`、`/schema`、`/publication`、`/sources`、`/schedules`、`/tasks`、`/services`、`/ingress`、`/webhooks` |
+| 应用 | ~115 | `/api/apps`、`/rows`、`/schema`、`/publication`、`/sources`、`/schedules`、`/tasks`、`/services`、`/ingress`、`/webhooks`、`/bundle` |
 | 成员/邀请/加入码 | 16 | `/apps/{id}/members`、`/invites`、`/join-codes` |
 | Guest 门户 | 7 | `/guest/apps`、`/guest/session/refresh` |
 | 访问申请 | 4 | `/apps/access-requests` |
 | 认证链接 | 2 | `/auth/app-access/preview|exchange` |
 | IM 绑定 / `/link` | 4 | `/auth/channel-bindings`、`/apps/{id}/link-code` |
 | 宿主策略 | 2 | `/agents/{id}/external-sharing` |
-| 看板 | 6 | `/api/boards`、`/boards/{id}/layout` |
+| 看板 | 9 | `/api/boards`、`/boards/{id}/layout`、`/boards/{id}/share` |
 | 游戏 | 2 | `/apps/{id}/game-sessions`、`/game-sessions/{token}/results` |
 | 公开面 | 6 | `/api/public/apps/{token}`、`/rows`、`/assets`、`/share.png`、`/p/{token}` |
+| 公开看板 | 1 + 页面 | `/api/public/boards/{token}`、`/p/board/{token}` |
 
 规划新增：actions、jobs、health/errors/usage、versions/rollback；artifacts/scene 已落地，见 §9.4。
 
@@ -879,7 +880,7 @@ IR（表） → 几何内核 → GLB / 场景
 - zip v3：manifest + app.html + preview.svg + tables/*/schema.json + data.csv + row_ids.json + assets。
 - 解压上限 256MB；导入前 `restore/preflight`。
 - 集成声明重建为 disabled，Owner 重新绑定密钥；secret 不入归档。
-- 规划：Bundle v2 跨主机迁移（内容 + 声明，不带凭据）。
+- Bundle v2（2026-12-09）：`GET /api/apps/{app_id}/bundle`、`POST /api/apps/bundle/preflight`、`POST /api/apps/bundle/import`；复用 backup/restore v3，内容 + 声明、不带凭据，导入为新 `app_id`。CLI 与 promote 待做。
 
 ---
 
@@ -891,7 +892,7 @@ IR（表） → 几何内核 → GLB / 场景
 |---|---|---|
 | **Now（P0）** | 应用模型 + 产物 + 治理 | App Contract + Action Executor；Artifact/Media Service v1；版本历史 + JS 错误 + 基础指标；per-user scopes/能力申请；跨端基线 |
 | **Next（P1）** | 双表面 + 3D-lite | Chat ↔ App action/artifact bridge；event→Agent；3D-lite（Three.js/WebGL2/GLB）；host KV/share/notification；TS SDK/组件/scene 校验；P1 末尾 Form B 评估 |
-| **Later（P2）** | 平台化 | WebGPU/物理/LOD/异步 3D 作业；Form B 落地（视评估结论）；插件/市场/Bundle v2/MCP 门面；公开看板/公开填报；云函数/workflow（按需） |
+| **Later（P2）** | 平台化 | WebGPU/物理/LOD/异步 3D 作业；Form B 落地（视评估结论）；插件/市场/MCP 门面；公开填报；云函数/workflow（按需）；Bundle v2 CLI/promote |
 | **不做** | 避免偏离 | 支付/广告/直播/社交关系；NFC/蓝牙/全量传感器；原生小程序运行时；多页/BI/逐帧剪辑；每应用引擎/原生二进制 |
 
 ### 13.2 依赖

@@ -517,11 +517,12 @@ Super-agent 提供这层的设计模式（`docs/superagent-borrowing-design.md`�
 | 事件模型与投递契约（术语、保证、已知缺口） | `docs/event-model.md` |
 | 外部事件平面（实现细节） | `docs/external-events-design.md` |
 | 团队 L3 路线图 | `docs/team-l3-roadmap.md` |
-| MiniApp 功能、架构与实现现状 | `docs/miniapp-overview.md`（**MiniApp 的权威现状**，含 schema v55、49 个 agent 工具、外部写服务） |
+| MiniApp 功能、架构与实现现状 | `docs/miniapp-overview.md`（**MiniApp 的权威现状**，含 schema v56、49 个 agent 工具、外部写服务） |
 | MiniApp 完整功能与架构 | `docs/miniapp-architecture.md`（完整功能/架构参考，现状 + 目标架构） |
 | MiniApp 平台蓝图与引擎升级 | `docs/miniapp-blueprint.md`、`docs/miniapp-engine-upgrade-plan.md` |
 | 开源小程序容器/跨端框架调研 | `docs/miniapp-oss-engine-survey.md`（外部方案对比与选型建议） |
 | MiniApp 真机测试方案 | `docs/miniapp-device-test-plan.md`（设备矩阵、用例与 Gate 1 记录表） |
+| MiniApp 修复任务完成状态 | `docs/miniapp-fix-status.md`（本轮修复、2A/2A.1/2A.2 与未闭环索引） |
 | 外部扩展服务契约实例（V1-B） | `docs/video-workbench-implementation-plan.md` |
 | MiniApp 数据与协作（历史设计） | `docs/light-apps-architecture.md` |
 | MiniApp 增强计划（历史设计） | `docs/light-apps-enhancement-plan.md` |

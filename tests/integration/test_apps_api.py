@@ -2967,6 +2967,44 @@ async def test_public_link_freezes_html_until_republished(
     assert "<h1>v2</h1>" in r.json()["html"]
 
 
+async def test_bundle_export_import_aliases(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    service = _service(srv)
+    row = service.get(app_id)
+    await service.append_row(row, {"title": "Bundle", "status": "new"})
+    await service.write_html(row, "<!doctype html><html><body><h1>Bundle</h1></body></html>")
+
+    r = await client.get(f"/api/apps/{app_id}/bundle", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/zip"
+    archive = r.content
+    assert archive.startswith(b"PK")
+
+    r = await client.post(
+        "/api/apps/bundle/preflight",
+        params={"agent_id": agent_id},
+        headers=alice_auth,
+        files={"file": ("bundle.zip", archive, "application/zip")},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["can_restore"] is True
+
+    r = await client.post(
+        "/api/apps/bundle/import",
+        params={"agent_id": agent_id},
+        headers=alice_auth,
+        files={"file": ("bundle.zip", archive, "application/zip")},
+    )
+    assert r.status_code == 201, r.text
+    imported = r.json()
+    assert imported["app_id"] != app_id
+    assert imported["row_count"] == 1
+    assert imported["has_html"] is True
+
+
 async def test_restore_previous_html_swaps_versions(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:

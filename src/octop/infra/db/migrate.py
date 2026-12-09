@@ -3050,6 +3050,13 @@ def _ensure_miniapp_boards_schema(db: DatabasePool) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_miniapp_boards_owner ON miniapp_boards(owner_user_id)"
         )
+    _ensure_column(db, "miniapp_boards", "share_token_hash", "TEXT")
+    _ensure_column(db, "miniapp_boards", "share_created_at", "INTEGER")
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_miniapp_boards_share "
+            "ON miniapp_boards(share_token_hash) WHERE share_token_hash IS NOT NULL"
+        )
 
 
 def _ensure_team_board_schema(db: DatabasePool) -> None:
@@ -4038,6 +4045,17 @@ def run_migrations(db: DatabasePool) -> None:
             continue
         if version == 54:
             _ensure_light_app_artifacts_schema(db)
+            with db.connect() as conn:
+                if db.dialect == "postgresql":
+                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
+                else:
+                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
+            continue
+        if version == 56:
+            # Boards are created by a helper after v30; a fresh DB reaches v56
+            # before that helper runs. The helper is idempotent and also adds
+            # the share columns / unique index.
+            _ensure_miniapp_boards_schema(db)
             with db.connect() as conn:
                 if db.dialect == "postgresql":
                     conn.execute("UPDATE _schema_version SET version = %s", (version,))

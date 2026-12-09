@@ -248,3 +248,33 @@ def test_set_layout_conflict_when_version_is_stale(
             expected_version=1,
         )
     assert _code(exc) is ErrorCode.BOARD_CONFLICT
+
+
+def test_share_and_revoke_public_token(service: BoardService, env: dict[str, object]) -> None:
+    view = service.create(user_id=env["alice"], name="Home")  # type: ignore[arg-type]
+
+    token = service.share(
+        view.board_id,
+        user_id=env["alice"],  # type: ignore[arg-type]
+        is_admin=False,
+        now=123,
+    )
+    assert token
+
+    resolved = service.resolve_public(token)
+    assert resolved is not None
+    assert resolved.board_id == view.board_id
+    assert service.get(view.board_id, user_id=env["alice"], is_admin=False).shared is True  # type: ignore[arg-type]
+
+    service.revoke_share(view.board_id, user_id=env["alice"], is_admin=False)  # type: ignore[arg-type]
+    assert service.resolve_public(token) is None
+    assert service.get(view.board_id, user_id=env["alice"], is_admin=False).shared is False  # type: ignore[arg-type]
+
+    with pytest.raises(OctopError) as exc:
+        service.share(
+            view.board_id,
+            user_id=env["bob"],  # type: ignore[arg-type]
+            is_admin=False,
+            now=123,
+        )
+    assert _code(exc) is ErrorCode.BOARD_FORBIDDEN

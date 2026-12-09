@@ -1,6 +1,6 @@
 # MiniApp 真机测试方案
 
-> 快照：2026-12-06，分支 `feature/interior-design-miniapp`，schema **v55**。
+> 快照：2026-12-09，分支 `feature/interior-design-miniapp`，schema **v56**。
 >
 > 范围：MiniApp 在 PC / iPhone / Android / 平板 / IM WebView / 公开链接上的真机验收，重点覆盖 render tier、3D-lite、artifact、回退、安全与性能。
 >

@@ -23,7 +23,7 @@
 > [miniapp-im-optimization.md](./miniapp-im-optimization.md)、
 > [external-events-design.md](./external-events-design.md)。
 >
-> 实施进度（2026-11-12）：F1 页面能力清单、F2 发布快照、F3 composeMessage、F4 限流、F5 上一版回滚、P1/P2 服务端多 Board 均已落地。当前实现为个人看板（每个用户多个 Board、12 列拖拽/缩放、CAS 保存、独立 Tab 展示、旧本地布局无损迁移）；§5.6 中的公开看板分享（share token、`/p/board/*`）留到 P3 与公开实时数据一起做。
+> 实施进度（2026-12-09）：F1 页面能力清单、F2 发布快照、F3 composeMessage、F4 限流、F5 上一版回滚、P1/P2 服务端多 Board 均已落地；§5.6 的公开看板分享也已落地（`share_token_hash`、`/api/public/boards/{token}`、`/p/board/{token}`，schema v56）。Bundle v2 已提供 API 入口，CLI 迁移命令待做。
 
 ---
 
@@ -203,7 +203,7 @@ snapshot_at          INTEGER
 
 ### 5.6 P1/P2 多 Board
 
-> 实施状态：已完成个人看板部分（`miniapp_boards`、`/api/boards*`、12 列网格与独立展示页）。`share_token_hash` 列与下方公开看板接口尚未加入，属于 P3「对外看板」；当前不做公开分享。
+> 实施状态（2026-12-09）：个人看板（`miniapp_boards`、`/api/boards*`、12 列网格与独立展示页）与公开看板分享均已完成（schema v56）。已实现 `GET/POST/DELETE /api/boards/{board_id}/share`、`GET /api/public/boards/{token}`、`GET /p/board/{token}`。MVP 每格直接嵌入该应用已发布的 `/p/{app_token}`，因此下方 board 作用域的 `.../html` 与 `.../rows` 端点尚未实现，保留为后续收口方向。
 
 **数据模型**
 
@@ -240,10 +240,10 @@ miniapp_boards (
 | GET/POST | `/api/boards` | 列表/创建 |
 | GET/PATCH/DELETE | `/api/boards/{board_id}` | 详情/改名/删除 |
 | PUT | `/api/boards/{board_id}/layout` | 保存布局（CAS） |
-| POST/DELETE | `/api/boards/{board_id}/share` | 创建/撤销公开看板 token |
+| GET/POST/DELETE | `/api/boards/{board_id}/share` | 查询/创建/撤销公开看板 token |
 | GET | `/api/public/boards/{token}` | 公开看板布局 + app 摘要 |
-| GET | `/api/public/boards/{token}/apps/{app_id}/html` | 已发布快照 HTML |
-| GET | `/api/public/boards/{token}/apps/{app_id}/rows` | 已发布快照的实时行 |
+| GET | `/api/public/boards/{token}/apps/{app_id}/html` | 已发布快照 HTML（未实现，MVP 复用应用公开页） |
+| GET | `/api/public/boards/{token}/apps/{app_id}/rows` | 已发布快照的实时行（未实现，MVP 复用应用公开页） |
 | GET | `/p/board/{token}` | 服务端渲染的公开看板页 |
 
 **前端**
@@ -411,7 +411,7 @@ light_app_schedules (
 
 ### 6.6 P3 对外看板
 
-- Board token 只读；每个单元格检查该 app 是否有有效发布快照，未发布显示占位。
+> 实施状态（2026-12-09）：已落地 MVP。Board token 只读；每个单元格检查该 app 是否有有效发布快照，未发布显示占位；已发布应用嵌入其 `/p/{app_token}`。下方 board 作用域 bridge 与公开实时外部调用仍是后续项。
 - 公开看板页每格复用 sandbox iframe + `_SDK`，bridge 指向 board 作用域端点。
 - 看板 token 可撤销/轮换；`Cache-Control: no-store`；限流。
 - 公开实时外部调用仅当服务 `public_live=1` 且走结构化 adapter；否则只读缓存。
@@ -456,8 +456,8 @@ assistant/history.json  # 可选
 
 - 导入：新 app_id、目标 agent；恢复表/资产/HTML/capabilities；services/sources/schedules 默认 `disabled`；connector 实例缺失标记 `needs_binding`。
 - 不覆盖已有应用；名称冲突加后缀；可选 `publish_now`。
-- API：`GET /api/apps/{id}/export`、`POST /api/apps/import`。
-- CLI：`octop app export <app> --out bundle.zip`、`octop app import <bundle.zip> --agent <id>`（embedded server）。
+- API（**已实现 2026-12-09**）：`GET /api/apps/{app_id}/bundle`、`POST /api/apps/bundle/preflight`、`POST /api/apps/bundle/import`；复用 backup/restore v3，使用新 `app_id`，不携带 secret。
+- CLI（**待做**）：`octop app export <app> --out bundle.zip`、`octop app import <bundle.zip> --agent <id>`（embedded server）。
 - 安全：导出提示包含 PII；沿用 64MB/256MB 解压上限；可选密码加密放 P2。
 
 ### 7.2 D3 owner 一次性认证链接

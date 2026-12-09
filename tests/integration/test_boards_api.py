@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import httpx
 
+from octop.infra.apps.wiring import build_app_service
 from octop.infra.server import OctopServer
 
 
@@ -150,6 +151,100 @@ async def test_layout_rejects_app_owned_by_someone_else(
     )
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "BOARD_LAYOUT_INVALID"
+
+
+async def test_public_board_share_flow(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = _app_id(srv, "alice", agent_id, "Tracker")
+
+    r = await client.post("/api/boards", headers=alice_auth, json={"name": "Home"})
+    board_id = r.json()["board_id"]
+    r = await client.put(
+        f"/api/boards/{board_id}/layout",
+        headers=alice_auth,
+        json={"version": 1, "items": [_item(app_id)]},
+    )
+    assert r.status_code == 200
+
+    r = await client.get(f"/api/boards/{board_id}/share", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["shared"] is False
+
+    r = await client.post(f"/api/boards/{board_id}/share", headers=alice_auth)
+    assert r.status_code == 200
+    shared = r.json()
+    assert shared["shared"] is True
+    assert shared["token"]
+    assert shared["url"].endswith(f"/p/board/{shared['token']}")
+
+    r = await client.post(f"/api/boards/{board_id}/share", headers=bob_auth)
+    assert r.status_code == 403
+
+    r = await client.get(f"/api/public/boards/{shared['token']}")
+    assert r.status_code == 200
+    payload = r.json()
+    assert payload["board_id"] == board_id
+    assert payload["layout"]["items"][0]["app_id"] == app_id
+    assert payload["apps"][0]["published"] is False
+
+    r = await client.get(f"/p/board/{shared['token']}")
+    assert r.status_code == 200
+    assert "Tracker" in r.text
+    assert "Not published" in r.text
+    assert "no-store" in r.headers.get("cache-control", "")
+
+    r = await client.delete(f"/api/boards/{board_id}/share", headers=alice_auth)
+    assert r.status_code == 200
+    assert r.json()["shared"] is False
+
+    r = await client.get(f"/api/public/boards/{shared['token']}")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "BOARD_NOT_FOUND"
+
+
+async def test_public_board_embeds_published_app(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    assert srv.services is not None and srv.app_runtime is not None
+    alice = srv.services.user_repo.get_by_username("alice")
+    assert alice is not None
+    service = build_app_service(
+        repos=srv.services.repos,
+        workspaces=srv.app_runtime.agent_registry,
+    )
+    row = await service.create(
+        agent_id=agent_id,
+        owner_user_id=alice.id,
+        name="Published",
+        columns=[{"name": "title", "label": "Title", "type": "string"}],
+    )
+    app_id = row.app_id
+    await service.write_html(row, "<!doctype html><html><body><h1>Published</h1></body></html>")
+    await service.publish(row, user_id=alice.id, rotate=True)
+
+    r = await client.post("/api/boards", headers=alice_auth, json={"name": "Public"})
+    board_id = r.json()["board_id"]
+    await client.put(
+        f"/api/boards/{board_id}/layout",
+        headers=alice_auth,
+        json={"version": 1, "items": [_item(app_id)]},
+    )
+    r = await client.post(f"/api/boards/{board_id}/share", headers=alice_auth)
+    token = r.json()["token"]
+
+    r = await client.get(f"/api/public/boards/{token}")
+    assert r.status_code == 200, r.text
+    app = r.json()["apps"][0]
+    assert app["published"] is True
+    assert "/p/" in app["public_url"]
+
+    r = await client.get(f"/p/board/{token}")
+    assert r.status_code == 200
+    assert "<iframe" in r.text
+    assert "/p/" in r.text
 
 
 async def test_board_name_validation(

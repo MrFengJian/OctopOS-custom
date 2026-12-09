@@ -2341,7 +2341,20 @@
       "open": "Open detail",
       "menu": "Board menu",
       "backToBoards": "Back to boards",
-      "addExisting": "Add existing"
+      "addExisting": "Add existing",
+      "share": "Share board",
+      "shareCreate": "Create public link",
+      "shareRotate": "Rotate and copy",
+      "shareStop": "Stop sharing",
+      "shareCopied": "Public link copied",
+      "shareCopyTitle": "Copy public link",
+      "shareFailed": "Could not create the public link",
+      "shareStopped": "Public link revoked",
+      "shareStopFailed": "Could not revoke the public link",
+      "shareStopTitle": "Stop sharing this board?",
+      "shareStopConfirm": "The public link will stop working immediately. The board and its MiniApps are kept.",
+      "shareRotateTitle": "Rotate the public link?",
+      "shareRotateConfirm": "A new link will be created and copied. The previous link stops working."
     },
     "all": {
       "title": "Add existing MiniApps",

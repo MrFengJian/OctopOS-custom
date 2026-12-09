@@ -4782,6 +4782,58 @@ async def backup_app(
     )
 
 
+@router.get(
+    "/{app_id}/bundle",
+    summary="Export a portable MiniApp bundle",
+    description=(
+        "Same portable archive as GET /apps/{app_id}/backup, exposed as the "
+        "cross-host Bundle v2 export. It contains HTML, tables, assets, "
+        "artifacts, capabilities and integration declarations without secrets."
+    ),
+    responses={200: {"content": {"application/zip": {}}}},
+)
+async def export_app_bundle(
+    app_id: str,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> Response:
+    return await backup_app(app_id, user, server)
+
+
+@router.post(
+    "/bundle/preflight",
+    response_model=RestorePreflightOut,
+    summary="Check a portable MiniApp bundle before importing",
+    description="Same checks as POST /apps/restore/preflight for Bundle v2 archives.",
+)
+async def preflight_import_app_bundle(
+    file: UploadFile = File(...),  # noqa: B008
+    agent_id: str = Query(description="Agent whose workspace will host the imported app."),
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> RestorePreflightOut:
+    return await preflight_restore_app(file, agent_id, user, server)
+
+
+@router.post(
+    "/bundle/import",
+    response_model=AppDetail,
+    status_code=201,
+    summary="Import a portable MiniApp bundle",
+    description=(
+        "Creates a new app from GET /apps/{app_id}/bundle. Ids are not reused; "
+        "integration declarations are restored disabled and must be rebound."
+    ),
+)
+async def import_app_bundle(
+    file: UploadFile = File(...),  # noqa: B008
+    agent_id: str = Query(description="Agent whose workspace will host the imported app."),
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> AppDetail:
+    return await restore_app(file, agent_id, user, server)
+
+
 @router.patch(
     "/{app_id}/schema",
     response_model=AppDetail,

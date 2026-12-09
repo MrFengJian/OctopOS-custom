@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Empty, Spin, Typography } from "antd";
-import { ArrowLeft, Maximize2, RefreshCw } from "lucide-react";
+import { Button, Dropdown, Empty, Modal, Spin, Typography, type MenuProps } from "antd";
+import { ArrowLeft, Link2Off, Maximize2, RefreshCw, Share2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
 
@@ -8,6 +8,8 @@ import { appsApi, type AppSummary } from "../../api/modules/apps";
 import { boardsApi, type BoardDetail } from "../../api/modules/boards";
 import BoardGrid from "./BoardGrid";
 import { apiErrorMessage } from "../../utils/apiError";
+import { message } from "../../utils/antdMessage";
+import { fullscreenContainer } from "../../utils/overlayContainer";
 import styles from "./index.module.less";
 
 const { Text } = Typography;
@@ -23,6 +25,7 @@ export default function BoardViewPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
+  const [sharing, setSharing] = useState(false);
 
   const load = useCallback(async () => {
     if (!boardId) return;
@@ -71,6 +74,129 @@ export default function BoardViewPage() {
     if (el) void el.requestFullscreen().catch(() => {});
   }, []);
 
+  const copyShareLink = useCallback(
+    async (url: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        message.success(t("apps.board.shareCopied", "Public link copied"));
+      } catch {
+        Modal.info({
+          title: t("apps.board.shareCopyTitle", "Copy public link"),
+          content: <Text copyable>{url}</Text>,
+          getContainer: fullscreenContainer,
+        });
+      }
+    },
+    [t],
+  );
+
+  const createShare = useCallback(async () => {
+    if (!boardId) return;
+    setSharing(true);
+    try {
+      const share = await boardsApi.createShare(boardId);
+      if (!share.url) throw new Error("missing public board URL");
+      setBoard((prev) =>
+        prev
+          ? {
+              ...prev,
+              shared: true,
+              share_created_at: share.created_at ?? prev.share_created_at,
+            }
+          : prev,
+      );
+      await copyShareLink(share.url);
+    } catch (err) {
+      message.error(
+        apiErrorMessage(
+          err,
+          t("apps.board.shareFailed", "Could not create the public link"),
+          t,
+        ),
+      );
+    } finally {
+      setSharing(false);
+    }
+  }, [boardId, copyShareLink, t]);
+
+  const revokeShare = useCallback(async () => {
+    if (!boardId) return;
+    setSharing(true);
+    try {
+      await boardsApi.revokeShare(boardId);
+      setBoard((prev) =>
+        prev ? { ...prev, shared: false, share_created_at: null } : prev,
+      );
+      message.success(t("apps.board.shareStopped", "Public link revoked"));
+    } catch (err) {
+      message.error(
+        apiErrorMessage(
+          err,
+          t("apps.board.shareStopFailed", "Could not revoke the public link"),
+          t,
+        ),
+      );
+    } finally {
+      setSharing(false);
+    }
+  }, [boardId, t]);
+
+  const onShareMenu = useCallback(
+    (key: string) => {
+      if (key === "revoke") {
+        Modal.confirm({
+          getContainer: fullscreenContainer,
+          title: t("apps.board.shareStopTitle", "Stop sharing this board?"),
+          content: t(
+            "apps.board.shareStopConfirm",
+            "The public link will stop working immediately. The board and its MiniApps are kept.",
+          ),
+          okText: t("apps.board.shareStop", "Stop sharing"),
+          okButtonProps: { danger: true },
+          cancelText: t("common.cancel", "Cancel"),
+          onOk: revokeShare,
+        });
+        return;
+      }
+      if (board?.shared) {
+        Modal.confirm({
+          getContainer: fullscreenContainer,
+          title: t("apps.board.shareRotateTitle", "Rotate the public link?"),
+          content: t(
+            "apps.board.shareRotateConfirm",
+            "A new link will be created and copied. The previous link stops working.",
+          ),
+          okText: t("apps.board.shareRotate", "Rotate and copy"),
+          cancelText: t("common.cancel", "Cancel"),
+          onOk: createShare,
+        });
+        return;
+      }
+      void createShare();
+    },
+    [board?.shared, createShare, revokeShare, t],
+  );
+
+  const shareItems: MenuProps["items"] = [
+    {
+      key: "share",
+      icon: <Share2 size={14} />,
+      label: board?.shared
+        ? t("apps.board.shareRotate", "Rotate and copy")
+        : t("apps.board.shareCreate", "Create public link"),
+    },
+    ...(board?.shared
+      ? [
+          {
+            key: "revoke",
+            icon: <Link2Off size={14} />,
+            label: t("apps.board.shareStop", "Stop sharing"),
+            danger: true,
+          },
+        ]
+      : []),
+  ];
+
   const openApp = useCallback(
     (appId: string) => navigate(`/apps/${appId}`),
     [navigate],
@@ -100,6 +226,22 @@ export default function BoardViewPage() {
           <Text ellipsis className={styles.presentTitle}>
             {board?.name ?? t("apps.board.present", "Present")}
           </Text>
+          <Dropdown
+            trigger={["click"]}
+            menu={{
+              items: shareItems,
+              onClick: ({ key }) => onShareMenu(key),
+            }}
+          >
+            <Button
+              type="text"
+              icon={<Share2 size={16} />}
+              loading={sharing}
+              aria-label={t("apps.board.share", "Share board")}
+            >
+              {t("apps.board.share", "Share board")}
+            </Button>
+          </Dropdown>
           <Button
             type="text"
             icon={<RefreshCw size={16} />}

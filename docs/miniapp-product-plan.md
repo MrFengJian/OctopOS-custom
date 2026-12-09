@@ -1,6 +1,6 @@
 # MiniApp 产品定位与路线图
 
-> 日期：2026-11-15（路线图 2026-12-06 更新；事实数据同步至 2026-12-06），分支 `feature/interior-design-miniapp`，schema **v34 → v55**。
+> 日期：2026-11-15（路线图 2026-12-09 更新；事实数据同步至 2026-12-09），分支 `feature/interior-design-miniapp`，schema **v34 → v56**。
 >
 > 口径：**实现现状以 [MiniApp 功能与架构现状](./miniapp-overview.md) 为准；需求与决策历史见
 > [MiniApp 平台路线图](./miniapp-platform-roadmap.md)；阶段执行细节见
@@ -199,7 +199,7 @@ MiniApp 服务三类人（做台账的、看数的、审内容的），场景收
 | IM | ✅ | `app_share_link` 一次调用交付、纯文本格式化、单轮预算；owner 绑定后返回 app-scoped 免密链接 |
 | 运维 | ✅ | 指标、审计、限流（每进程） |
 
-规模：49 个 `app_*` Agent 工具；约 156 个 MiniApp 相关 HTTP 路由（含 1 个公开宿主页）；后端 `infra/apps/` 39 个模块、约 2.36 万行。
+规模：49 个 `app_*` Agent 工具；约 164 个 MiniApp 相关 HTTP 路由（含公开应用宿主页与公开看板页）；后端 `infra/apps/` 39 个模块、约 2.36 万行。
 
 ### 3.2 未落地
 
@@ -213,8 +213,8 @@ MiniApp 服务三类人（做台账的、看数的、审内容的），场景收
 | R2.2 事件收件箱 / `events.emit` | 完成（v37 + v42） | 收件箱/游标/ack/SDK/触发器/app.import 幂等已落地；出站事件复用 `infra/events` outbox + HMAC webhook |
 | R2.3 应用级调度 `light_app_schedules` | 中 | 见 §4 阶段 4（只做两个动作） |
 | R2.3 最小 workflow runner | 低（建议不做） | 见 §6 取舍 3 |
-| R2.4 公开看板 | 中（可滑档） | 见 §4 阶段 5 |
-| R3 Bundle v2（跨主机迁移） | 高 | 见 §4 阶段 6（建议提前） |
+| R2.4 公开看板 | **已完成（2026-12-09，v56）** | share token hash、`/api/public/boards/{token}`、`/p/board/{token}`；见 §4 阶段 5 |
+| R3 Bundle v2（跨主机迁移） | **API 已完成（2026-12-09）** | `/api/apps/{id}/bundle` + `/api/apps/bundle/preflight|import`；CLI 待做，见 §4 阶段 6 |
 | R3 IM 认证链接 / 渠道身份 | 中 | D4-lite 已落地；PR-11/12 的 sender 身份、app 工具收口与 `/link` 已实现并部署（schema v48） |
 | `data_version` 实时刷新 | **已完成（2026-11-15）** | `GET /api/apps/{id}/data-version` + 5 秒两段式轮询 + `data-changed` 事件（`dashboard/src/components/MiniAppFrame/useMiniAppDataVersion.ts`） |
 | 页面写能力（`updateRow` / 批量写） | **已完成（2026-11-15）** | SDK + 双宿主 bridge + 行级 CAS；见 §3.3 V1 |
@@ -233,8 +233,9 @@ MiniApp 服务三类人（做台账的、看数的、审内容的），场景收
 > 不用功能数量衡量，用"能不能撑住三类真实工作"衡量。路线图（§4）服务于这里的验收线；
 > 与验收线无关的阶段可以滑档。
 >
-> 进度快照（2026-12-05）：页面写、行查询 filter/sort、`data_version` 两段式轮询、
+> 进度快照（2026-12-09）：页面写、行查询 filter/sort、`data_version` 两段式轮询、
 > 行级变更历史（v40）、存储与派生副本收口、服务端分组聚合、引用列、查询下推、页面上传已落地；
+> 分发层（阶段 2）的公开看板、Bundle v2 API 与 IM 认证链接也已落地（schema v56）；
 > 应用自托管视频（阶段 1.5）仍按需。
 
 #### 验收线
@@ -271,10 +272,10 @@ MiniApp 服务三类人（做台账的、看数的、审内容的），场景收
 |---|---|
 | 事件收件箱 / 应用级 SSE | `infra/events` 的 `app.refresh` / `app.import` 已能把外部数据写进表；页面实时先用轮询兜住 |
 | `light_app_schedules` | 数据源级 `schedule_seconds` 已覆盖"定时同步"这一唯一真实需求 |
-| 公开看板分享 | 单应用公开链接已能对外；看板分享属分发层 |
+| 公开看板分享 | 单应用公开链接已能对外；看板分享属分发层（**2026-12-09 已在阶段 2 实现**） |
 | 同源视频播放 | 只在审片场景需要；先用关键帧图 + 外链绕开 |
 | workflow runner | 违反 §1.2 定位，编排归 `infra/cron` / `infra/events` |
-| Bundle v2 | 单实例备份 / 恢复已可用；跨主机迁移属分发层 |
+| Bundle v2 | 单实例备份 / 恢复已可用；跨主机迁移属分发层（**2026-12-09 已提供 API，CLI 待做**） |
 | 多实例一致性 | 单实例 MVP 可接受；文档需写明「每实例限流、行数上限可能略超」 |
 | **桌面 / 看板的功能补强** | 二者已形成完整闭环（看板服务端 CAS；桌面窗口/空间/任务控制/Dock）；剩余项见 `miniapp-overview.md` §2.9 / §2.12 的「完整度与缺口」。它们打磨的是展示层，而 §3.3 的 P0 在数据层 —— **先地基后橱窗**。唯一例外：桌面状态服务端化（现在只在 `localStorage`），它是"换设备即丢"的可用性问题，可单独提前 |
 
@@ -311,7 +312,7 @@ MiniApp 服务三类人（做台账的、看数的、审内容的），场景收
 |---|---:|---|---|---|---|
 | **0 收口** | 1–2 周 | 当前分支可验收 | 3D 端到端、性能/回退、CSP/公开链接 parity、AI 预算缺口清单、旧 P0 回归 | 阶段 0 + 阶段 1 剩余项 | ◐ |
 | **1 标杆** | 4–6 周 | 装修 + AI 闭环 | Form B 评估、Agent 生成/校验/截图、AI S1/S2、任务 UI/通知 | 阶段 1.5 + 阶段 2 的媒体/promote + 引擎 P1 | ◐ |
-| **2 分发** | 6–8 周 | 从工具到产品 | Bundle v2、公开看板、IM 认证链接、外部服务 promote、事件/调度收口 | 阶段 3–5 + 阶段 6a/6b/6c | ⛔/◐ |
+| **2 分发** | 6–8 周 | 从工具到产品 | Bundle v2、公开看板、IM 认证链接、外部服务 promote、事件/调度收口 | 阶段 3–5 + 阶段 6a/6b/6c | ◐（Bundle v2 API、公开看板、IM 认证链接已完成；CLI/promote 待做） |
 | **3 生态** | 触发式 | 互操作 | Dimina PoC、Taro/uni-app 适配、MCP 门面、市场 | 阶段 6 的市场/插件 + 新调研 | ⛔ |
 
 \* 按 2 后端 + 1 前端估算；以 Gate 为准，不以日历为准。Gate 1 的真机执行手册见 [MiniApp 真机测试方案](./miniapp-device-test-plan.md)。
@@ -428,19 +429,19 @@ MiniApp 服务三类人（做台账的、看数的、审内容的），场景收
 - **明确不做**：`run_agent`（等配额与审批模型）、workflow runner（见 §6 取舍 3）。
 - **验收**：多实例只执行一次；旧数据自动迁移；长任务不并发。
 
-### 阶段 5：R2.4 公开看板（可滑档）
+### 阶段 5：R2.4 公开看板（已完成 2026-12-09）
 
 - **交付**：每格必须有有效发布快照；board token 可撤销/轮换；隐藏表、PII、撤销立即生效；
   `Cache-Control: no-store`；限流。公开实时外部调用仅限结构化 adapter + `public_live=1`。
-- **滑档条件**：阶段 2 或 3 延期时，本阶段整体顺延到 R3。
+- **实现**：schema v56 增加 `share_token_hash` / `share_created_at`；`GET/POST/DELETE /api/boards/{id}/share`、`GET /api/public/boards/{token}`、`GET /p/board/{token}`。MVP 每格嵌入应用已发布的 `/p/{app_token}`；board 作用域 bridge 与公开实时外部调用未做。
 
 ### 阶段 6：R3 分发
 
 - **6a Bundle v2（建议提前到阶段 2 之后）**：导出/导入 HTML、schema、行、assets、capabilities、
   装配清单；导入时重新 `validate_html`；缺失 capabilities 用**安全默认集**（不是 legacy 全开）；
   services/schedules 默认 disabled；connector 标记 `needs_binding`；**不含凭据/token**。
-  API：`GET /api/apps/{id}/export`、`POST /api/apps/import`；
-  CLI：`octop app export/import`。
+  API（**已实现 2026-12-09**）：`GET /api/apps/{id}/bundle`、`POST /api/apps/bundle/preflight`、`POST /api/apps/bundle/import`；
+  CLI（**待做**）：`octop app export/import`。
 - **6b IM 认证链接**：owner 一次性认证链接，**不要用会被链接预览消耗的 `GET /auth/app?code=`**，
   改成中转确认页 / POST，单次消费、短 TTL、`no-referrer`。群聊/非 owner 只发公开只读链接。
 - **6c 渠道身份绑定（D4-lite）**：Dashboard 个人设置生成一次性绑定码，用户在 IM 私聊发送

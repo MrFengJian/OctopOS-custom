@@ -7,7 +7,9 @@ not silently overwrite each other.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -149,6 +151,8 @@ class BoardView:
     version: int
     created_at: int
     updated_at: int
+    shared: bool = False
+    share_created_at: int | None = None
 
     @property
     def item_count(self) -> int:
@@ -182,6 +186,8 @@ class BoardService:
             version=row.version,
             created_at=row.created_at,
             updated_at=row.updated_at,
+            shared=bool(row.share_token_hash),
+            share_created_at=row.share_created_at,
         )
 
     def get(self, board_id: str, *, user_id: int, is_admin: bool) -> BoardView:
@@ -218,6 +224,32 @@ class BoardService:
     def delete(self, board_id: str, *, user_id: int, is_admin: bool) -> None:
         row = self._get(board_id, user_id, is_admin=is_admin)
         self._board_repo.delete(row.board_id)
+
+    def share(
+        self,
+        board_id: str,
+        *,
+        user_id: int,
+        is_admin: bool,
+        now: int,
+    ) -> str:
+        """Create or rotate the public board token; returns the plain token once."""
+        self._get(board_id, user_id, is_admin=is_admin)
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        self._board_repo.set_share_token(board_id, digest, now=now)
+        return token
+
+    def revoke_share(self, board_id: str, *, user_id: int, is_admin: bool) -> None:
+        self._get(board_id, user_id, is_admin=is_admin)
+        self._board_repo.clear_share_token(board_id)
+
+    def resolve_public(self, token: str) -> LightAppBoardRow | None:
+        clean = token.strip()
+        if not clean:
+            return None
+        digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+        return self._board_repo.get_by_share_token_hash(digest)
 
     def set_layout(
         self,
