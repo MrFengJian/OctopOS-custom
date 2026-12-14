@@ -35,7 +35,7 @@ from octop.infra.agents.teams.team_manager import (
 )
 from octop.infra.agents.turn_resources import attach_turn_knowledge, resolve_turn_mcp
 from octop.infra.auth.channel_binding import resolve_identity
-from octop.infra.errors import OctopError
+from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.cli.events import message_event_to_cli_chunks
 from octop.infra.gateway.hitl.coordinator import (
     HitlAnswerOutcome,
@@ -1178,8 +1178,12 @@ class GlobalProcessor:
         )
         automatic = False
         if model_ref and not providers.is_model_ref_usable(model_ref):
+            if not (meta and isinstance(meta.get("model"), str) and meta.get("model", "").strip()):
+                self._agent_manager.clear_thread_model(agent_id, thread_id)
             model_ref = None
         if model_ref and not self._agent_manager.model_ref_allowed_for_user(user_id, model_ref):
+            if not (meta and isinstance(meta.get("model"), str) and meta.get("model", "").strip()):
+                self._agent_manager.clear_thread_model(agent_id, thread_id)
             model_ref = None
         if not model_ref:
             row = self._agent_repo.get(agent_id)
@@ -1206,17 +1210,60 @@ class GlobalProcessor:
                 model_ref = preferred
                 automatic = True
         if not model_ref:
-            fallback = self._agent_manager.resolve_fallback_model_ref()
+            try:
+                fallback = self._agent_manager.resolve_fallback_model_ref(user_id=user_id)
+            except TypeError:
+                fallback = self._agent_manager.resolve_fallback_model_ref()
             candidate = fallback.strip() if isinstance(fallback, str) and fallback.strip() else None
             if candidate and self._agent_manager.model_ref_allowed_for_user(user_id, candidate):
                 model_ref = candidate
                 automatic = True
         if not model_ref:
+            list_candidates = getattr(providers, "list_auto_route_candidates", None)
+            catalog = list_candidates(needs_multimodal=False) if callable(list_candidates) else None
+            if isinstance(catalog, list) and catalog:
+                has_allowed = any(
+                    self._agent_manager.model_ref_allowed_for_user(
+                        user_id, str(getattr(item, "ref", ""))
+                    )
+                    for item in catalog
+                )
+                if not has_allowed:
+                    raise OctopError(
+                        ErrorCode.FORBIDDEN,
+                        "no models are accessible to this user",
+                    )
+                # Authorized models exist in catalog, but fallback/health yielded none
+                # (e.g. all granted models are circuit-broken): fail closed instead of
+                # passing model=None to unfiltered HarnessAgentConfig.default_model.
+                raise OctopError(
+                    ErrorCode.AGENT_FAILED,
+                    "no healthy authorized model is currently available",
+                )
             return _ResolvedModelRoute(None, automatic=True)
-        resolved = providers.resolve_model_for_multimodal_turn(
-            model_ref,
-            needs_multimodal=needs_multimodal,
-        )
+        if needs_multimodal:
+            try:
+                resolved = providers.resolve_model_for_multimodal_turn(
+                    model_ref,
+                    needs_multimodal=needs_multimodal,
+                    allowed=lambda ref: self._agent_manager.model_ref_allowed_for_user(
+                        user_id, ref
+                    ),
+                )
+            except TypeError:
+                resolved = providers.resolve_model_for_multimodal_turn(
+                    model_ref,
+                    needs_multimodal=needs_multimodal,
+                )
+                if resolved and not self._agent_manager.model_ref_allowed_for_user(
+                    user_id, resolved
+                ):
+                    resolved = model_ref
+        else:
+            resolved = providers.resolve_model_for_multimodal_turn(
+                model_ref,
+                needs_multimodal=needs_multimodal,
+            )
         if resolved != model_ref:
             automatic = True
         return _ResolvedModelRoute(resolved, automatic=automatic)
@@ -1445,117 +1492,6 @@ class GlobalProcessor:
             media_backend=media_backend,
             locale=locale,
         )
-        model_route = self._resolve_harness_model_route(
-            agent_id,
-            thread_id,
-            meta,
-            user_id=user_id,
-            needs_multimodal=content_blocks_need_vision(content),
-        )
-        model_ref = model_route.model_ref
-        reasoning_overrides = self._resolve_reasoning_overrides(
-            user_id=user_id,
-            thread_id=thread_id,
-            model_ref=model_ref,
-            meta=meta,
-        )
-        explicit_mcp = meta.get("mcp_servers")
-        # A Web-originated turn always carries mcp_servers (possibly []), so
-        # the user can opt out of default_open for this turn.
-        if isinstance(explicit_mcp, list):
-            apply_defaults = False
-        else:
-            explicit_mcp = None
-            apply_defaults = True
-        resolved_mcp = await self._resolve_turn_mcp_servers(
-            agent_id=agent_id,
-            user_id=user_id,
-            explicit=explicit_mcp,
-            apply_defaults=apply_defaults,
-            raise_on_failure=False,
-        )
-        mcp_servers = resolved_mcp.harness if resolved_mcp is not None else None
-        shown_mcp = resolved_mcp.shown if resolved_mcp is not None else None
-        message_kwargs: dict[str, Any] = {}
-        composer = meta.get(COMPOSER_CTX_KEY)
-        if isinstance(composer, dict) and composer:
-            message_kwargs[COMPOSER_CTX_KEY] = composer
-        attachments = meta.get(INBOUND_ATTACHMENTS_KEY)
-        if not isinstance(attachments, list) or not attachments:
-            attachments = inbound_attachments_from_parts(msg.content)
-        if attachments:
-            message_kwargs[INBOUND_ATTACHMENTS_KEY] = attachments
-        if mcp_servers:
-            # Keep history chips aligned with the servers actually injected.
-            if isinstance(composer, dict) and composer:
-                stamped = dict(composer)
-                stamped["connectors"] = list(mcp_servers)
-                message_kwargs[COMPOSER_CTX_KEY] = stamped
-            else:
-                from octop.infra.gateway.process.message_keys import (  # noqa: PLC0415
-                    build_composer_context,
-                )
-
-                row = self._agent_repo.get(agent_id)
-                default_model = (row.default_model if row is not None else None) or None
-                shown = shown_mcp if shown_mcp is not None else mcp_servers
-                built = build_composer_context(
-                    mcp_servers=shown,
-                    skills=meta.get("skills") if isinstance(meta.get("skills"), list) else None,
-                    target_agent_ids=None,
-                    model_ref=model_ref,
-                    default_model=default_model,
-                )
-                if built:
-                    message_kwargs[COMPOSER_CTX_KEY] = built
-        request = build_harness_request(
-            thread_id=thread_id,
-            user_id=user_id,
-            agent_id=agent_id,
-            session_key=session_key,
-            source=f"{msg.channel_type}/{msg.channel_id}",
-            allowed_tools=getattr(msg, "allowed_tools", None),
-            content=content,
-            model=model_ref,
-            auto_route=model_route.automatic,
-            message_kwargs=message_kwargs or None,
-            reasoning_overrides=reasoning_overrides,
-            api_user_id=conversation_api_user_id(msg),
-            identity_verified=identity_verified,
-            owner_verified=bool(identity["owner_verified"]),
-            sender_user_id=identity["sender_user_id"],
-            sender_id=str(identity["sender_id"]),
-            account_key=str(identity["account_key"]),
-            chat_type=str(identity["chat_type"]),
-            locale=locale,
-        )
-        self.teams.stamp_host_runtime(request, agent_id)
-        knowledge_ids = self._attach_turn_knowledge_config(
-            request,
-            user_id=user_id,
-            is_admin=bool(meta.get("user_is_admin")),
-            explicit_ids=meta.get("knowledge_base_ids")
-            if isinstance(meta.get("knowledge_base_ids"), list)
-            else None,
-            locale=locale,
-            agent_id=agent_id,
-        )
-        if "skills" in meta:
-            request["skills"] = meta["skills"]
-        self._apply_turn_hitl_policy(thread_id, meta)
-        from octop.infra.gateway.process.message_keys import stamp_composer_fields  # noqa: PLC0415
-
-        stamp_composer_fields(request, knowledge_base_ids=knowledge_ids)
-        request = self._stamp_turn_conversation_mode(
-            request,
-            agent_id=agent_id,
-            thread_id=thread_id,
-            meta=meta,
-            user_text=msg.text,
-            mcp_servers=mcp_servers,
-            locale=locale,
-        )
-
         yield MessageEvent.typing()
         turn_started = time.perf_counter()
         stream_ok = False
@@ -1566,22 +1502,127 @@ class GlobalProcessor:
         origin = str((msg.metadata or {}).get("origin") or "")
         active_started = channel_type not in {"dashboard", "cli", "mcp"}
         turn_id = f"turn_{new_ulid()}"
-        history_tracker = await self._begin_history(agent_id, thread_id, request)
-        self._mark_care_replied(
-            agent_id=agent_id,
-            thread_id=thread_id,
-            history_tracker=history_tracker,
-        )
-        if active_started:
-            await self._publish_thread_state(
-                user_id=user_id,
-                agent_id=agent_id,
-                thread_id=thread_id,
-                turn_id=turn_id,
-                active=True,
-            )
+        history_tracker = TurnHistoryTracker.from_request({})
         projection_state = StreamProjectionState()
         try:
+            model_route = self._resolve_harness_model_route(
+                agent_id,
+                thread_id,
+                meta,
+                user_id=user_id,
+                needs_multimodal=content_blocks_need_vision(content),
+            )
+            model_ref = model_route.model_ref
+            reasoning_overrides = self._resolve_reasoning_overrides(
+                user_id=user_id,
+                thread_id=thread_id,
+                model_ref=model_ref,
+                meta=meta,
+            )
+            explicit_mcp = meta.get("mcp_servers")
+            # A Web-originated turn always carries mcp_servers (possibly []), so
+            # the user can opt out of default_open for this turn.
+            if isinstance(explicit_mcp, list):
+                apply_defaults = False
+            else:
+                explicit_mcp = None
+                apply_defaults = True
+            resolved_mcp = await self._resolve_turn_mcp_servers(
+                agent_id=agent_id,
+                user_id=user_id,
+                explicit=explicit_mcp,
+                apply_defaults=apply_defaults,
+                raise_on_failure=False,
+            )
+            mcp_servers = resolved_mcp.harness if resolved_mcp is not None else None
+            shown_mcp = resolved_mcp.shown if resolved_mcp is not None else None
+            message_kwargs: dict[str, Any] = {}
+            composer = meta.get(COMPOSER_CTX_KEY)
+            if isinstance(composer, dict) and composer:
+                message_kwargs[COMPOSER_CTX_KEY] = composer
+            attachments = meta.get(INBOUND_ATTACHMENTS_KEY)
+            if not isinstance(attachments, list) or not attachments:
+                attachments = inbound_attachments_from_parts(msg.content)
+            if attachments:
+                message_kwargs[INBOUND_ATTACHMENTS_KEY] = attachments
+            if mcp_servers:
+                # Keep history chips aligned with the servers actually injected.
+                if isinstance(composer, dict) and composer:
+                    stamped = dict(composer)
+                    stamped["connectors"] = list(mcp_servers)
+                    message_kwargs[COMPOSER_CTX_KEY] = stamped
+                else:
+                    from octop.infra.gateway.process.message_keys import (  # noqa: PLC0415
+                        build_composer_context,
+                    )
+
+                    row = self._agent_repo.get(agent_id)
+                    default_model = (row.default_model if row is not None else None) or None
+                    shown = shown_mcp if shown_mcp is not None else mcp_servers
+                    built = build_composer_context(
+                        mcp_servers=shown,
+                        skills=meta.get("skills") if isinstance(meta.get("skills"), list) else None,
+                        target_agent_ids=None,
+                        model_ref=model_ref,
+                        default_model=default_model,
+                    )
+                    if built:
+                        message_kwargs[COMPOSER_CTX_KEY] = built
+            request = build_harness_request(
+                thread_id=thread_id,
+                user_id=user_id,
+                agent_id=agent_id,
+                session_key=session_key,
+                source=f"{msg.channel_type}/{msg.channel_id}",
+                allowed_tools=getattr(msg, "allowed_tools", None),
+                content=content,
+                model=model_ref,
+                auto_route=model_route.automatic,
+                message_kwargs=message_kwargs or None,
+                reasoning_overrides=reasoning_overrides,
+                api_user_id=conversation_api_user_id(msg),
+                identity_verified=identity_verified,
+                owner_verified=bool(identity["owner_verified"]),
+                sender_user_id=identity["sender_user_id"],
+                sender_id=str(identity["sender_id"]),
+                account_key=str(identity["account_key"]),
+                chat_type=str(identity["chat_type"]),
+                locale=locale,
+            )
+            self.teams.stamp_host_runtime(request, agent_id)
+            knowledge_ids = self._attach_turn_knowledge_config(
+                request,
+                user_id=user_id,
+                is_admin=bool(meta.get("user_is_admin")),
+                explicit_ids=meta.get("knowledge_base_ids")
+                if isinstance(meta.get("knowledge_base_ids"), list)
+                else None,
+                locale=locale,
+                agent_id=agent_id,
+            )
+            if "skills" in meta:
+                request["skills"] = meta["skills"]
+            self._apply_turn_hitl_policy(thread_id, meta)
+            from octop.infra.gateway.process.message_keys import (  # noqa: PLC0415
+                stamp_composer_fields,
+            )
+
+            stamp_composer_fields(request, knowledge_base_ids=knowledge_ids)
+            request = self._stamp_turn_conversation_mode(
+                request,
+                agent_id=agent_id,
+                thread_id=thread_id,
+                meta=meta,
+                user_text=msg.text,
+                mcp_servers=mcp_servers,
+                locale=locale,
+            )
+            history_tracker = await self._begin_history(agent_id, thread_id, request)
+            self._mark_care_replied(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                history_tracker=history_tracker,
+            )
             turn_stream = project_stream(
                 self._agent_manager,
                 agent_id,
@@ -1918,41 +1959,11 @@ class GlobalProcessor:
         turn_started = time.perf_counter()
         self._hitl.expire_pending_for_thread(thread_id, agent_id=agent_id, user_id=user_id)
         self.teams.cancel_member_hitl(thread_id)
-        request = await self._build_dashboard_request(
-            msg,
-            agent_id=agent_id,
-            user_id=user_id,
-            session_key=session_key,
-            thread_id=thread_id,
-            meta=meta,
-            identity_verified=identity_verified,
-            identity=identity,
-        )
-        history_tracker = TurnHistoryTracker.from_request(request)
-        self._mark_care_replied(
-            agent_id=agent_id,
-            thread_id=thread_id,
-            history_tracker=history_tracker,
-        )
-        await self._aobserve_trajectory(
-            agent_id=agent_id,
-            thread_id=thread_id,
-            chunk={"type": "user", "content": msg.text or "", "source": channel_type},
-            enabled=traj_on,
-        )
-        await self._observe_turn_start_context(
-            agent_id=agent_id,
-            thread_id=thread_id,
-            request=request,
-            meta=meta,
-            phase="context",
-            trajectory_enabled=traj_on,
-        )
-
         stream_ok = False
         failure_saved = False
         harness_workspace = harness_workspace_for_agent(self._agent_manager, agent_id)
         usage_tracker = UsageTracker()
+        history_tracker = TurnHistoryTracker.from_request({})
         # Align with IM stream_project: only push tool_call ids opened this
         # turn, then dedupe intra-turn replays and identical path/URL frames.
         saw_tool_call = False
@@ -1962,6 +1973,36 @@ class GlobalProcessor:
         emitted_tool_error_ids: set[str] = set()
 
         try:
+            request = await self._build_dashboard_request(
+                msg,
+                agent_id=agent_id,
+                user_id=user_id,
+                session_key=session_key,
+                thread_id=thread_id,
+                meta=meta,
+                identity_verified=identity_verified,
+                identity=identity,
+            )
+            history_tracker = TurnHistoryTracker.from_request(request)
+            self._mark_care_replied(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                history_tracker=history_tracker,
+            )
+            await self._aobserve_trajectory(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                chunk={"type": "user", "content": msg.text or "", "source": channel_type},
+                enabled=traj_on,
+            )
+            await self._observe_turn_start_context(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                request=request,
+                meta=meta,
+                phase="context",
+                trajectory_enabled=traj_on,
+            )
             async for chunk in iter_with_session_auto_approve(
                 self._agent_manager.stream(agent_id, request),
                 thread_id=thread_id,
@@ -2733,7 +2774,10 @@ class GlobalProcessor:
             clean_generated_title,
             clip_title_source,
         )
-        from octop.infra.text_assist import run_text_assist  # noqa: PLC0415
+        from octop.infra.text_assist import (  # noqa: PLC0415
+            resolve_assist_model_for_user,
+            run_text_assist,
+        )
         from octop.infra.utils.locale import resolve_user_locale  # noqa: PLC0415
 
         fallback = clip_thread_title(source)
@@ -2743,11 +2787,17 @@ class GlobalProcessor:
         title = source
         try:
             locale = resolve_user_locale(user_repo=self._user_repo, user_id=user_id)
+            title_model = resolve_assist_model_for_user(
+                self._agent_manager,
+                user_id=user_id,
+                requested_model=None,
+            )
             generated = await run_text_assist(
                 models=self._agent_manager.host_models,
                 kind="chat.thread_title",
                 text=clip_title_source(source),
                 locale=locale,
+                default_model=title_model,
             )
             cleaned = clean_generated_title(generated)
             if cleaned:
