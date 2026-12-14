@@ -65,7 +65,7 @@ async def test_audit_records_risk_without_raw_values() -> None:
     assert payload["args_sha256"]
 
 
-async def test_audit_skips_non_app_tools_and_marks_errors() -> None:
+async def test_audit_skips_unrelated_tools_and_marks_app_errors() -> None:
     audit = _Audit()
     middleware = ToolAuditMiddleware(audit_repo=audit, agent_id="agent-1")
 
@@ -73,7 +73,9 @@ async def test_audit_skips_non_app_tools_and_marks_errors() -> None:
         return ToolMessage(content="ok", tool_call_id="call-1")
 
     with tool_scope("agent-1", 7):
-        await middleware.awrap_tool_call(_request("read_file", {"path": "x"}), ok_handler)
+        await middleware.awrap_tool_call(
+            _request("ask_user_question", {"question": "Continue?"}), ok_handler
+        )
     assert audit.rows == []
 
     async def error_handler(_request):
@@ -134,3 +136,51 @@ async def test_audit_uses_turn_configurable_for_channel_fields(monkeypatch) -> N
     assert payload["source"] == "weixin/ch1"
     assert payload["session_key_present"] is True
     assert payload["identity_verified"] is True
+
+
+async def test_audit_records_shell_commands_with_redacted_head() -> None:
+    audit = _Audit()
+    middleware = ToolAuditMiddleware(audit_repo=audit, agent_id="agent-1")
+
+    async def handler(_request):
+        return ToolMessage(content="ok", tool_call_id="call-1")
+
+    command = "curl https://example.com/hook?token=topsecret&next=1"
+    with tool_scope("agent-1", 7):
+        await middleware.awrap_tool_call(_request("execute", {"command": command}), handler)
+
+    row = audit.rows[0]
+    assert row["action"] == "agent.tool"
+    assert row["target"] == "execute"
+    payload = row["payload"]
+    assert payload["tool"] == "execute"
+    assert payload["user_id"] == 7
+    assert payload["arg_keys"] == ["command"]
+    assert "topsecret" not in json.dumps(payload)
+    assert "token=***" in payload["command_head"]
+    assert payload["args_sha256"]
+
+
+async def test_audit_records_file_paths_and_api_routes_without_query() -> None:
+    audit = _Audit()
+    middleware = ToolAuditMiddleware(audit_repo=audit, agent_id="agent-1")
+
+    async def handler(_request):
+        return ToolMessage(content="ok", tool_call_id="call-1")
+
+    with tool_scope("agent-1", 7):
+        await middleware.awrap_tool_call(
+            _request("read_file", {"file_path": "apps/app_1/app.html?x=1"}), handler
+        )
+        await middleware.awrap_tool_call(
+            _request("octop_api", {"method": "get", "path": "/api/apps?token=abc"}),
+            handler,
+        )
+
+    read_payload = audit.rows[0]["payload"]
+    assert audit.rows[0]["action"] == "agent.tool"
+    assert read_payload["path"] == "apps/app_1/app.html"
+
+    api_payload = audit.rows[1]["payload"]
+    assert api_payload["method"] == "GET"
+    assert api_payload["path"] == "/api/apps"

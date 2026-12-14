@@ -26,6 +26,7 @@ def test_ensure_seeded_creates_yaml(rules_store: ToolGuardRulesStore) -> None:
     assert rules_store.rules_file.is_file()
     content = rules_store.read_text()
     assert "TOOL_CMD_" in content
+    assert "OCTOP_HOST_RECON" in content
 
 
 def test_save_rejects_invalid_yaml(rules_store: ToolGuardRulesStore) -> None:
@@ -50,9 +51,20 @@ def test_save_valid_rule_and_reload_catalog(rules_store: ToolGuardRulesStore) ->
 """
     count, errors = rules_store.save_text(yaml_text)
     assert errors == []
-    assert count == 1
+    # The custom rule plus the mandatory Octop host-boundary rule.
+    assert count == 2
     catalog = rules_store.list_catalog()
     assert any(item["id"] == "CUSTOM_TEST_RULE" for item in catalog)
+    assert any(item["id"] == "OCTOP_HOST_RECON" for item in catalog)
+
+
+def test_octop_guard_extras_cannot_be_removed(rules_store: ToolGuardRulesStore) -> None:
+    rules_store.ensure_seeded()
+    count, errors = rules_store.save_text("# custom rules only\n")
+    assert errors == []
+    assert count == 1
+    assert "OCTOP_HOST_RECON" in rules_store.read_text()
+    assert "OCTOP_HOST_RECON" in rules_store.rules_file.read_text(encoding="utf-8")
 
 
 def test_legacy_file_is_adopted_once(tmp_path: Path) -> None:
@@ -71,9 +83,11 @@ def test_legacy_file_is_adopted_once(tmp_path: Path) -> None:
     second = ToolGuardRulesStore(paths=second_home, settings=settings)
     second.ensure_seeded()
 
-    assert second.read_text() == "rules: from-first\n"
-    assert second.rules_file.read_text(encoding="utf-8") == "rules: from-first\n"
-    assert settings.get(TOOL_GUARD_YAML) == "rules: from-first\n"
+    adopted = second.read_text()
+    assert adopted.startswith("rules: from-first")
+    assert "OCTOP_HOST_RECON" in adopted
+    assert second.rules_file.read_text(encoding="utf-8") == adopted
+    assert settings.get(TOOL_GUARD_YAML) == adopted
 
 
 def test_second_store_reads_settings_not_a_stale_file(tmp_path: Path) -> None:

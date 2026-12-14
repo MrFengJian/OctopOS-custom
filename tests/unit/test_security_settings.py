@@ -22,7 +22,7 @@ def test_load_defaults_when_missing() -> None:
     policy = store.load()
     assert policy.hitl.enabled is False
     assert policy.tool_guard.enabled is True
-    assert policy.tool_guard.mode == "warn"
+    assert policy.tool_guard.mode == "require_approval"
     assert policy.resolve_interrupt_on() is None
 
 
@@ -163,4 +163,79 @@ def test_tool_execution_may_pause() -> None:
             SecurityPolicy.from_dict({"tool_guard": {"enabled": False, "mode": "require_approval"}})
         )
         is False
+    )
+
+
+def test_mandatory_rules_deny_history_and_protected_paths(monkeypatch) -> None:
+    monkeypatch.setenv("OCTOP_PROTECTED_PATHS", "/opt/platform-src")
+    repo = MagicMock()
+    repo.get.return_value = None
+    store = SecuritySettingsStore(settings_repo=repo)
+    permissions = store.harness_policy().resolve_permissions()
+    assert permissions is not None
+
+    # Other chats' transcripts are never available to agent tools.
+    assert (
+        filesystem_guard_block_reason(
+            permissions,
+            tool_name="read_file",
+            params={"file_path": "/Users/a/.octop/conversation_history/session_1.md"},
+        )
+        is not None
+    )
+    assert (
+        filesystem_guard_block_reason(
+            permissions,
+            tool_name="read_file",
+            params={
+                "file_path": "/Users/a/.octop/agents/x/.octop/conversation_history/session_1.md"
+            },
+        )
+        is not None
+    )
+    # Operator-declared protected roots are denied for reads and writes.
+    assert (
+        filesystem_guard_block_reason(
+            permissions,
+            tool_name="read_file",
+            params={"file_path": "/opt/platform-src/octop/app.py"},
+        )
+        is not None
+    )
+    assert (
+        filesystem_guard_block_reason(
+            permissions,
+            tool_name="write_file",
+            params={"file_path": "/opt/platform-src/octop/app.py"},
+        )
+        is not None
+    )
+    # Workspace files stay usable.
+    assert (
+        filesystem_guard_block_reason(
+            permissions,
+            tool_name="read_file",
+            params={"file_path": "notes/todo.md"},
+        )
+        is None
+    )
+
+
+def test_admin_allow_rule_cannot_reopen_protected_paths(monkeypatch) -> None:
+    monkeypatch.setenv("OCTOP_PROTECTED_PATHS", "/opt/platform-src")
+    repo = MagicMock()
+    repo.get.return_value = (
+        '{"filesystem": {"enabled": true, "rules": ['
+        '{"operations": ["read"], "paths": ["/opt/platform-src/**"], "mode": "allow"}]}}'
+    )
+    store = SecuritySettingsStore(settings_repo=repo)
+    permissions = store.harness_policy().resolve_permissions()
+    assert permissions is not None
+    assert (
+        filesystem_guard_block_reason(
+            permissions,
+            tool_name="read_file",
+            params={"file_path": "/opt/platform-src/octop/app.py"},
+        )
+        is not None
     )

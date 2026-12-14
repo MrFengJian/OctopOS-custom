@@ -5360,6 +5360,7 @@ class AgentManager:
         from octop.infra.agents.middleware.binary_read_guard import BinaryReadGuardMiddleware
         from octop.infra.agents.middleware.browser_profile import BrowserProfileMiddleware
         from octop.infra.agents.middleware.channel_context import ChannelContextMiddleware
+        from octop.infra.agents.middleware.hard_deny import HardDenyMiddleware
         from octop.infra.agents.middleware.host_dispatch_guard import HostDispatchGuardMiddleware
         from octop.infra.agents.middleware.mcp_output_schema import (
             McpOutputSchemaMiddleware,
@@ -5407,6 +5408,8 @@ class AgentManager:
                 audit_repo=self._repos.audit_repo,
                 agent_id=row.agent_id,
             ),
+            # Inside the audit wrapper so blocked attempts still leave a row.
+            HardDenyMiddleware(),
             *(() if harness_handles_mcp_tool_errors() else (McpOutputSchemaMiddleware(),)),
             WorkspaceImageMaterializeMiddleware(workspace=ws, locale=agent_locale),
             ThreadArtifactsMiddleware(
