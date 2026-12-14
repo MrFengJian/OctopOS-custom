@@ -21,9 +21,14 @@ export function fitBoardRowHeight(
 ): number {
   if (fillHeight <= 0) return BOARD_FALLBACK_ROW_HEIGHT;
   const rows = Math.max(1, rowCount);
+  // Whole pixels, floored: an exact fractional fit makes the grid as tall as
+  // the scrollport, so the native scrollbar appears, shaves the measured
+  // height, the grid shrinks until the bar disappears, and the ResizeObserver
+  // loop repeats every frame (the board visibly twitches). Floored rows keep
+  // the content strictly inside the port, so the bar never toggles.
   return Math.max(
     BOARD_MIN_ROW_HEIGHT,
-    (fillHeight - (rows - 1) * BOARD_MARGIN_Y) / rows,
+    Math.floor((fillHeight - (rows - 1) * BOARD_MARGIN_Y) / rows),
   );
 }
 

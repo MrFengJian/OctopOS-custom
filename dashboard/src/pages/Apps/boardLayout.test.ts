@@ -39,6 +39,15 @@ describe("fitBoardRowHeight", () => {
   it("treats an empty layout as one row", () => {
     expect(fitBoardRowHeight(600, 0)).toBe(600);
   });
+
+  it("floors fractional rows so the grid cannot overflow its scrollport", () => {
+    // Regression: a fractional fit made the grid exactly as tall as the
+    // canvas; with classic scrollbars the bar toggled on/off every frame and
+    // the cells visibly twitched.
+    const height = fitBoardRowHeight(620.64, 4);
+    expect(Number.isInteger(height)).toBe(true);
+    expect(height * 4 + BOARD_MARGIN_Y * 3).toBeLessThanOrEqual(620.64);
+  });
 });
 
 function apps(count: number): BoardItem[] {
