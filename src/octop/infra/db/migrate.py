@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,9 @@ from octop.infra.db.octopos_migrations import (
 )
 from octop.infra.db.pool import DatabasePool
 from octop.infra.utils.ulid import new_ulid
+
+# pg_advisory_lock key shared by every process running core migrations.
+_PG_MIGRATION_LOCK_KEY = 0x6F63746F705F6D69  # "octop_mi"
 
 _MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 _SQL_STMT_RE = re.compile(r";\s*\n")
@@ -4674,7 +4678,7 @@ def _expand_page_tab_permissions(db: DatabasePool) -> None:
             )
 
 
-def run_migrations(db: DatabasePool) -> None:
+def _run_migrations_locked(db: DatabasePool) -> None:
     # A brand-new database is built entirely by migrations; the legacy repair
     # would pre-add columns that fork migration 025 also adds (e.g. cron meta).
     fresh = not _table_exists(db, "users")
@@ -4810,3 +4814,30 @@ def run_migrations(db: DatabasePool) -> None:
     _grant_bridge_permission(db)
     _expand_page_tab_permissions(db)
     _repair_connector_text_credentials(db)
+
+
+@contextmanager
+def _postgres_migration_lock(db: DatabasePool) -> Iterator[None]:
+    """Serialize core migrations across processes on PostgreSQL.
+
+    The lock lives on a dedicated autocommit connection so it spans the pool
+    connections used by migration helpers. SQLite needs no extra lock: writes
+    already run under BEGIN IMMEDIATE.
+    """
+    conninfo = getattr(db, "conninfo", None)
+    if db.dialect != "postgresql" or not conninfo:
+        yield
+        return
+    import psycopg  # noqa: PLC0415
+
+    with psycopg.connect(conninfo, autocommit=True) as lock_conn:
+        lock_conn.execute("SELECT pg_advisory_lock(%s)", (_PG_MIGRATION_LOCK_KEY,))
+        try:
+            yield
+        finally:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (_PG_MIGRATION_LOCK_KEY,))
+
+
+def run_migrations(db: DatabasePool) -> None:
+    with _postgres_migration_lock(db):
+        _run_migrations_locked(db)
