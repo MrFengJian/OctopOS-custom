@@ -576,6 +576,7 @@
     "KNOWLEDGE_UNSUPPORTED_TYPE": "知识库不支持此文档类型。",
     "KNOWLEDGE_NAME_TAKEN": "您已有同名知识库。",
     "KNOWLEDGE_NAME_INVALID": "名称无效。",
+    "KNOWLEDGE_PATH_INVALID": "路径无效。",
     "APP_NOT_FOUND": "小程序不存在。",
     "APP_FORBIDDEN": "没有权限访问该小程序。",
     "APP_NAME_INVALID": "小程序名称无效。",
