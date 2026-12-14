@@ -427,6 +427,10 @@ class ThreadRegistry:
     def set_title_if_null(self, thread_id: str, title: str) -> None:
         self._threads.set_title_if_null(thread_id, title)
 
+    def set_source(self, thread_id: str, source: str | None) -> None:
+        """Mark where a conversation came from (``"cron"`` hides it from chat)."""
+        self._threads.set_source(thread_id, source)
+
     def update_title(self, thread_id: str, title: str) -> None:
         self._threads.update_title(thread_id, title)
 
@@ -473,10 +477,20 @@ class ThreadRegistry:
         return self._threads.list_by_agent_user(agent_id=agent_id, user_id=user_id, limit=limit)
 
     def list_visible_threads(
-        self, *, agent_id: str, user_id: int, limit: int = 50
+        self,
+        *,
+        agent_id: str,
+        user_id: int,
+        limit: int = 50,
+        include_thread_id: str | None = None,
     ) -> list[ThreadRow]:
         """Threads this user owns, plus ones contributed on the same expert."""
-        return self._threads.list_visible(agent_id=agent_id, user_id=user_id, limit=limit)
+        return self._threads.list_visible(
+            agent_id=agent_id,
+            user_id=user_id,
+            limit=limit,
+            include_thread_id=include_thread_id,
+        )
 
     def set_contributed(self, thread_id: str, contributed: bool) -> None:
         self._threads.set_contributed(thread_id, contributed)

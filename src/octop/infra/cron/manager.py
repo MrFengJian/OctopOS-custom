@@ -532,6 +532,7 @@ class CronManager:
             delivery_service=self._delivery_service,
             cron_repo=self._repos.cron_repo,
             audit_repo=self._repos.audit_repo,
+            timezone=self._timezone,
         )
 
     def _on_job_missed(self, event: JobEvent) -> None:

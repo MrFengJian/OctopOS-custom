@@ -26,6 +26,7 @@ import {
   oneShotPhase,
   oneShotPhaseLabelKey,
 } from "../onceSchedule";
+import { RunHistory } from "./RunHistory";
 
 const { Text } = Typography;
 
@@ -35,6 +36,8 @@ interface JobDetailDrawerProps {
   open: boolean;
   job: CronJob | null;
   timeZone: string;
+  /** Owner agent; falls back to ``meta.orca_agent_id`` from the job row. */
+  agentId?: string | null;
   onClose: () => void;
 }
 
@@ -42,6 +45,7 @@ export function JobDetailDrawer({
   open,
   job,
   timeZone,
+  agentId,
   onClose,
 }: JobDetailDrawerProps) {
   const { t } = useTranslation();
@@ -50,6 +54,9 @@ export function JobDetailDrawer({
   if (!job) return null;
 
   const meta = (job.meta as Record<string, unknown> | undefined) ?? {};
+  const runAgentId =
+    agentId ||
+    (typeof meta.orca_agent_id === "string" ? meta.orca_agent_id : "");
   const sessionKey =
     typeof meta.octop_session_key === "string" ? meta.octop_session_key : "";
   const pinned = pinnedThreadId(sessionKey);
@@ -290,6 +297,23 @@ export function JobDetailDrawer({
           </Descriptions.Item>
         )}
       </Descriptions>
+
+      {runAgentId ? (
+        <>
+          <Divider
+            orientation="left"
+            orientationMargin={0}
+            style={{ fontSize: 13, fontWeight: 600 }}
+          >
+            {t("cronJobs.runs.title")}
+          </Divider>
+          <RunHistory
+            agentId={runAgentId}
+            cronId={job.id}
+            timeZone={timeZone}
+          />
+        </>
+      ) : null}
     </Drawer>
   );
 }

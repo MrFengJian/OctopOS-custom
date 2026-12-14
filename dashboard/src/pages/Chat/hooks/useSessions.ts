@@ -360,8 +360,9 @@ function visibleSessionsForAgent(
 async function fetchSessionsPage(
   agentId: string,
   limit: number,
+  includeThreadId?: string,
 ): Promise<{ sessions: Session[]; hasMore: boolean }> {
-  const rows = await octopThreadsApi.list(agentId, limit + 1);
+  const rows = await octopThreadsApi.list(agentId, limit + 1, includeThreadId);
   const hasMore = rows.length > limit;
   const sessions = sortSessions(
     rows.slice(0, limit).map((row) => toSession({ ...row, agent_id: agentId })),
@@ -515,9 +516,12 @@ export function useSessions(agentId: string | null) {
       try {
         const limit = getLoadedLimit(agentId);
         const probeLimit = Math.max(limit + 1, 50);
+        // Scheduled-task run records are filtered from the list; force-keep the
+        // one being opened so deep links are not rewritten as "missing".
         const { sessions: valid, hasMore: more } = await fetchSessionsPage(
           agentId,
           probeLimit,
+          threadId,
         );
         // Agent switched while the probe was in flight — do not rewrite URL.
         if (_storeAgentId !== agentId) return "unknown";

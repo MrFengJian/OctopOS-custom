@@ -1,6 +1,7 @@
 import { request } from "../request";
 import type {
   OctopCronRow,
+  OctopCronRunRow,
   OctopCronCreateBody,
   OctopCronPatchBody,
 } from "../types";
@@ -41,4 +42,9 @@ export const octopCronApi = {
     request<void>(`/agents/${agentId}/cron/${cronId}/run-now`, {
       method: "POST",
     }),
+
+  runs: (agentId: string, cronId: string, limit = 100) =>
+    request<OctopCronRunRow[]>(
+      `/agents/${agentId}/cron/${cronId}/runs?limit=${limit}`,
+    ),
 };

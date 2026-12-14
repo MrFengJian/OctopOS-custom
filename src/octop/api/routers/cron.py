@@ -201,6 +201,24 @@ async def get_cron(
     return cast(dict[str, Any], row.to_public_dict(include_agent=True))
 
 
+@router.get("/agents/{agent_id}/cron/{cron_id}/runs", summary="Cron run history")
+async def list_cron_runs(
+    agent_id: str,
+    cron_id: str,
+    limit: int = 100,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> list[dict[str, Any]]:
+    """Per-run execution records for one scheduled job, newest first."""
+    agent_row = require_agent_row(agent_id, user=user, as_user=None, server=server)
+    existing = _get_cron_manager(server).get(cron_id)
+    if existing is None:
+        raise OctopError(ErrorCode.NOT_FOUND, "cron job not found")
+    _assert_cron_manage(agent_id=agent_id, agent_row=agent_row, user=user, row=existing)
+    runs = server.services.cron_repo.list_runs(cron_id, limit=max(1, min(limit, 500)))
+    return [run.to_public_dict() for run in runs]
+
+
 @router.patch("/agents/{agent_id}/cron/{cron_id}", summary="Update cron job")
 async def patch_cron(
     agent_id: str,

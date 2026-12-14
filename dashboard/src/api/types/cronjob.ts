@@ -86,6 +86,18 @@ export interface OctopCronRow {
   last_error: string | null;
 }
 
+/** One execution record — returned by GET /api/agents/:id/cron/:cronId/runs */
+export interface OctopCronRunRow {
+  run_id: string;
+  cron_id: string;
+  name: string;
+  thread_id: string | null;
+  status: "running" | "ok" | "error" | string;
+  error: string | null;
+  started_at: number;
+  finished_at: number | null;
+}
+
 /** Body sent to POST /api/agents/:id/cron */
 export interface OctopCronCreateBody {
   name?: string | null;

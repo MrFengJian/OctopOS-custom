@@ -408,6 +408,7 @@ function CronJobsPage() {
         open={detailDrawerOpen}
         job={detailJob}
         timeZone={cronTimezone}
+        agentId={activeAgentId}
         onClose={handleDetailClose}
       />
 

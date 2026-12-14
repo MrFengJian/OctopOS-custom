@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import logging
 import time
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from octop.infra.cron.delivery import CronDeliveryCommand
 from octop.infra.cron.task_type import normalize_cron_task_type
@@ -41,6 +44,7 @@ class CronJob:
         cron_repo: CronJobRepo,
         audit_repo: AuditRepo,
         meta: dict[str, Any] | None = None,
+        timezone: str = "UTC",
     ) -> None:
         self._cron_id = cron_id
         self._name = name
@@ -57,6 +61,7 @@ class CronJob:
         self._script_lang = script_lang
         self._script_source = script_source
         self._script_path = script_path
+        self._timezone = timezone or "UTC"
         self._delivery_service = delivery_service
         self._cron_repo = cron_repo
         self._audit_repo = audit_repo
@@ -69,6 +74,7 @@ class CronJob:
         delivery_service: CronDeliveryService,
         cron_repo: CronJobRepo,
         audit_repo: AuditRepo,
+        timezone: str = "UTC",
     ) -> CronJob:
         return cls(
             cron_id=row.cron_id,
@@ -89,6 +95,7 @@ class CronJob:
             delivery_service=delivery_service,
             cron_repo=cron_repo,
             audit_repo=audit_repo,
+            timezone=timezone,
         )
 
     async def run(
@@ -103,6 +110,7 @@ class CronJob:
 
         METRICS.inc("cron_runs_total")
         ts = int(time.time())
+        run_id = self._start_run_record(ts)
 
         try:
             await self._delivery_service.deliver(
@@ -122,12 +130,18 @@ class CronJob:
                     script_lang=self._script_lang,
                     script_source=self._script_source,
                     script_path=self._script_path,
+                    run_id=run_id,
+                    thread_title=self._thread_title(ts),
                 )
             )
+        except asyncio.CancelledError:
+            self._finish_run_record(run_id, status="error", error="cancelled")
+            raise
         except Exception as exc:
             METRICS.inc("cron_errors_total")
             logger.exception("cron job %s failed", self._cron_id)
             err = str(exc)
+            self._finish_run_record(run_id, status="error", error=err)
             recorded = self._record(
                 ts,
                 "error",
@@ -147,6 +161,7 @@ class CronJob:
             if raise_on_error:
                 raise
             return True
+        self._finish_run_record(run_id, status="ok")
         recorded_ok = self._record(
             ts,
             "ok",
@@ -163,6 +178,41 @@ class CronJob:
             target=self._cron_id,
         )
         return True
+
+    def _start_run_record(self, ts: int) -> str | None:
+        """Open a per-run history row; internal team-drive wakes stay unlisted."""
+        from octop.infra.agents.teams.drive import TEAM_DRIVE_KIND  # noqa: PLC0415
+
+        if self._meta.get("kind") == TEAM_DRIVE_KIND:
+            return None
+        try:
+            return self._cron_repo.start_run(
+                cron_id=self._cron_id,
+                agent_id=self._agent_id,
+                user_id=self._user_id,
+                name=self._name,
+                started_at=ts,
+            )
+        except Exception:
+            logger.warning("cron run history unavailable for %s", self._cron_id, exc_info=True)
+            return None
+
+    def _finish_run_record(
+        self, run_id: str | None, *, status: str, error: str | None = None
+    ) -> None:
+        if run_id is None:
+            return
+        try:
+            self._cron_repo.finish_run_record(run_id, status=status, error=error)
+        except Exception:
+            logger.warning("failed to finish cron run record %s", run_id, exc_info=True)
+
+    def _thread_title(self, ts: int) -> str:
+        """``YYYY-MM-DD HH:mm:ss · name`` — run time first survives the 40-char clip."""
+        stamp = dt.datetime.fromtimestamp(ts, ZoneInfo(self._timezone)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        return f"{stamp} · {self._name}" if self._name else stamp
 
     def _record(
         self,

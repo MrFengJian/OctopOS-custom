@@ -58,6 +58,10 @@ class CronDeliveryCommand:
     script_lang: str | None = None
     script_source: str | None = None
     script_path: str | None = None
+    # Run-history bookkeeping (``cron_runs``): the row this delivery belongs to
+    # and the run-time title a cron-opened thread should carry.
+    run_id: str | None = None
+    thread_title: str | None = None
 
 
 class CronDeliveryService:
@@ -116,12 +120,22 @@ class CronDeliveryService:
             else:
                 await self._bind_latest_thread(session_key)
             session = self._gateway.require_session(command.agent_id, session_key)
+            # A run that opens its own conversation (fresh thread, or the one
+            # recovery just created) owns it: it becomes a run record on the
+            # Automation page instead of chat history.
+            internal = command.meta.get("kind") == "team_drive"
+            cron_owned = not internal and (
+                command.fresh_thread
+                or (recovered_thread_id is not None and session.thread_id == recovered_thread_id)
+            )
+            if not internal:
+                self._record_run_thread(command, session.thread_id, cron_owned=cron_owned)
             if command.task_type == "text":
-                await self._publish_fixed(command, session, command.prompt)
+                await self._publish_fixed(command, session, command.prompt, cron_owned=cron_owned)
             elif command.task_type == "script":
-                await self._deliver_script(command, session)
+                await self._deliver_script(command, session, cron_owned=cron_owned)
             else:
-                await self._deliver_agent(command, session)
+                await self._deliver_agent(command, session, cron_owned=cron_owned)
 
         await self._gateway.run_in_session(
             command.agent_id,
@@ -134,6 +148,8 @@ class CronDeliveryService:
         command: CronDeliveryCommand,
         session: SessionRow,
         outbound: str,
+        *,
+        cron_owned: bool = False,
     ) -> None:
         projected: list[ThreadMessageInput] = []
         title_source = outbound
@@ -166,7 +182,7 @@ class CronDeliveryService:
             projected = message_inputs(appended, dedupe_missing_ids=True)
 
         self._project_best_effort(session.thread_id, projected)
-        self._remember_thread_title(session, command)
+        self._remember_thread_title(session, command, cron_owned=cron_owned)
         await self._gateway.push_session_text(
             session,
             outbound,
@@ -178,6 +194,8 @@ class CronDeliveryService:
         self,
         command: CronDeliveryCommand,
         session: SessionRow,
+        *,
+        cron_owned: bool = False,
     ) -> None:
         locale = resolve_user_locale(
             user_repo=self._repos.user_repo,
@@ -221,7 +239,7 @@ class CronDeliveryService:
             locale,
             name=command.cron_name,
         )
-        await self._publish_fixed(command, session, outbound)
+        await self._publish_fixed(command, session, outbound, cron_owned=cron_owned)
 
     def _backend_spec(self, agent_id: str) -> Any:
         row = self._agent_manager.get_row(agent_id)
@@ -255,6 +273,8 @@ class CronDeliveryService:
         self,
         command: CronDeliveryCommand,
         session: SessionRow,
+        *,
+        cron_owned: bool = False,
     ) -> None:
         from octop.infra.agents.teams.drive import (
             TEAM_DRIVE_KIND,
@@ -332,7 +352,7 @@ class CronDeliveryService:
                 if is_wake:
                     inputs = [item for item in inputs if not wake_frame_text(item, command.prompt)]
                 self._project_best_effort(session.thread_id, inputs)
-                self._remember_thread_title(session, command)
+                self._remember_thread_title(session, command, cron_owned=cron_owned)
         if usage.usage is not None:
             from octop.infra.agents.teams.service import usage_owner_id  # noqa: PLC0415
 
@@ -595,15 +615,29 @@ class CronDeliveryService:
             acting_user_id=session.user_id,
         )
 
-    def _remember_thread_title(self, session: SessionRow, command: CronDeliveryCommand) -> None:
+    def _remember_thread_title(
+        self,
+        session: SessionRow,
+        command: CronDeliveryCommand,
+        *,
+        cron_owned: bool = False,
+    ) -> None:
         """Name the conversation when the scheduled run writes it.
 
         Push only titles dashboard/CLI sessions, and only after the channel
         accepts the text. A failed push, an IM target, or an agent run that
         died after projecting history left ``threads.title`` null until the
         user sent the next message.
+
+        A cron-opened thread is listed as a run record, so its title carries the
+        exact run time (``command.thread_title``); the user's own threads keep
+        the plain job name.
         """
-        title = (command.cron_name or "").strip() or (command.prompt or "").strip()
+        title = (
+            (command.thread_title if cron_owned else "")
+            or (command.cron_name or "").strip()
+            or (command.prompt or "").strip()
+        )
         if not title:
             return
         try:
@@ -614,6 +648,22 @@ class CronDeliveryService:
                 session.thread_id,
                 exc_info=True,
             )
+
+    def _record_run_thread(
+        self,
+        command: CronDeliveryCommand,
+        thread_id: str,
+        *,
+        cron_owned: bool,
+    ) -> None:
+        """Link the run to its conversation and hide cron-opened threads from chat."""
+        try:
+            if command.run_id:
+                self._repos.cron_repo.attach_run_thread(command.run_id, thread_id)
+            if cron_owned:
+                self._gateway.thread_registry.set_source(thread_id, "cron")
+        except Exception:
+            logger.warning("failed to record cron run thread=%s", thread_id, exc_info=True)
 
     def _project_best_effort(
         self,

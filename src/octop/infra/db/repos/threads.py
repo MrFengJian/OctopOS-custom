@@ -54,6 +54,9 @@ class ThreadRow:
     pending_plan_path: str | None = None
     hitl_policy: str | None = None
     contributed: bool = False
+    # ``"cron"`` marks a conversation opened by a scheduled task; those stay out
+    # of the chat history and are listed as run records on the Automation page.
+    source: str | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> ThreadRow:
@@ -77,6 +80,10 @@ class ThreadRow:
             contributed = bool(r["contributed"])
         except (KeyError, IndexError):
             contributed = False
+        try:
+            source = str(r["source"]) if r["source"] else None
+        except (KeyError, IndexError):
+            source = None
         return cls(
             id=r["id"],
             thread_id=r["thread_id"],
@@ -96,6 +103,7 @@ class ThreadRow:
             pending_plan_path=str(pending_plan_path) if pending_plan_path else None,
             hitl_policy=str(hitl_policy) if hitl_policy else None,
             contributed=contributed,
+            source=source,
         )
 
 
@@ -281,24 +289,54 @@ class ThreadRepo:
             ).fetchall()
         return map_rows(rows, ThreadRow)
 
-    def list_visible(self, *, agent_id: str, user_id: int, limit: int = 50) -> list[ThreadRow]:
-        """Own threads plus conversations contributed to this shared expert."""
+    def list_visible(
+        self,
+        *,
+        agent_id: str,
+        user_id: int,
+        limit: int = 50,
+        include_thread_id: str | None = None,
+    ) -> list[ThreadRow]:
+        """Own threads plus conversations contributed to this shared expert.
+
+        Conversations opened by scheduled tasks (``source='cron'``) are run
+        records, not chat history. ``include_thread_id`` keeps one of them when
+        it is being opened directly (the record's "open conversation" link).
+        """
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM threads WHERE agent_id = ? "
                 "AND (user_id = ? OR contributed = 1) "
+                "AND (COALESCE(source, '') != 'cron' OR thread_id = ?) "
                 "ORDER BY pinned DESC, "
                 "CASE WHEN last_active > 0 THEN last_active ELSE created_at END DESC, "
                 "thread_id DESC LIMIT ?",
-                (agent_id, user_id, limit),
+                (agent_id, user_id, include_thread_id or "", limit),
             ).fetchall()
-        return map_rows(rows, ThreadRow)
+            out = map_rows(rows, ThreadRow)
+            if include_thread_id and all(r.thread_id != include_thread_id for r in out):
+                # Still reachable when it sorts beyond the page window.
+                pinned = conn.execute(
+                    "SELECT * FROM threads WHERE thread_id = ? AND agent_id = ? "
+                    "AND (user_id = ? OR contributed = 1)",
+                    (include_thread_id, agent_id, user_id),
+                ).fetchone()
+                if pinned is not None:
+                    out.append(ThreadRow.from_row(pinned))
+        return out
 
     def set_contributed(self, thread_id: str, contributed: bool) -> None:
         with self._db.transaction() as conn:
             conn.execute(
                 "UPDATE threads SET contributed = ? WHERE thread_id = ?",
                 (bool_int(contributed), thread_id),
+            )
+
+    def set_source(self, thread_id: str, source: str | None) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE threads SET source = ? WHERE thread_id = ?",
+                (source, thread_id),
             )
 
     def list_by_session(self, *, session_key: str, limit: int = 50) -> list[ThreadRow]:

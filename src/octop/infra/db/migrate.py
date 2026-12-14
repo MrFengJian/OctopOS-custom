@@ -306,6 +306,37 @@ def _rebuild_sqlite_cron_jobs(db: DatabasePool) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _ensure_cron_runs_schema(db: DatabasePool) -> None:
+    """Per-run cron history and the thread-origin marker that hides cron chats."""
+    if _table_exists(db, "threads"):
+        _ensure_column(db, "threads", "source", "TEXT")
+    pk = _integer_pk_sql(db)
+    with db.connect() as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS cron_runs (
+              id          {pk},
+              run_id      TEXT NOT NULL UNIQUE,
+              cron_id     TEXT NOT NULL,
+              name        TEXT NOT NULL DEFAULT '',
+              agent_id    TEXT NOT NULL,
+              user_id     INTEGER NOT NULL,
+              thread_id   TEXT,
+              status      TEXT NOT NULL DEFAULT 'running',
+              error       TEXT,
+              started_at  INTEGER NOT NULL,
+              finished_at INTEGER
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cron_runs_agent ON cron_runs(agent_id, started_at DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cron_runs_cron ON cron_runs(cron_id, started_at DESC)"
+        )
+
+
 _CRON_JOBS_COLUMNS = (
     "id",
     "cron_id",
@@ -4692,6 +4723,7 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_user_invites_schema(db)
     _ensure_thread_message_projection_schema(db)
     _ensure_cron_jobs_schema(db)
+    _ensure_cron_runs_schema(db)
     _ensure_trajectory_events_schema(db)
     _ensure_connectors_v13_schema(db)
     _ensure_user_policy_schema(db)

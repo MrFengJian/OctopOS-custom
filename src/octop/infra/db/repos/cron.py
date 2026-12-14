@@ -29,6 +29,7 @@ __all__ = [
     "DEFAULT_CRON_TASK_TYPE",
     "CronJobRepo",
     "CronJobRow",
+    "CronRunRow",
     "CronTaskType",
     "normalize_cron_task_type",
     "require_cron_task_type",
@@ -173,6 +174,51 @@ class CronJobRow:
         return out
 
 
+@dataclass(frozen=True)
+class CronRunRow:
+    """One scheduled execution (``cron_runs`` row), shown as a run record."""
+
+    id: int
+    run_id: str
+    cron_id: str
+    name: str
+    agent_id: str
+    user_id: int
+    thread_id: str | None
+    status: str
+    error: str | None
+    started_at: int
+    finished_at: int | None
+
+    @classmethod
+    def from_row(cls, r: DbRow) -> CronRunRow:
+        return cls(
+            id=r["id"],
+            run_id=str(r["run_id"]),
+            cron_id=str(r["cron_id"]),
+            name=_optional_str(r, "name") or "",
+            agent_id=str(r["agent_id"]),
+            user_id=int(r["user_id"]),
+            thread_id=_optional_str(r, "thread_id"),
+            status=str(r["status"]),
+            error=_optional_str(r, "error"),
+            started_at=int(r["started_at"]),
+            finished_at=opt_int(cell(r, "finished_at")),
+        )
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "cron_id": self.cron_id,
+            "name": self.name,
+            "thread_id": self.thread_id,
+            "status": self.status,
+            "error": self.error,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+        }
+
+
 class CronJobRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
@@ -264,6 +310,59 @@ class CronJobRepo:
 
     def _now_sql(self) -> str:
         return unix_now_sql(self._db.dialect)
+
+    # -- run history ---------------------------------------------------------
+
+    def start_run(
+        self,
+        *,
+        cron_id: str,
+        agent_id: str,
+        user_id: int,
+        name: str,
+        started_at: int | None = None,
+    ) -> str:
+        """Open a ``running`` history row; returns its public ``run_id``."""
+        run_id = uuid.uuid4().hex
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO cron_runs(run_id, cron_id, name, agent_id, user_id, "
+                "status, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?)",
+                (
+                    run_id,
+                    cron_id,
+                    name or "",
+                    agent_id,
+                    user_id,
+                    started_at if started_at is not None else now_ts(),
+                ),
+            )
+        return run_id
+
+    def attach_run_thread(self, run_id: str, thread_id: str) -> None:
+        """Link a run record to the conversation this run wrote into."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE cron_runs SET thread_id = ? WHERE run_id = ?",
+                (thread_id, run_id),
+            )
+
+    def finish_run_record(self, run_id: str, *, status: str, error: str | None = None) -> None:
+        """Close a history row (separate from the job row's ``finish_run``)."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE cron_runs SET status = ?, error = ?, finished_at = ? WHERE run_id = ?",
+                (status, (error or "")[:4000] or None, now_ts(), run_id),
+            )
+
+    def list_runs(self, cron_id: str, *, limit: int = 100) -> list[CronRunRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM cron_runs WHERE cron_id = ? "
+                "ORDER BY started_at DESC, id DESC LIMIT ?",
+                (cron_id, max(1, int(limit))),
+            ).fetchall()
+        return map_rows(rows, CronRunRow)
 
     def claim_run(
         self,

@@ -221,6 +221,7 @@ async def list_threads(
     agent_id: str,
     limit: int = 50,
     as_user: int | None = None,
+    include_thread: str | None = None,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
@@ -228,12 +229,19 @@ async def list_threads(
 
     ``turn_active`` is true while a turn is still streaming; ``awaiting_user``
     is true when the thread is paused on a HITL approval or question.
+
+    Conversations opened by scheduled tasks are run records, not chat history,
+    so they are filtered out — ``include_thread`` force-keeps one that is being
+    opened directly.
     """
     require_agent_row(agent_id, user=user, as_user=as_user, server=server)
     thread_registry = server.app_runtime.gateway.thread_registry
     effective_uid = as_user if as_user is not None else user.id
     rows = thread_registry.list_visible_threads(
-        agent_id=agent_id, user_id=effective_uid, limit=limit
+        agent_id=agent_id,
+        user_id=effective_uid,
+        limit=limit,
+        include_thread_id=include_thread,
     )
     bound = thread_registry.get_bound_thread_id(
         ThreadRegistry.dashboard_key(agent_id=agent_id, user_id=effective_uid)
