@@ -51,6 +51,7 @@ import MemoryStorage from "./MemoryStorage";
 
 interface Props {
   agentId: string;
+  onSaved?: () => void;
 }
 
 const MIN_IDLE_MINUTES = 1;
@@ -105,7 +106,7 @@ function effectiveDraft(draft: SettingsDraft) {
   };
 }
 
-export default function MemorySettings({ agentId }: Props) {
+export default function MemorySettings({ agentId, onSaved }: Props) {
   const { t } = useTranslation();
   const currentUser = useCurrentUser();
   const canEditGlobalMemory = userCan(currentUser, "memory_defaults");
@@ -263,6 +264,7 @@ export default function MemorySettings({ agentId }: Props) {
         extract_extra_body: parsedExtraBody,
       });
       applyConfig(cfg, draft);
+      onSaved?.();
       message.success(t("memory.settings.saved", "已保存，agent 将自动重载"));
     } catch {
       message.error(t("memory.settings.saveFailed", "保存失败"));
