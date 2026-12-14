@@ -524,7 +524,7 @@ export default function Sidebar({
     <>
       <img
         src={isRailCollapsed ? collapsedMarkSrc : wordmarkSrc}
-        alt="OctopOS"
+        alt="云湾网安AI管家"
         className={isRailCollapsed ? styles.brandMarkCollapsed : undefined}
         style={{
           height: isRailCollapsed ? 26 : isMobile ? 38 : 36,

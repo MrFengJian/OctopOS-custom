@@ -979,7 +979,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                       "chat.steer.placeholder",
                       "Keep typing to queue a mid-turn steer…",
                     )
-                  : t("chatWelcome.inputPlaceholder", "Message OctopOS...")
+                  : t("chatWelcome.inputPlaceholder", "Message 云湾网安AI管家...")
               }
               rows={1}
               disabled={disabled}
