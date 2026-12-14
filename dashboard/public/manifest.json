@@ -2,13 +2,13 @@
   "id": "/",
   "name": "OctopOS",
   "short_name": "OctopOS",
-  "description": "小微企业的智能管理助手 — 多用户、多专家",
+  "description": "OctopOS — 自托管的、多用户多 Agent 的 AI 工作平台",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0f1117",
-  "theme_color": "#ffffff",
+  "background_color": "#060a13",
+  "theme_color": "#0a1224",
   "prefer_related_applications": false,
   "lang": "zh-CN",
   "icons": [
@@ -25,7 +25,7 @@
       "purpose": "any"
     },
     {
-      "src": "/pwa-512.png",
+      "src": "/pwa-512-maskable.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
@@ -37,5 +37,8 @@
       "purpose": "any"
     }
   ],
-  "categories": ["productivity", "utilities"]
+  "categories": [
+    "productivity",
+    "utilities"
+  ]
 }

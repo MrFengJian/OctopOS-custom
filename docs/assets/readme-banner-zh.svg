@@ -6,13 +6,13 @@
       <stop offset="1" stop-color="#111C36"/>
     </linearGradient>
     <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2DD4BF"/>
-      <stop offset="0.55" stop-color="#60A5FA"/>
-      <stop offset="1" stop-color="#A78BFA"/>
+      <stop offset="0" stop-color="#6EE7DA"/>
+      <stop offset="0.52" stop-color="#2DD4BF"/>
+      <stop offset="1" stop-color="#14B8A6"/>
     </linearGradient>
     <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#5EEAD4"/>
-      <stop offset="1" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#0D9488"/>
     </linearGradient>
     <radialGradient id="glowTeal" cx="50%" cy="50%" r="50%">
       <stop offset="0" stop-color="#2DD4BF" stop-opacity="0.30"/>
@@ -25,9 +25,21 @@
     <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
       <path d="M36 0H0V36" fill="none" stroke="#FFFFFF" stroke-opacity="0.035"/>
     </pattern>
-    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="18"/>
-    </filter>
+    <linearGradient id="finMark" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#2DD4BF"/>
+      <stop offset="0.7" stop-color="#14B8A6"/>
+      <stop offset="1" stop-color="#0F766E"/>
+    </linearGradient>
+    <linearGradient id="armMark" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#2DD4BF"/>
+      <stop offset="0.65" stop-color="#14B8A6"/>
+      <stop offset="1" stop-color="#0F766E"/>
+    </linearGradient>
+    <radialGradient id="glossMark" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.65" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
   </defs>
 
   <rect width="1080" height="219" rx="24" fill="url(#bg)"/>
@@ -36,38 +48,27 @@
   <circle cx="872" cy="22" r="180" fill="url(#glowViolet)"/>
 
   <!-- Octopus mark -->
-  <g fill="none" stroke="url(#mark)" stroke-width="9" stroke-linecap="round">
-    <path d="M76 116c-15 12-23 29-21 47"/>
-    <path d="M88 127c-12 18-15 38-7 55"/>
-    <path d="M99 134c-8 20-7 40 1 55"/>
-    <path d="M110 137c-3 21-1 41 6 55"/>
-    <path d="M121 137c3 21 1 41-6 55"/>
-    <path d="M132 134c8 20 7 40-1 55"/>
-    <path d="M143 127c12 18 15 38 7 55"/>
-    <path d="M155 116c15 12 23 29 21 47"/>
-  </g>
-  <path d="M115 50c-25 0-44 18-44 42 0 17 9 28 21 34 1 9 8 16 16 16h14c8 0 15-7 16-16 12-6 21-17 21-34 0-24-19-42-44-42z" fill="url(#mark)"/>
-  <circle cx="101" cy="92" r="3.5" fill="#07101F"/>
-  <circle cx="129" cy="92" r="3.5" fill="#07101F"/>
-  <circle cx="102.5" cy="90.5" r="1.2" fill="#FFFFFF" opacity="0.9"/>
-  <circle cx="130.5" cy="90.5" r="1.2" fill="#FFFFFF" opacity="0.9"/>
+  <g transform="translate(26.3 28.3) scale(2.42)"><path d="M16 30.2 C10.4 27.6 5.6 29 3.5 32.6 C4.8 36.4 9.2 38.2 13.8 37.6 C12 36.4 11.9 34.4 13.5 33.2 C14.4 32.4 15.3 32.4 16.2 33 Z" fill="url(#finMark)"/><path d="M48 30.2 C53.6 27.6 58.4 29 60.5 32.6 C59.2 36.4 54.8 38.2 50.2 37.6 C52 36.4 52.1 34.4 50.5 33.2 C49.6 32.4 48.7 32.4 47.8 33 Z" fill="url(#finMark)"/><g fill="none" stroke="url(#armMark)" stroke-width="5.0" stroke-linecap="round"><path d="M22.5 41.5 C20.5 46.5 17.5 50.5 13.8 53.2"/><path d="M27.5 42.5 C27 47 26 51 24.5 54.6"/><path d="M36.5 42.5 C37 47 38 51 39.5 54.6"/><path d="M41.5 41.5 C43.5 46.5 46.5 50.5 50.2 53.2"/></g><path d="M32 7.5 C19.5 7.5 12 15.5 12 26 C12 33 15.6 38.8 21.8 41.6 C24.5 44.6 39.5 44.6 42.2 41.6 C48.4 38.8 52 33 52 26 C52 15.5 44.5 7.5 32 7.5 Z" fill="url(#mark)"/><ellipse cx="24.5" cy="15.8" rx="8" ry="5" fill="url(#glossMark)" transform="rotate(-16 24.5 15.8)"/><ellipse cx="25.4" cy="26.2" rx="4.4" ry="5.9" fill="#F8FAFC"/><ellipse cx="25.4" cy="26.45" rx="3.05" ry="4.6" fill="#071018"/><circle cx="24.349999999999998" cy="24.0" r="1.1" fill="#FFFFFF"/><ellipse cx="38.6" cy="26.2" rx="4.4" ry="5.9" fill="#F8FAFC"/><ellipse cx="38.6" cy="26.45" rx="3.05" ry="4.6" fill="#071018"/><circle cx="37.550000000000004" cy="24.0" r="1.1" fill="#FFFFFF"/></g>
 
   <!-- Wordmark -->
-  <text x="172" y="108" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="57" font-weight="700" letter-spacing="-1.5" fill="#F8FAFC">Octop<tspan fill="url(#accent)">OS</tspan></text>
-  <text x="174" y="144" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="18" fill="#94A3B8" letter-spacing="0.3">自托管 AI 平台 · 多用户 · 多 Agent</text>
+  <g transform="translate(196 112)">
+    <path d="M23.87 0.868C36.022 0.868 44.392 -8.246 44.392 -23.126C44.392 -38.006 36.022 -46.748 23.87 -46.748C11.718 -46.748 3.348 -38.068 3.348 -23.126C3.348 -8.246 11.718 0.868 23.87 0.868ZM23.87 -7.068C17.05 -7.068 12.709999999999999 -13.33 12.709999999999999 -23.126C12.709999999999999 -32.984 17.05 -38.874 23.87 -38.874C30.69 -38.874 35.03 -32.984 35.03 -23.126C35.03 -13.33 30.69 -7.068 23.87 -7.068ZM67.394 0.868C71.238 0.868 75.45400000000001 -0.434 78.802 -3.348L75.144 -9.362C73.22200000000001 -7.75 70.866 -6.572 68.386 -6.572C63.426 -6.572 59.768 -10.788 59.768 -17.36C59.768 -23.87 63.364000000000004 -28.148 68.696 -28.148C70.618 -28.148 72.23 -27.342 73.96600000000001 -25.854L78.306 -31.744C75.76400000000001 -33.914 72.47800000000001 -35.588 68.2 -35.588C58.776 -35.588 50.468 -28.892 50.468 -17.36C50.468 -5.828 57.784000000000006 0.868 67.394 0.868ZM98.022 0.868C101.06 0.868 103.47800000000001 0.186 105.338 -0.434L103.85 -7.068C102.92 -6.696 101.556 -6.324 100.44 -6.324C97.34 -6.324 95.72800000000001 -8.184 95.72800000000001 -12.152V-27.528H104.284V-34.72H95.72800000000001V-44.082H88.164L87.11 -34.72L81.71600000000001 -34.286V-27.528H86.614V-12.152C86.614 -4.402 89.776 0.868 98.022 0.868ZM125.85999999999999 0.868C134.54 0.868 142.538 -5.828 142.538 -17.36C142.538 -28.892 134.54 -35.588 125.85999999999999 -35.588C117.17999999999999 -35.588 109.18199999999999 -28.892 109.18199999999999 -17.36C109.18199999999999 -5.828 117.17999999999999 0.868 125.85999999999999 0.868ZM125.85999999999999 -6.572C121.148 -6.572 118.482 -10.788 118.482 -17.36C118.482 -23.87 121.148 -28.148 125.85999999999999 -28.148C130.572 -28.148 133.238 -23.87 133.238 -17.36C133.238 -10.788 130.572 -6.572 125.85999999999999 -6.572ZM150.164 13.33H159.278V2.79L158.968 -2.914C161.634 -0.496 164.548 0.868 167.58599999999998 0.868C175.212 0.868 182.34199999999998 -6.014 182.34199999999998 -17.918C182.34199999999998 -28.582 177.25799999999998 -35.588 168.702 -35.588C164.982 -35.588 161.386 -33.604 158.47199999999998 -31.124H158.286L157.60399999999998 -34.72H150.164ZM165.54 -6.634C163.68 -6.634 161.44799999999998 -7.316 159.278 -9.238V-24.49C161.634 -26.908 163.742 -28.086 166.09799999999998 -28.086C170.87199999999999 -28.086 172.98 -24.428 172.98 -17.794C172.98 -10.23 169.756 -6.634 165.54 -6.634Z" fill="#F8FAFC"/>
+    <path d="M209.064 0.868C221.21599999999998 0.868 229.58599999999998 -8.246 229.58599999999998 -23.126C229.58599999999998 -38.006 221.21599999999998 -46.748 209.064 -46.748C196.91199999999998 -46.748 188.542 -38.068 188.542 -23.126C188.542 -8.246 196.91199999999998 0.868 209.064 0.868ZM209.064 -7.068C202.244 -7.068 197.904 -13.33 197.904 -23.126C197.904 -32.984 202.244 -38.874 209.064 -38.874C215.884 -38.874 220.224 -32.984 220.224 -23.126C220.224 -13.33 215.884 -7.068 209.064 -7.068ZM252.278 0.868C262.88 0.868 269.142 -5.518 269.142 -13.02C269.142 -19.654 265.484 -23.188 259.904 -25.482L253.89 -28.024C249.984 -29.573999999999998 246.76 -30.752 246.76 -34.038C246.76 -37.076 249.302 -38.874 253.332 -38.874C257.114 -38.874 260.152 -37.51 263.066 -35.092L267.716 -40.858C263.996 -44.64 258.664 -46.748 253.332 -46.748C244.032 -46.748 237.46 -40.982 237.46 -33.48C237.46 -26.784 242.10999999999999 -23.064 246.76 -21.142L252.898 -18.538C256.99 -16.802 259.78 -15.748 259.78 -12.338C259.78 -9.114 257.238 -7.068 252.464 -7.068C248.434 -7.068 244.094 -9.114 240.808 -12.152L235.538 -5.828C240.002 -1.55 246.14 0.868 252.278 0.868Z" fill="url(#accent)"/>
+  </g>
+  <text x="198" y="148" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="18" fill="#94A3B8" letter-spacing="0.3">自托管 AI 平台 · 多用户 · 多 Agent</text>
   <g>
-    <rect x="174" y="162" width="176" height="25" rx="12.5" fill="#0C1528" stroke="#FFFFFF" stroke-opacity="0.10"/>
-    <circle cx="190" cy="174.5" r="3.5" fill="#34D399"/>
-    <text x="202" y="178.5" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="11.5" fill="#94A3B8" letter-spacing="0.6">自托管 · 单进程</text>
+    <rect x="198" y="164" width="248" height="25" rx="12.5" fill="#0C1528" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <circle cx="214" cy="176.5" r="3.5" fill="#34D399"/>
+    <text x="226" y="180.5" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="11" fill="#94A3B8" letter-spacing="1.2">自托管 · 单进程</text>
   </g>
 
-  <!-- AgentOS window card -->
+  <!-- Runtime window card -->
   <g>
     <rect x="690" y="34" width="330" height="151" rx="18" fill="#0B1428" fill-opacity="0.78" stroke="#FFFFFF" stroke-opacity="0.10"/>
     <circle cx="714" cy="56" r="4" fill="#F87171"/>
     <circle cx="728" cy="56" r="4" fill="#FBBF24"/>
     <circle cx="742" cy="56" r="4" fill="#34D399"/>
-    <text x="714" y="86" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="11" fill="#64748B" letter-spacing="1.2">OCTOPOS 运行时</text>
+    <text x="714" y="86" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10.5" fill="#64748B" letter-spacing="1.8">OCTOPOS 运行时</text>
     <g>
       <rect x="714" y="100" width="50" height="50" rx="12" fill="#0F2A2E" stroke="#2DD4BF" stroke-opacity="0.30"/>
       <path d="M729 116h20a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-9l-6 5v-5h-5a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4z" fill="#2DD4BF" opacity="0.9"/>
@@ -79,14 +80,14 @@
       <rect x="830" y="100" width="50" height="50" rx="12" fill="#2B1D12" stroke="#FBBF24" stroke-opacity="0.30"/>
       <path d="M855 112l3.2 7.8 7.8 3.2-7.8 3.2-3.2 7.8-3.2-7.8-7.8-3.2 7.8-3.2z" fill="#FBBF24" opacity="0.9"/>
     </g>
-    <text x="739" y="169" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10.5" fill="#64748B">专家</text>
-    <text x="797" y="169" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10.5" fill="#64748B">团队</text>
-    <text x="855" y="169" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10.5" fill="#64748B">MiniApp</text>
+    <text x="739" y="169" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10" fill="#64748B">专家</text>
+    <text x="797" y="169" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10" fill="#64748B">团队</text>
+    <text x="855" y="169" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10" fill="#64748B">MiniApp</text>
     <line x1="900" y1="96" x2="900" y2="156" stroke="#FFFFFF" stroke-opacity="0.08"/>
-    <text x="916" y="115" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10.5" fill="#64748B" letter-spacing="1">单节点</text>
-    <text x="916" y="133" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10.5" fill="#64748B" letter-spacing="1">全入口</text>
+    <text x="916" y="115" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="9.5" fill="#64748B" letter-spacing="1.2">单节点</text>
+    <text x="916" y="133" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="9.5" fill="#64748B" letter-spacing="1.2">全入口</text>
     <circle cx="921" cy="151" r="3" fill="#34D399"/>
-    <text x="931" y="154.5" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="10.5" fill="#94A3B8">自托管</text>
+    <text x="931" y="154.5" font-family="Noto Sans CJK SC, Noto Sans CJK TC, sans-serif" font-size="9.5" fill="#94A3B8">自托管</text>
     <rect x="714" y="176" width="282" height="2" rx="1" fill="#FFFFFF" opacity="0.06"/>
   </g>
 </svg>
