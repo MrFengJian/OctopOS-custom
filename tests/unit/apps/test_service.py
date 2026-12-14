@@ -1371,6 +1371,11 @@ async def test_save_source_validation(world: World) -> None:
         {"params": {"path": "../escape.csv"}},
         {"kind": "external", "params": {}},
         {"kind": "external", "params": {"instance_id": "i1"}},
+        {
+            "kind": "external",
+            "schedule_seconds": 60,
+            "params": {"instance_id": "i1", "tool": "t1"},
+        },
         {"params": {"path": ".octop/auth/tokens.json"}},
     ]
     for override in bad_cases:
@@ -1693,6 +1698,37 @@ async def test_run_source_backoff_and_reset(world: World) -> None:
         assert item is not None
         assert item.next_run_at is not None and item.last_run_at is not None
         assert item.next_run_at - item.last_run_at == expected_delay + jitter
+
+
+async def test_external_source_auto_disables_after_repeated_failures(world: World) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+
+    class _Failing:
+        def run(self, *, instance_id: str, tool: str, args: dict[str, object]) -> str:
+            raise RuntimeError("network down")
+
+    world.service._external_tool_runner = _Failing()  # type: ignore[assignment]
+    world.service.save_source(
+        row,
+        source_id="s1",
+        table_key="main",
+        kind="external",
+        mode="append",
+        schedule_seconds=300,
+        params={"instance_id": "conn1", "tool": "search", "args": {}},
+        created_by=world.alice_id,
+    )
+    for _ in range(5):
+        with pytest.raises(OctopError):
+            await world.service.run_source(row, "s1")
+
+    item = world.repo.get_source(app_id, "s1")
+    assert item is not None and item.fail_count == 5
+    schedule = world.schedule_repo.get("sch_src_s1")
+    assert schedule is not None and schedule.enabled == 0
+    audit = world.audit_repo.query(action="app.source.auto_disabled")
+    assert any(entry.target == app_id for entry in audit)
 
 
 async def test_import_rows_replace_with_no_records_keeps_the_table(world: World) -> None:

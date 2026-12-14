@@ -228,7 +228,10 @@ orders            public_visible=false   全量内部数据
 
 **应用内只读助手**（`POST /api/apps/{id}/assistant`，SSE）：
 
-- 只读工具：`app_tables`、`app_query_rows`（可按列等值过滤 + 单列排序，`sort=-col` 倒序）、`app_chart`。
+- 只读工具：`app_tables`、`app_query_rows`（可按列等值过滤 + 单列排序，`sort=-col` 倒序）、`app_chart`、`app_members`、`app_list_tasks`、`app_get_task`。
+  - `app_members`：列出应用成员（member/guest/pending，不含 removed）；沿用 `GET /members` 门槛，只有应用 owner、管理员或所属 Agent 的 owner 可读，其他调用者得到权限错误。
+  - `app_list_tasks` / `app_get_task`：列出/读取 AI 任务（`light_app_tasks`）；任务按调用者的行级可见性过滤（owner/admin 看全部；其他角色只看 `VIEW_ROW` 通过的行对应的任务），`app_get_task` 结果中长字符串截断到 2,000 字符。
+  - 系统提示词附带当前调用者 `{user_id, role, is_owner}`，供助手回答权限类问题与按 `actor_user_id` 筛选「我的任务」。
 - 上限：8 个模型轮次、回放 12 条历史、问题 4,000 字、回答 8,000 字。
 - 图表：bar/line/pie/area/scatter/stacked_bar；后端用真实行数据聚合，禁止模型编造序列。
 - 过程展示：SSE 额外发送 `thinking` / `tool_start` / `tool_end`；思考文本、工具名/参数/结果（截断）与引用行随回答一起持久化，`/assistant/history` 原样返回，刷新后助手抽屉仍显示「深度思考 + 工具调用」折叠过程。过程元数据以内容尾部 marker 存储，无需数据库迁移；回放给模型时只保留可见问答。
@@ -645,7 +648,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `infra/apps/dataset.py` | `builtin.dataset` 只读契约、导出/导入 |
 | `infra/apps/limits.py` | 应用 LLM 与公开面限流 |
 | `infra/apps/wiring.py` | AppService / ingress / webhook 工厂 |
-| `infra/apps/assistant.py` | 只读数据助手（SSE、工具循环、图表、历史） |
+| `infra/apps/assistant.py` | 只读数据助手（SSE、工具循环、图表、成员/任务只读查询、历史） |
 | `infra/apps/generation.py` | 一次性文本生成 |
 | `infra/apps/charts.py` | 图表请求校验与后端聚合 |
 | `infra/apps/aggregate.py` | 服务端分组聚合（PII 列不可分组/度量） |
@@ -808,7 +811,7 @@ POST /api/apps/{id}/assistant
   → acquire_app_llm()（并发/分钟限流）
   → AppAssistant.prepare()（解析 owner agent 模型、检查额度）
   → SSE: token / tool / chart / done / error
-  → app_tables / app_query_rows / app_chart（只读，PII 脱敏）
+  → app_tables / app_query_rows / app_chart / app_members / app_list_tasks / app_get_task（只读，PII 脱敏）
 
 POST /api/apps/{id}/generate
   → require_capability(ai.generate)
@@ -1006,7 +1009,7 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | 发布 | HTML 上一版回滚 | ✅ | `previous_html` |
 | 发布 | 分享卡片（OG / 首图 / `share.png`） | ✅ | `/p/{token}` 输出 OG/Twitter 元数据 + 宿主页可见首图；`share.png` 300×300；`public_base_url` 需对外可达的 HTTPS |
 | 发布 | 公开看板 | ⛔ | R2/P3 未实现 |
-| AI | 只读数据助手 | ✅ | 工具循环 + 图表 + SSE |
+| AI | 只读数据助手 | ✅ | 工具循环 + 图表 + SSE + 成员/任务只读工具 |
 | AI | 一次性文本生成 | ✅ | `ai.generate` + owner 额度 |
 | AI | 按应用选择模型 | ⛔ | 目前用 owning agent 默认模型 |
 | AI | 实时数据刷新 `data_version` 轮询 | ✅ | 宿主 5 秒轮询；`onDataChange` / `octop:data-changed` |

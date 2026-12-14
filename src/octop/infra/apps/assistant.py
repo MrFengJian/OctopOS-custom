@@ -20,18 +20,20 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
-from typing import Annotated, Any
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Annotated, Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 from pydantic import Field
 
 from octop.i18n import tr
+from octop.infra.apps.access import ROLE_OWNER
 from octop.infra.apps.charts import build_chart_spec
 from octop.infra.apps.model_access import AppModelSource, resolve_app_model
 from octop.infra.apps.models import MAIN_TABLE_KEY, MAX_ROW_READ
 from octop.infra.apps.service import AppRecord, AppService
+from octop.infra.apps.task_types import get_task_type
 from octop.infra.db.repos.apps import (
     ASSISTANT_ROLE_ASSISTANT,
     ASSISTANT_ROLE_USER,
@@ -41,6 +43,11 @@ from octop.infra.errors import OctopError
 from octop.infra.users.resource_policy import assert_token_quota_available
 from octop.infra.utils.llm_text import llm_text_and_thinking
 from octop.infra.utils.locale import Locale
+
+if TYPE_CHECKING:
+    from octop.infra.apps.members import AppMemberService
+    from octop.infra.apps.tasks import AppTaskService
+    from octop.infra.db.repos.app_tasks import AppTaskRow
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +63,10 @@ MAX_THINKING_CHARS = 8000
 MAX_TOOL_RESULT_CHARS = 4000
 MAX_PROCESS_STEPS = 40
 """Persisted process caps: a runaway loop must not bloat one history row."""
+
+MAX_TASK_LIST_LIMIT = 50
+MAX_TASK_ERROR_CHARS = 500
+MAX_TASK_RESULT_STRING_CHARS = 2000
 
 # Chart specs are render-only metadata. They ride in the answer text behind an
 # HTML comment so old databases need no schema migration; history strips them
@@ -153,6 +164,38 @@ def _tool_status(result: str) -> str:
     return "ok"
 
 
+def _clip_value(value: Any, limit: int = MAX_TASK_RESULT_STRING_CHARS) -> Any:
+    """Clip long strings inside task input/result payloads before showing them."""
+    if isinstance(value, str):
+        return _clip_text(value, limit)
+    if isinstance(value, list):
+        return [_clip_value(item, limit) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _clip_value(item, limit) for key, item in value.items()}
+    return value
+
+
+def _task_view(task: AppTaskRow, *, detail: bool) -> dict[str, Any]:
+    spec = get_task_type(task.task_type)
+    view: dict[str, Any] = {
+        "task_id": task.task_id,
+        "task_type": task.task_type,
+        "label": spec.label if spec is not None else task.task_type,
+        "table": task.table_key,
+        "row_id": task.row_id,
+        "status": task.status,
+        "actor_user_id": task.actor_user_id,
+        "error": _clip_text(task.error, MAX_TASK_ERROR_CHARS) if task.error else "",
+        "created_at": task.created_at,
+        "started_at": task.started_at,
+        "finished_at": task.finished_at,
+    }
+    if detail:
+        view["input"] = _clip_value(task.input)
+        view["result"] = _clip_value(task.result) if task.result is not None else None
+    return view
+
+
 def _thinking_step(text: str) -> dict[str, Any]:
     return {"kind": "thinking", "text": _clip_text(text.strip(), MAX_THINKING_CHARS)}
 
@@ -210,12 +253,16 @@ class AppAssistant:
         agents: AppModelSource,
         usage_repo: Any | None = None,
         policy_repo: Any | None = None,
+        member_service: AppMemberService | None = None,
+        task_service: AppTaskService | None = None,
     ) -> None:
         self._service = service
         self._app_repo = app_repo
         self._agents = agents
         self._usage_repo = usage_repo
         self._policy_repo = policy_repo
+        self._member_service = member_service
+        self._task_service = task_service
 
     def _check_owner_quota(self, row: AppRecord) -> None:
         """助手同样按创建者计费与限额（会话历史仍按调用者分区）。"""
@@ -464,7 +511,14 @@ class AppAssistant:
         locale: Locale,
     ) -> list[Any]:
         tables_view = await self._tables_view(row)
-        messages: list[Any] = [SystemMessage(content=self._system_prompt(row, tables_view, locale))]
+        role = (
+            self._service.access_role(row, user_id, is_admin=self._service.is_admin(user_id))
+            or "none"
+        )
+        caller = {"user_id": user_id, "role": role, "is_owner": role == ROLE_OWNER}
+        messages: list[Any] = [
+            SystemMessage(content=self._system_prompt(row, tables_view, locale, caller))
+        ]
         for item in self.history(row, user_id, limit=ASSISTANT_CONTEXT_MESSAGES):
             if item.role == ASSISTANT_ROLE_USER:
                 messages.append(HumanMessage(content=item.content))
@@ -502,12 +556,19 @@ class AppAssistant:
             )
         return view
 
-    def _system_prompt(self, row: AppRecord, tables: list[dict[str, Any]], locale: Locale) -> str:
+    def _system_prompt(
+        self,
+        row: AppRecord,
+        tables: list[dict[str, Any]],
+        locale: Locale,
+        caller: dict[str, Any],
+    ) -> str:
         return tr(
             "light_apps.assistant_system_prompt",
             locale,
             app_name=row.name,
             tables=json.dumps(tables, ensure_ascii=False, indent=1),
+            caller=json.dumps(caller, ensure_ascii=False),
         )
 
     def _build_tools(
@@ -649,6 +710,72 @@ class AppAssistant:
                 ensure_ascii=False,
             )
 
+        async def app_members() -> str:
+            member_service = self._member_service
+            if member_service is None:
+                return json.dumps({"error": "member service unavailable"}, ensure_ascii=False)
+            role = service.access_role(row, user_id, is_admin=service.is_admin(user_id))
+            if role != ROLE_OWNER and not service.is_agent_owner(row.agent_id, user_id):
+                return json.dumps(
+                    {
+                        "error": (
+                            "permission denied: only the app owner, admin or agent owner "
+                            "can list app members"
+                        )
+                    },
+                    ensure_ascii=False,
+                )
+            members = [asdict(item) for item in member_service.list_members(row)]
+            return json.dumps(
+                {
+                    "owner_user_id": row.owner_user_id,
+                    "members": members,
+                    "total": len(members),
+                },
+                ensure_ascii=False,
+            )
+
+        async def app_list_tasks(
+            status: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "Optional status filter: queued, running, succeeded, failed or cancelled."
+                    )
+                ),
+            ] = None,
+            limit: Annotated[int, Field(description="Tasks to return (1-50).")] = 20,
+            offset: Annotated[int, Field(description="Tasks to skip, for paging.")] = 0,
+        ) -> str:
+            task_service = self._task_service
+            if task_service is None:
+                return json.dumps({"error": "task service unavailable"}, ensure_ascii=False)
+            capped = max(1, min(int(limit), MAX_TASK_LIST_LIMIT))
+            tasks = task_service.list(
+                row,
+                user_id=user_id,
+                status=status,
+                limit=capped,
+                offset=offset,
+            )
+            return json.dumps(
+                {
+                    "tasks": [_task_view(task, detail=False) for task in tasks],
+                    "limit": capped,
+                    "offset": max(0, int(offset)),
+                },
+                ensure_ascii=False,
+            )
+
+        async def app_get_task(
+            task_id: Annotated[str, Field(description="Task id from app_list_tasks.")],
+        ) -> str:
+            task_service = self._task_service
+            if task_service is None:
+                return json.dumps({"error": "task service unavailable"}, ensure_ascii=False)
+            task = task_service.get(row, task_id, user_id=user_id)
+            return json.dumps(_task_view(task, detail=True), ensure_ascii=False)
+
         return [
             StructuredTool.from_function(
                 coroutine=app_tables,
@@ -676,6 +803,33 @@ class AppAssistant:
                     "line, pie, area, scatter (x + exactly one numeric y), stacked_bar "
                     "(2-3 numeric y columns). After the chart is shown, give a one-sentence "
                     "takeaway instead of repeating the raw numbers."
+                ),
+            ),
+            StructuredTool.from_function(
+                coroutine=app_members,
+                name="app_members",
+                description=(
+                    "List the members of this app (owner, collaborators and guests) with "
+                    "their roles and status. Only the app owner, admin or agent owner can "
+                    "read it; other callers get a permission error. Use only when the user "
+                    "asks about members, roles, permissions or access."
+                ),
+            ),
+            StructuredTool.from_function(
+                coroutine=app_list_tasks,
+                name="app_list_tasks",
+                description=(
+                    "List recent AI tasks of this app (status, task type, target row and "
+                    "error summary; newest first). Use only when the user asks about AI "
+                    "tasks. Call app_get_task for a task's result."
+                ),
+            ),
+            StructuredTool.from_function(
+                coroutine=app_get_task,
+                name="app_get_task",
+                description=(
+                    "Read one AI task's input, result and error. Pass a task_id returned by "
+                    "app_list_tasks."
                 ),
             ),
         ]

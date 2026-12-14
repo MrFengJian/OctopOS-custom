@@ -28,6 +28,7 @@ const api = vi.hoisted(() => ({
   saveSchedule: vi.fn(),
   updateSchedule: vi.fn(),
   deleteSchedule: vi.fn(),
+  assistantHistory: vi.fn(),
 }));
 
 vi.mock("../../hooks/useIsMobile", () => ({
@@ -81,6 +82,7 @@ vi.mock("../../api/modules/apps", () => ({
     saveSchedule: api.saveSchedule,
     updateSchedule: api.updateSchedule,
     deleteSchedule: api.deleteSchedule,
+    assistantHistory: api.assistantHistory,
   },
   askAppAssistant: vi.fn(),
 }));
@@ -159,6 +161,8 @@ beforeEach(() => {
   api.saveSchedule.mockReset();
   api.updateSchedule.mockReset();
   api.deleteSchedule.mockReset();
+  api.assistantHistory.mockReset();
+  api.assistantHistory.mockResolvedValue({ messages: [] });
 });
 
 describe("app detail header actions", () => {
@@ -433,6 +437,20 @@ describe("app detail header actions", () => {
       expect(screen.queryByText("AI 助手")).not.toBeInTheDocument(),
     );
     expect(screen.queryByText("分享与发布")).not.toBeInTheDocument();
+  });
+
+  it("opens the AI assistant as a docked pane beside the app views", async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "AI 助手" }));
+
+    expect(
+      await screen.findByPlaceholderText("询问数据相关的问题…"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("小程序助手")).toBeInTheDocument();
+    // The MiniApp views stay in the same page next to the assistant.
+    expect(screen.getByRole("tab", { name: "界面" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "AI 助手" })).not.toBeInTheDocument();
   });
 });
 
