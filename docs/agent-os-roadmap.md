@@ -12,6 +12,7 @@ Scope: 把 Octop 收敛为「单节点、自托管、面向具体业务的 Agent
 - `docs/event-model.md` —— 事件平面与已知正确性缺口
 - `docs/miniapp-product-plan.md` —— MiniApp 的定位、非目标与数据 P0
 - `docs/digital-employee-plan.md` —— 数字员工/团队自主的现状与缺口
+- `docs/adr/004-high-availability.md` —— 多副本 HA profile 的适用边界（不改变本路线的单节点内核定位）
 
 ---
 
@@ -30,7 +31,7 @@ Scope: 把 Octop 收敛为「单节点、自托管、面向具体业务的 Agent
 | 非目标 | 原因 |
 |---|---|
 | 多租户 SaaS | 没有 tenant 维度；当前正确形态是每客户/每门店一个实例 |
-| 多节点集群 / 分布式内核 | 与 ADR 001 单进程、ADR 002 单写者冲突；跨节点用「每节点一个 Octop + Bridge 协调」 |
+| 多节点集群 / 分布式内核 | 与 ADR 001 单进程、ADR 002 单写者冲突；跨节点用「每节点一个 Octop + Bridge 协调」。多副本 HA profile（共享 PostgreSQL + 资源级 DB 租约 + cookie 亲和）见 [ADR 004](./adr/004-high-availability.md)，不属于本路线的分布式内核 |
 | 通用第三方代码运行时（原生小程序） | MiniApp 是零后端、单文件 HTML、宿主代调；不执行服务端页面代码 |
 | 用 MCP Apps 替换数据与治理层 | 它只替换界面/沙箱层；数据、权限、审计仍须由 Octop 提供 |
 | 微服务 / 外部队列 | 与单进程自包含的产品前提冲突；先做好单进程内的隔离与配额 |
@@ -239,3 +240,4 @@ Scope: 把 Octop 收敛为「单节点、自托管、面向具体业务的 Agent
 | `docs/team-l3-roadmap.md` | L3 目标与本文不冲突；本文把「队列/背压/租约」纳入执行内核 |
 | `docs/adr/001-single-process-model.md` | 单进程约束继续有效；本文不把内核改成分布式 |
 | `docs/adr/002-database-backends.md` | 单写者承诺继续有效；多租户不在本路线内 |
+| `docs/adr/004-high-availability.md` | 多副本 HA profile（active-active + 资源级 DB 租约）的边界与故障切换语义；本路线仍不做分布式内核 |

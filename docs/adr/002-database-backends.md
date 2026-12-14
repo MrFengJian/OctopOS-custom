@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Date:** 2026-07-20  
 
-**Related:** Internal planning documents for the PostgreSQL dual-backend migration (not yet published).
+**Related:** Internal planning documents for the PostgreSQL dual-backend migration (not yet published). Multi-replica HA profile: [ADR 004](./004-high-availability.md).
 
 ---
 
@@ -41,7 +41,7 @@ Workspace content files (SOUL, skills, inbound, JSONL) remain files via `Backend
 - Repos keep `?` placeholders; `PostgresPool` rewrites to `%s` at the boundary.
 - Parallel migrations: `NNN_*.sql` (SQLite) and `NNN_*.pg.sql` (PostgreSQL).
 - Sync pool from async (same pattern as today). Optional `asyncio.to_thread` helpers are **out of scope** (follow-up “1b”).
-- Single active Octop writer; no multi-instance write promise.
+- Single active Octop writer; no multi-instance write promise. The multi-replica HA profile (shared PostgreSQL control plane, per-resource DB leases, cookie affinity) is defined in [ADR 004](./004-high-availability.md); it does not change this default assumption.
 - Greenfield only — no SQLite→PG data migrator.
 - Backup: SQLite file snapshot vs `pg_dump -Fc`; manifest carries `database_driver` + `database_dump_format`; refuse cross-engine restore.
 - Default dependency includes `psycopg[binary]`. Live PG tests are gated by `@pytest.mark.postgresql` + `OCTOP_TEST_DATABASE_URL`.
@@ -67,4 +67,4 @@ Octop passes `memory_backend` into `HarnessAgentConfig` and opens dashboard Memo
 - `DatabasePool` Protocol; `open_database()` returns SQLite or PG.
 - Setup first step must succeed before admin creation when operators choose PG.
 - Operators may colocate control plane + memory on one Postgres (separate schemas) or split DSNs.
-- ADR 001’s “one process” model is unchanged; PG is an optional backing store, not a second Octop instance.
+- ADR 001’s “one process” model is unchanged; PG is an optional backing store, not a second Octop instance. Multi-replica failover semantics and HA prerequisites are in [ADR 004](./004-high-availability.md).
