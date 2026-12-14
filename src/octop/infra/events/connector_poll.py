@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
 MAX_INTERVAL_SECONDS = 24 * 3600
 MIN_INTERVAL_SECONDS = 30
+# New sources/subscriptions may not poll faster than this. Existing rows keep
+# the runtime floor above so stored configs never fail to parse mid-run.
+CREATION_MIN_INTERVAL_SECONDS = 300
 MAX_ITEMS_PER_POLL = 500
 
 
@@ -48,7 +51,9 @@ class PollResult:
     cursor: Any
 
 
-def parse_poll_config(raw: dict[str, Any]) -> PollConfig:
+def parse_poll_config(
+    raw: dict[str, Any], *, min_interval_seconds: int = MIN_INTERVAL_SECONDS
+) -> PollConfig:
     if not isinstance(raw, dict):
         raise _invalid("poll config must be an object")
     instance_id = str(raw.get("instance_id") or "").strip()
@@ -63,9 +68,9 @@ def parse_poll_config(raw: dict[str, Any]) -> PollConfig:
         interval_seconds = int(interval)
     except (TypeError, ValueError) as exc:
         raise _invalid("interval_seconds must be an integer") from exc
-    if not MIN_INTERVAL_SECONDS <= interval_seconds <= MAX_INTERVAL_SECONDS:
+    if not min_interval_seconds <= interval_seconds <= MAX_INTERVAL_SECONDS:
         raise _invalid(
-            f"interval_seconds must be between {MIN_INTERVAL_SECONDS} and {MAX_INTERVAL_SECONDS}"
+            f"interval_seconds must be between {min_interval_seconds} and {MAX_INTERVAL_SECONDS}"
         )
     event_type = str(raw.get("event_type") or "connector.event").strip()
     return PollConfig(

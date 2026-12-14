@@ -14,7 +14,11 @@ from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.services import RepoBundle
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.events.connector_poll import parse_poll_config, poll_source
+from octop.infra.events.connector_poll import (
+    CREATION_MIN_INTERVAL_SECONDS,
+    parse_poll_config,
+    poll_source,
+)
 from octop.infra.events.service import ExternalEventService
 from octop.infra.events.worker import ExternalEventWorker
 
@@ -29,6 +33,11 @@ CONFIG: dict[str, Any] = {
     "items_path": "data.items",
     "id_path": "id",
     "summary_path": "title",
+}
+# Creation enforces a conservative floor; stored configs may still be faster.
+CREATE_CONFIG: dict[str, Any] = {
+    **CONFIG,
+    "interval_seconds": CREATION_MIN_INTERVAL_SECONDS,
 }
 RESULT = {
     "data": {
@@ -94,7 +103,7 @@ def _source(repos: RepoBundle, service: ExternalEventService):
         owner_user_id=1,
         name="Orders poll",
         kind="connector_poll",
-        config=CONFIG,
+        config=CREATE_CONFIG,
     )
     return row
 
@@ -116,6 +125,22 @@ def test_parse_poll_config_validates_interval() -> None:
     assert exc.value.code is ErrorCode.EXTERNAL_SOURCE_INVALID
 
 
+def test_new_sources_need_a_conservative_interval() -> None:
+    # Stored configs keep running at the runtime floor…
+    assert parse_poll_config(CONFIG).interval_seconds == 60
+    # …but creating one below the creation floor is refused.
+    with pytest.raises(OctopError) as exc:
+        parse_poll_config(CONFIG, min_interval_seconds=CREATION_MIN_INTERVAL_SECONDS)
+    assert exc.value.code is ErrorCode.EXTERNAL_SOURCE_INVALID
+    assert (
+        parse_poll_config(
+            {**CONFIG, "interval_seconds": CREATION_MIN_INTERVAL_SECONDS},
+            min_interval_seconds=CREATION_MIN_INTERVAL_SECONDS,
+        ).interval_seconds
+        == CREATION_MIN_INTERVAL_SECONDS
+    )
+
+
 def test_create_poll_source_requires_read_only_tool(repos: RepoBundle) -> None:
     class WriteRunner(FakeRunner):
         def tool_meta(self, instance_id: str, tool: str) -> dict[str, Any] | None:
@@ -127,7 +152,7 @@ def test_create_poll_source_requires_read_only_tool(repos: RepoBundle) -> None:
             owner_user_id=1,
             name="bad poll",
             kind="connector_poll",
-            config=CONFIG,
+            config=CREATE_CONFIG,
         )
     assert exc.value.code is ErrorCode.EXTERNAL_SOURCE_INVALID
 
@@ -171,7 +196,7 @@ async def test_worker_poll_success_records_state(
     assert updated.fail_count == 0
     assert updated.last_error == ""
     assert updated.last_poll_at is not None
-    assert updated.next_run_at == 1060
+    assert updated.next_run_at == 1000 + CREATION_MIN_INTERVAL_SECONDS
     assert json.loads(updated.cursor_json)["cursor"] == 200
 
 

@@ -22,7 +22,10 @@ from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRow
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.services import RepoBundle
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.events.connector_poll import parse_poll_config
+from octop.infra.events.connector_poll import (
+    CREATION_MIN_INTERVAL_SECONDS,
+    parse_poll_config,
+)
 from octop.infra.events.rate_limit import DEFAULT_LIMIT_PER_MINUTE, SlidingWindowLimiter
 from octop.infra.events.security import REPLAY_WINDOW_SECONDS, verify_signature
 
@@ -267,7 +270,7 @@ class ExternalEventService:
     def _validate_poll_config(
         self, *, owner_user_id: int, config: dict[str, Any], is_admin: bool
     ) -> None:
-        parsed = parse_poll_config(config)
+        parsed = parse_poll_config(config, min_interval_seconds=CREATION_MIN_INTERVAL_SECONDS)
         self._validate_connector_instance(
             owner_user_id=owner_user_id,
             instance_id=parsed.instance_id,

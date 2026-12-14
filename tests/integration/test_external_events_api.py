@@ -395,7 +395,7 @@ async def test_connector_poll_source_and_tools(
         "instance_id": "poll-conn",
         "tool": "list_orders",
         "args": {"limit": 10},
-        "interval_seconds": 60,
+        "interval_seconds": 300,
         "event_type": "order.updated",
         "cursor_arg": "since",
         "cursor_path": "updated_at",
@@ -413,6 +413,17 @@ async def test_connector_poll_source_and_tools(
     assert source["kind"] == "connector_poll"
     assert source["webhook_path"] == ""
     assert source["config"]["tool"] == "list_orders"
+
+    too_fast = await client.post(
+        "/api/external/sources",
+        headers=alice_auth,
+        json={
+            "name": "Fast poll",
+            "kind": "connector_poll",
+            "config": {**config, "interval_seconds": 60},
+        },
+    )
+    assert too_fast.status_code == 400, too_fast.text
 
     r = await client.post(f"/api/external/sources/{source['source_id']}/poll", headers=alice_auth)
     assert r.status_code == 200
