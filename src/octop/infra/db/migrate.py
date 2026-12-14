@@ -1948,6 +1948,17 @@ def _ensure_instance_lease_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_care_generation_schema(db: DatabasePool) -> None:
+    """Per-agent model, reasoning effort and deadline for proactive care (v28)."""
+    if not _table_exists(db, "proactive_care_config"):
+        return
+    _ensure_column(db, "proactive_care_config", "model_ref", "TEXT")
+    _ensure_column(db, "proactive_care_config", "reasoning_effort", "TEXT NOT NULL DEFAULT 'auto'")
+    _ensure_column(
+        db, "proactive_care_config", "generation_timeout_seconds", "INTEGER NOT NULL DEFAULT 30"
+    )
+
+
 def _ensure_connector_credential_lease_schema(db: DatabasePool) -> None:
     """Credential-rotation lease on connectors (v28). Idempotent."""
     if not _table_exists(db, "connectors"):
@@ -4703,6 +4714,7 @@ def run_migrations(db: DatabasePool) -> None:
         # COLUMN is not idempotent, so use the same helper as the final repair.
         if version == 28:
             _ensure_connector_credential_lease_schema(db)
+            _ensure_care_generation_schema(db)
             with db.connect() as conn:
                 conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue
@@ -4787,6 +4799,7 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_user_last_login_schema(db)
     _ensure_instance_lease_schema(db)
     _ensure_connector_credential_lease_schema(db)
+    _ensure_care_generation_schema(db)
     _ensure_control_blobs_schema(db)
     _ensure_thread_contributed_schema(db)
     _ensure_care_push_reply_schema(db)

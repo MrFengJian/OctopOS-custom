@@ -316,6 +316,51 @@ function ReadinessRow({
   );
 }
 
+function MissingProviderNotice({
+  stale,
+  storedId,
+  draftId,
+  model,
+  hintKey,
+}: {
+  stale?: string;
+  storedId?: string;
+  draftId?: string;
+  model: string;
+  hintKey:
+    | "providerMissingEmbedding"
+    | "providerMissingOcr"
+    | "providerMissingRerank"
+    | "providerMissingGraph";
+}) {
+  const { t } = useTranslation();
+  if (stale !== "provider_not_found" || !storedId || draftId !== storedId) {
+    return null;
+  }
+  return (
+    <Alert
+      type="error"
+      showIcon
+      style={{ marginBottom: 12 }}
+      message={t(`knowledgeBases.${hintKey}`, { model: model || "—" })}
+    />
+  );
+}
+
+function withMissingProviderOption(
+  options: { value: string; label: string }[],
+  stale: string | undefined,
+  storedId: string | undefined,
+  draftId: string | undefined,
+  missingLabel: string,
+) {
+  if (stale !== "provider_not_found" || !storedId || draftId !== storedId) {
+    return options;
+  }
+  if (options.some((option) => option.value === storedId)) return options;
+  return [{ value: storedId, label: missingLabel }, ...options];
+}
+
 export default function KnowledgeBasesPage() {
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
@@ -4337,6 +4382,13 @@ export default function KnowledgeBasesPage() {
               </Radio.Group>
               {featureBackend === "remote" ? (
                 <div className={styles.featureFields}>
+                  <MissingProviderNotice
+                    stale={capability?.stale_reason}
+                    storedId={capability?.provider_id}
+                    draftId={featureProviderId}
+                    model={capability?.selected_model || ""}
+                    hintKey="providerMissingEmbedding"
+                  />
                   <Select
                     value={featureProviderId}
                     onChange={(id) => {
@@ -4344,10 +4396,18 @@ export default function KnowledgeBasesPage() {
                       setFeatureModel(undefined);
                     }}
                     placeholder={t("knowledgeBases.selectProvider")}
-                    options={remoteProviders.map((provider) => ({
-                      value: provider.provider_id,
-                      label: provider.provider_name,
-                    }))}
+                    options={withMissingProviderOption(
+                      remoteProviders.map((provider) => ({
+                        value: provider.provider_id,
+                        label: provider.provider_name,
+                      })),
+                      capability?.stale_reason,
+                      capability?.provider_id,
+                      featureProviderId,
+                      t("knowledgeBases.providerMissingOption", {
+                        id: capability?.provider_id || "",
+                      }),
+                    )}
                     notFoundContent={t("knowledgeBases.noProviders")}
                   />
                   <div className={styles.onnxModelList}>
@@ -4375,6 +4435,10 @@ export default function KnowledgeBasesPage() {
                       );
                     })}
                     {featureProviderId &&
+                    !(
+                      capability?.stale_reason === "provider_not_found" &&
+                      featureProviderId === capability.provider_id
+                    ) &&
                     (remoteProviders.find(
                       (provider) => provider.provider_id === featureProviderId,
                     )?.models.length ?? 0) === 0 ? (
@@ -4574,6 +4638,13 @@ export default function KnowledgeBasesPage() {
                           showIcon
                           message={t("knowledgeBases.ocrRemotePrivacy")}
                         />
+                        <MissingProviderNotice
+                          stale={capability?.ocr.stale_reason}
+                          storedId={capability?.ocr.provider_id}
+                          draftId={ocrProviderId}
+                          model={capability?.ocr.model || ""}
+                          hintKey="providerMissingOcr"
+                        />
                         <Select
                           value={ocrProviderId}
                           onChange={(id) => {
@@ -4581,10 +4652,18 @@ export default function KnowledgeBasesPage() {
                             setOcrModel(undefined);
                           }}
                           placeholder={t("knowledgeBases.selectProvider")}
-                          options={ocrRemoteProviders.map((provider) => ({
-                            value: provider.provider_id,
-                            label: provider.provider_name,
-                          }))}
+                          options={withMissingProviderOption(
+                            ocrRemoteProviders.map((provider) => ({
+                              value: provider.provider_id,
+                              label: provider.provider_name,
+                            })),
+                            capability?.ocr.stale_reason,
+                            capability?.ocr.provider_id,
+                            ocrProviderId,
+                            t("knowledgeBases.providerMissingOption", {
+                              id: capability?.ocr.provider_id || "",
+                            }),
+                          )}
                           notFoundContent={t("knowledgeBases.ocrNoProviders")}
                         />
                         <Select
@@ -4628,6 +4707,13 @@ export default function KnowledgeBasesPage() {
                 </div>
                 {rerankEnabledDraft ? (
                   <div className={styles.featureFields}>
+                    <MissingProviderNotice
+                      stale={capability?.rerank?.stale_reason}
+                      storedId={capability?.rerank?.provider_id}
+                      draftId={rerankProviderId}
+                      model={capability?.rerank?.model || ""}
+                      hintKey="providerMissingRerank"
+                    />
                     <Select
                       value={rerankProviderId}
                       onChange={(id) => {
@@ -4635,10 +4721,18 @@ export default function KnowledgeBasesPage() {
                         setRerankModel(undefined);
                       }}
                       placeholder={t("knowledgeBases.selectProvider")}
-                      options={rerankProviders.map((provider) => ({
-                        value: provider.provider_id,
-                        label: provider.provider_name,
-                      }))}
+                      options={withMissingProviderOption(
+                        rerankProviders.map((provider) => ({
+                          value: provider.provider_id,
+                          label: provider.provider_name,
+                        })),
+                        capability?.rerank?.stale_reason,
+                        capability?.rerank?.provider_id,
+                        rerankProviderId,
+                        t("knowledgeBases.providerMissingOption", {
+                          id: capability?.rerank?.provider_id || "",
+                        }),
+                      )}
                       notFoundContent={t("knowledgeBases.rerankNoProviders")}
                     />
                     <Select
@@ -4685,6 +4779,13 @@ export default function KnowledgeBasesPage() {
                     <div className={styles.settingsFieldLabel}>
                       {t("knowledgeBases.graphModelLabel")}
                     </div>
+                    <MissingProviderNotice
+                      stale={capability?.graph?.stale_reason}
+                      storedId={capability?.graph?.provider_id}
+                      draftId={graphProviderId}
+                      model={capability?.graph?.model || ""}
+                      hintKey="providerMissingGraph"
+                    />
                     <Select
                       value={graphProviderId}
                       onChange={(id) => {
@@ -4692,10 +4793,18 @@ export default function KnowledgeBasesPage() {
                         setGraphModel(undefined);
                       }}
                       placeholder={t("knowledgeBases.selectProvider")}
-                      options={graphProviders.map((provider) => ({
-                        value: provider.provider_id,
-                        label: provider.provider_name,
-                      }))}
+                      options={withMissingProviderOption(
+                        graphProviders.map((provider) => ({
+                          value: provider.provider_id,
+                          label: provider.provider_name,
+                        })),
+                        capability?.graph?.stale_reason,
+                        capability?.graph?.provider_id,
+                        graphProviderId,
+                        t("knowledgeBases.providerMissingOption", {
+                          id: capability?.graph?.provider_id || "",
+                        }),
+                      )}
                       notFoundContent={t("knowledgeBases.graphNoProviders")}
                     />
                     <div className={styles.onnxModelList}>
@@ -4722,6 +4831,11 @@ export default function KnowledgeBasesPage() {
                         </button>
                       ))}
                       {graphProviderId &&
+                      !(
+                        capability?.graph?.stale_reason ===
+                          "provider_not_found" &&
+                        graphProviderId === capability.graph.provider_id
+                      ) &&
                       (graphProviders.find(
                         (provider) => provider.provider_id === graphProviderId,
                       )?.models.length ?? 0) === 0 ? (

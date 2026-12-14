@@ -17,6 +17,7 @@ from langchain_core.messages import HumanMessage
 
 from octop.infra.agents.providers.model_flags import is_chat_eligible_model, is_vision_model
 from octop.infra.agents.providers.probe import build_probe_chat_model
+from octop.infra.knowledge.provider_missing import KnowledgeProviderMissing, stale_reason
 from octop.infra.utils.llm_text import llm_text_content
 from octop.infra.utils.runtime_packages import PackageInstallSpec, install_packages
 
@@ -180,7 +181,7 @@ def get_ocr_capability(settings_get: Any, provider_repo: Any = None) -> dict[str
         if config.backend == "onnx"
         else _remote_ready(provider, config.model)
     )
-    return {
+    payload = {
         "enabled": config.enabled,
         "backend": config.backend,
         "model": config.model,
@@ -194,6 +195,11 @@ def get_ocr_capability(settings_get: Any, provider_repo: Any = None) -> dict[str
             "provider_ready": _remote_ready(provider, config.model),
         },
     }
+    if config.backend == "remote":
+        missing = stale_reason(provider_repo, config.provider_id)
+        if missing:
+            payload["stale_reason"] = missing
+    return payload
 
 
 def warn_if_local_ocr_deps_missing(settings_get: Any, provider_repo: Any = None) -> None:
@@ -249,7 +255,10 @@ def validate_ocr_settings(
         raise RuntimeError("knowledge local OCR prerequisites are not satisfied")
     if enabled and selected_backend == "remote":
         config = OcrConfig(True, selected_backend, selected_model, selected_provider_id)
-        if not _remote_ready(_provider_for_config(provider_repo, config), selected_model):
+        provider = _provider_for_config(provider_repo, config)
+        if provider is None:
+            raise KnowledgeProviderMissing("ocr", selected_provider_id, selected_model)
+        if not _remote_ready(provider, selected_model):
             raise ValueError("knowledge remote OCR provider is not ready")
     return OcrConfig(enabled, selected_backend, selected_model, selected_provider_id)
 

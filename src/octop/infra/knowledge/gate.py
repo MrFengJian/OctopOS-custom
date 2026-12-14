@@ -15,6 +15,7 @@ from octop.infra.agents.providers.onnx_service import (
 )
 from octop.infra.knowledge.model_options import remote_models
 from octop.infra.knowledge.params import get_advanced_settings
+from octop.infra.knowledge.provider_missing import KnowledgeProviderMissing, stale_reason
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,23 @@ def _remote_ready(provider: Any | None, model: str) -> bool:
     return any(candidate["id"] == model for candidate in remote_models(provider, "embedding"))
 
 
+def _remote_embedding_error(provider: Any | None, provider_id: str, model: str) -> str:
+    """Return an actionable reason why a remote embedding model is not ready."""
+    if provider is None:
+        return f"knowledge remote embedding provider {provider_id!r} not found"
+    name = getattr(provider, "name", None) or provider_id
+    if not getattr(provider, "enabled", True):
+        return f"knowledge remote embedding provider {name!r} is disabled"
+    raw_models = provider.get_models() if hasattr(provider, "get_models") else []
+    matched = next(
+        (m for m in raw_models if isinstance(m, dict) and str(m.get("id") or "").strip() == model),
+        None,
+    )
+    if matched is not None and not matched.get("enabled", True):
+        return f"knowledge remote embedding model {model!r} on provider {name!r} is disabled"
+    return f"knowledge remote embedding model {model!r} is not ready on provider {name!r}"
+
+
 def get_capability(settings_get: SettingsGet, provider_repo: Any = None) -> dict[str, Any]:
     """Return feature state and its independent embedding readiness checks."""
     selected_model = (settings_get(_EMBEDDING_MODEL_KEY) or "").strip()
@@ -65,7 +83,7 @@ def get_capability(settings_get: SettingsGet, provider_repo: Any = None) -> dict
         else embedding_prerequisites_ok_for_model(selected_model)
     )
     feature_enabled = _as_bool(settings_get(_FEATURE_ENABLED_KEY))
-    return {
+    payload: dict[str, Any] = {
         "feature_enabled": feature_enabled,
         "selected_model": selected_model,
         "backend": backend,
@@ -80,6 +98,11 @@ def get_capability(settings_get: SettingsGet, provider_repo: Any = None) -> dict
         },
         **get_advanced_settings(settings_get),
     }
+    if backend == "remote":
+        missing = stale_reason(provider_repo, provider_id)
+        if missing:
+            payload["stale_reason"] = missing
+    return payload
 
 
 def warn_if_local_embedding_deps_missing(
@@ -133,10 +156,13 @@ def set_feature_enabled(
         raise ValueError("enabling knowledge bases requires an embedding model")
     if selected_backend == "remote":
         selected_provider_id = (provider_id or "").strip()
-        if not _remote_ready(
-            _provider_for_settings(provider_repo, selected_provider_id), selected_model
-        ):
-            raise ValueError("knowledge remote embedding provider is not ready")
+        provider = _provider_for_settings(provider_repo, selected_provider_id)
+        if provider is None:
+            raise KnowledgeProviderMissing("embedding", selected_provider_id, selected_model)
+        if not _remote_ready(provider, selected_model):
+            raise ValueError(
+                _remote_embedding_error(provider, selected_provider_id, selected_model)
+            )
         verified_model = selected_model
     else:
         selected_provider_id = ""
