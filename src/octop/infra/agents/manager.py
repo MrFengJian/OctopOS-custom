@@ -101,7 +101,11 @@ from octop.infra.agents.settings.runtime_limits import (
 )
 from octop.infra.agents.tool_scope import tool_scope
 from octop.infra.auth.channel_binding import resolve_identity
-from octop.infra.backend.adapter import cube_spec_scope
+from octop.infra.backend.adapter import (
+    cube_spec_scope,
+    e2b_compat_spec_lifecycle,
+    e2b_compat_spec_scope,
+)
 from octop.infra.backend.docker_spec import (
     enrich_docker_backend_spec,
     inject_docker_global_environment,
@@ -1283,7 +1287,10 @@ class AgentManager:
                         await self._abort_incomplete_create(agent_id)
                     raise
                 if agent is not None and spec.kind == "team":
-                    if self._spec_is_opensandbox(self._backend_spec_for_row(row)):
+                    team_backend = self._backend_spec_for_row(row)
+                    if self._spec_is_opensandbox(
+                        team_backend
+                    ) or self._spec_is_ephemeral_e2b_compat(team_backend):
                         from octop.infra.agents.teams.service import seed_team_template
 
                         workspace = self._backend_workspace_for_row(row)
@@ -1292,7 +1299,10 @@ class AgentManager:
                             member_ids=list(spec.member_ids or []),
                         )
                 elif agent is not None and spec.template_name:
-                    if self._spec_is_opensandbox(self._backend_spec_for_row(row)):
+                    expert_backend = self._backend_spec_for_row(row)
+                    if self._spec_is_opensandbox(
+                        expert_backend
+                    ) or self._spec_is_ephemeral_e2b_compat(expert_backend):
                         await self._seed_expert_template(row, spec.template_name)
                     reload = getattr(agent, "reload_subagents", None)
                     if callable(reload):
@@ -1580,6 +1590,12 @@ class AgentManager:
             if cube is not None:
                 await asyncio.to_thread(
                     self._destroy_agent_cube_sandbox, self._prepare_cube_backend(cube, row)
+                )
+            e2b_compat = self._agent_persistent_e2b_compat_spec(backend_spec)
+            if e2b_compat is not None:
+                await asyncio.to_thread(
+                    self._destroy_agent_e2b_compat_sandbox,
+                    self._prepare_e2b_compat_backend(e2b_compat, row),
                 )
         self._bootstrap_known.pop(agent_id, None)
         self._plugin_tool_labels.pop(agent_id, None)
@@ -4853,7 +4869,10 @@ class AgentManager:
         if row is None:
             return None
         spec = self._backend_spec_for_row(row)
-        return self._prepare_cube_backend(self._prepare_docker_backend(spec, row), row)
+        return self._prepare_e2b_compat_backend(
+            self._prepare_cube_backend(self._prepare_docker_backend(spec, row), row),
+            row,
+        )
 
     def _owner_username(self, row: AgentRow) -> str | None:
         if row.user_id is None:
@@ -4872,6 +4891,123 @@ class AgentManager:
         return spec == "cubesandbox" or (
             isinstance(spec, dict) and spec.get("type") == "cubesandbox"
         )
+
+    @staticmethod
+    def _spec_is_e2b_compat(spec: Any) -> bool:
+        if spec == "e2b_compat":
+            return True
+        if not isinstance(spec, dict):
+            return False
+        if str(spec.get("type") or "").lower() == "e2b_compat":
+            return True
+        if spec.get("type") == "composite":
+            routes = spec.get("routes")
+            children = routes.values() if isinstance(routes, dict) else ()
+            return any(
+                AgentManager._spec_is_e2b_compat(child)
+                for child in (spec.get("default"), *children)
+            )
+        return False
+
+    @classmethod
+    def _spec_is_ephemeral_e2b_compat(cls, spec: Any) -> bool:
+        if spec == "e2b_compat":
+            return True
+        if not isinstance(spec, dict):
+            return False
+        if str(spec.get("type") or "").lower() == "e2b_compat":
+            return e2b_compat_spec_lifecycle(spec) == "ephemeral"
+        if spec.get("type") == "composite":
+            routes = spec.get("routes")
+            children = routes.values() if isinstance(routes, dict) else ()
+            return any(
+                cls._spec_is_ephemeral_e2b_compat(child)
+                for child in (spec.get("default"), *children)
+            )
+        return False
+
+    @classmethod
+    def _spec_is_persistent_e2b_compat(cls, spec: Any) -> bool:
+        if not isinstance(spec, dict):
+            return False
+        if str(spec.get("type") or "").lower() == "e2b_compat":
+            return e2b_compat_spec_lifecycle(spec) == "persistent"
+        if spec.get("type") == "composite":
+            routes = spec.get("routes")
+            children = routes.values() if isinstance(routes, dict) else ()
+            return any(
+                cls._spec_is_persistent_e2b_compat(child)
+                for child in (spec.get("default"), *children)
+            )
+        return False
+
+    def _prepare_e2b_compat_backend(self, backend: Any, row: AgentRow) -> Any:
+        """Bind persistent e2b_compat ownership while preserving per-instance connection fields."""
+        if isinstance(backend, dict) and backend.get("type") == "composite":
+            return {
+                **backend,
+                "default": self._prepare_e2b_compat_backend(backend.get("default"), row),
+                "routes": {
+                    prefix: self._prepare_e2b_compat_backend(route, row)
+                    for prefix, route in (backend.get("routes") or {}).items()
+                },
+            }
+        if not self._spec_is_e2b_compat(backend):
+            return backend
+        spec = backend if isinstance(backend, dict) else {"type": "e2b_compat"}
+        if e2b_compat_spec_lifecycle(spec) != "persistent":
+            return backend
+        if row.user_id is None:
+            raise ValueError("Persistent e2b_compat sandbox requires an agent with an owner")
+        return {
+            **spec,
+            "type": "e2b_compat",
+            "lifecycle": "persistent",
+            "octop_scope": e2b_compat_spec_scope(spec),
+            "octop_user": str(row.user_id),
+            "octop_agent": row.agent_id,
+        }
+
+    @classmethod
+    def _agent_persistent_e2b_compat_spec(cls, backend: Any) -> dict[str, Any] | None:
+        """Find an agent-owned persistent e2b_compat sandbox, including inside composite."""
+        if not isinstance(backend, dict):
+            return None
+        if (
+            str(backend.get("type") or "").lower() == "e2b_compat"
+            and e2b_compat_spec_lifecycle(backend) == "persistent"
+            and e2b_compat_spec_scope(backend) == "agent"
+        ):
+            return backend
+        if backend.get("type") == "composite":
+            routes = backend.get("routes")
+            children = routes.values() if isinstance(routes, dict) else ()
+            for spec in (backend.get("default"), *children):
+                found = cls._agent_persistent_e2b_compat_spec(spec)
+                if found is not None:
+                    return found
+        return None
+
+    @classmethod
+    def _destroy_agent_e2b_compat_sandbox(cls, backend: Any) -> None:
+        spec = cls._agent_persistent_e2b_compat_spec(backend)
+        if spec is None:
+            return
+        from octop.infra.backend.e2b_compat_deps import ensure_e2b_compat_deps
+        from octop.infra.backend.e2b_compat_sandbox import (
+            E2BCompatSandboxMissingError,
+            e2b_compat_backend_from_spec,
+        )
+
+        ensure_e2b_compat_deps(allow_install=True)
+        try:
+            sandbox = e2b_compat_backend_from_spec({**spec, "reuse_only": True})
+        except E2BCompatSandboxMissingError:
+            return
+        try:
+            sandbox.destroy()
+        finally:
+            sandbox.close()
 
     def _prepare_cube_backend(self, backend: Any, row: AgentRow) -> Any:
         """Bind CubeSandbox ownership to the persisted agent and trusted host settings."""
@@ -4988,6 +5124,7 @@ class AgentManager:
         from octop_harness.backends.workspace import BackendWorkspace  # noqa: PLC0415
 
         from octop.infra.agents.workspace.dir import system_files_path_from_config  # noqa: PLC0415
+        from octop.infra.backend.e2b_compat_deps import ensure_e2b_compat_deps  # noqa: PLC0415
         from octop.infra.backend.opensandbox_deps import ensure_opensandbox_deps  # noqa: PLC0415
         from octop.infra.backend.resolve_backend import resolve_octop_backend  # noqa: PLC0415
 
@@ -5000,7 +5137,10 @@ class AgentManager:
             row,
         )
         backend = self._prepare_cube_backend(backend, row)
-        if self._spec_is_opensandbox(backend) and not allow_ephemeral_remote:
+        backend = self._prepare_e2b_compat_backend(backend, row)
+        if (
+            self._spec_is_opensandbox(backend) or self._spec_is_ephemeral_e2b_compat(backend)
+        ) and not allow_ephemeral_remote:
             # Stopped-agent / seed fallback: do not create a throwaway remote sandbox.
             backend = {
                 "type": "filesystem",
@@ -5009,6 +5149,8 @@ class AgentManager:
             }
         elif self._spec_is_opensandbox(backend):
             ensure_opensandbox_deps(allow_install=True)
+        elif self._spec_is_e2b_compat(backend):
+            ensure_e2b_compat_deps(allow_install=True)
         from octop.infra.backend.compat import adapt_backend_protocol  # noqa: PLC0415
 
         return BackendWorkspace(
@@ -5045,10 +5187,13 @@ class AgentManager:
         if not expert.files and not (expert_dir / MANIFEST_FILENAME).is_file():
             return
 
-        if self._spec_is_opensandbox(self._backend_spec_for_row(row)):
+        seed_backend = self._backend_spec_for_row(row)
+        if self._spec_is_opensandbox(seed_backend) or self._spec_is_ephemeral_e2b_compat(
+            seed_backend
+        ):
             if self._harness_manager is None:
                 logger.info(
-                    "Agent %s: skip expert template seed until runtime (ephemeral OpenSandbox)",
+                    "Agent %s: skip expert template seed until runtime (ephemeral remote sandbox)",
                     row.agent_id,
                 )
                 return
@@ -5056,7 +5201,7 @@ class AgentManager:
                 workspace = self._harness_manager.get_agent(row.agent_id).agent.workspace
             except KeyError:
                 logger.info(
-                    "Agent %s: skip expert template seed until runtime (ephemeral OpenSandbox)",
+                    "Agent %s: skip expert template seed until runtime (ephemeral remote sandbox)",
                     row.agent_id,
                 )
                 return
@@ -5447,8 +5592,11 @@ class AgentManager:
             if persisted:
                 cfg = persisted
 
-        backend = self._prepare_cube_backend(
-            self._backend_spec_for_row(row, cfg=cfg, workspace_dir=workspace_dir), row
+        backend = self._prepare_e2b_compat_backend(
+            self._prepare_cube_backend(
+                self._backend_spec_for_row(row, cfg=cfg, workspace_dir=workspace_dir), row
+            ),
+            row,
         )
         if getattr(row, "kind", None) == "managed":
             # The ACP runner is the agent. Reuse the workspace and runner
@@ -5464,7 +5612,9 @@ class AgentManager:
             row,
             cfg=cfg,
             workspace_dir=workspace_dir,
-            allow_ephemeral_remote=self._spec_is_opensandbox(backend),
+            allow_ephemeral_remote=(
+                self._spec_is_opensandbox(backend) or self._spec_is_ephemeral_e2b_compat(backend)
+            ),
         )
 
         from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
@@ -5908,6 +6058,7 @@ class AgentManager:
             if (
                 self._spec_is_opensandbox(backend)
                 or self._spec_is_cubesandbox(backend)
+                or self._spec_is_e2b_compat(backend)
                 or is_adapted_backend(ws.backend)
                 or is_remote_backend_spec(backend)
             )
