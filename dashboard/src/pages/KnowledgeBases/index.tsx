@@ -422,6 +422,7 @@ export default function KnowledgeBasesPage() {
     {
       provider_id: string;
       provider_name: string;
+      provider_display_name?: string | null;
       models: { id: string; name: string }[];
     }[]
   >([]);
@@ -468,6 +469,7 @@ export default function KnowledgeBasesPage() {
     {
       provider_id: string;
       provider_name: string;
+      provider_display_name?: string | null;
       models: { id: string; name: string }[];
     }[]
   >([]);
@@ -4399,7 +4401,8 @@ export default function KnowledgeBasesPage() {
                     options={withMissingProviderOption(
                       remoteProviders.map((provider) => ({
                         value: provider.provider_id,
-                        label: provider.provider_name,
+                        label: provider.provider_display_name?.trim() ||
+                          provider.provider_name,
                       })),
                       capability?.stale_reason,
                       capability?.provider_id,
@@ -4655,7 +4658,8 @@ export default function KnowledgeBasesPage() {
                           options={withMissingProviderOption(
                             ocrRemoteProviders.map((provider) => ({
                               value: provider.provider_id,
-                              label: provider.provider_name,
+                              label: provider.provider_display_name?.trim() ||
+                                provider.provider_name,
                             })),
                             capability?.ocr.stale_reason,
                             capability?.ocr.provider_id,
@@ -4724,7 +4728,8 @@ export default function KnowledgeBasesPage() {
                       options={withMissingProviderOption(
                         rerankProviders.map((provider) => ({
                           value: provider.provider_id,
-                          label: provider.provider_name,
+                          label: provider.provider_display_name?.trim() ||
+                            provider.provider_name,
                         })),
                         capability?.rerank?.stale_reason,
                         capability?.rerank?.provider_id,
@@ -4796,7 +4801,8 @@ export default function KnowledgeBasesPage() {
                       options={withMissingProviderOption(
                         graphProviders.map((provider) => ({
                           value: provider.provider_id,
-                          label: provider.provider_name,
+                          label: provider.provider_display_name?.trim() ||
+                            provider.provider_name,
                         })),
                         capability?.graph?.stale_reason,
                         capability?.graph?.provider_id,

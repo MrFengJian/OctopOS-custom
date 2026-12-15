@@ -45,6 +45,7 @@ from octop.infra.agents.providers.onnx_service import (
     save_config,
     status_payload,
 )
+from octop.infra.agents.providers.store import provider_display_name_from_row
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.knowledge.files import document_path
 from octop.infra.knowledge.gate import (
@@ -638,7 +639,12 @@ async def embedding_options(
         models = remote_models(provider, "embedding")
         if models:
             remote.append(
-                {"provider_id": str(provider.id), "provider_name": provider.name, "models": models}
+                {
+                    "provider_id": str(provider.id),
+                    "provider_name": provider.name,
+                    "provider_display_name": provider_display_name_from_row(provider),
+                    "models": models,
+                }
             )
     return {
         "onnx": _onnx_options_for_knowledge(include_all=all_onnx is True),
@@ -669,7 +675,12 @@ async def ocr_options(
         ]
         if models:
             remote.append(
-                {"provider_id": str(provider.id), "provider_name": provider.name, "models": models}
+                {
+                    "provider_id": str(provider.id),
+                    "provider_name": provider.name,
+                    "provider_display_name": provider_display_name_from_row(provider),
+                    "models": models,
+                }
             )
     return {
         "local": {"id": "rapidocr", "name": "RapidOCR (ONNX)"},
@@ -689,7 +700,12 @@ async def rerank_options(
         models = remote_models(provider, "rerank")
         if models:
             providers.append(
-                {"provider_id": str(provider.id), "provider_name": provider.name, "models": models}
+                {
+                    "provider_id": str(provider.id),
+                    "provider_name": provider.name,
+                    "provider_display_name": provider_display_name_from_row(provider),
+                    "models": models,
+                }
             )
     return {"providers": providers}
 
@@ -705,7 +721,12 @@ async def graph_options(
         models = graph_models(provider)
         if models:
             remote.append(
-                {"provider_id": str(provider.id), "provider_name": provider.name, "models": models}
+                {
+                    "provider_id": str(provider.id),
+                    "provider_name": provider.name,
+                    "provider_display_name": provider_display_name_from_row(provider),
+                    "models": models,
+                }
             )
     return {"remote": remote}
 
