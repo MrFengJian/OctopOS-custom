@@ -1955,7 +1955,9 @@ def _ensure_cron_runs_schema(db: DatabasePool) -> None:
         _ensure_column(db, "cron_runs", "created_at", f"{stamp} NOT NULL DEFAULT 0")
         _ensure_column(db, "cron_runs", "updated_at", f"{stamp} NOT NULL DEFAULT 0")
         with db.connect() as conn:
-            conn.execute("UPDATE cron_runs SET created_at = COALESCE(started_at, 0) WHERE created_at = 0")
+            conn.execute(
+                "UPDATE cron_runs SET created_at = COALESCE(started_at, 0) WHERE created_at = 0"
+            )
             conn.execute(
                 "UPDATE cron_runs SET updated_at = COALESCE(finished_at, started_at, 0) "
                 "WHERE updated_at = 0"

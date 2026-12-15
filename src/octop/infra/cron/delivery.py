@@ -425,9 +425,7 @@ class CronDeliveryService:
                     inputs = tracker.inputs
                     if is_wake:
                         inputs = [
-                            item
-                            for item in inputs
-                            if not wake_frame_text(item, command.prompt)
+                            item for item in inputs if not wake_frame_text(item, command.prompt)
                         ]
                     self._project_best_effort(session.thread_id, inputs)
                     self._remember_thread_title(session, command, cron_owned=cron_owned)
