@@ -21,20 +21,15 @@ import {
 } from "react-router-dom";
 import { routerBasename } from "./utils/publicUrl";
 import { useTranslation } from "react-i18next";
-import MainLayout from "./layouts/MainLayout";
-import LoginPage from "./pages/Login";
 import AppAccessComplete from "./pages/Login/AppAccessComplete";
-import OidcComplete from "./pages/Login/OidcComplete";
-import SetupPage from "./pages/Setup";
-import InvitePage from "./pages/Invite";
 import JoinPage from "./pages/Join";
 import GuestMyPage from "./pages/Guest/My";
-import SharePage from "./pages/Share";
 import AuthGuard from "./components/AuthGuard";
 import PwaUpdatePrompt from "./components/PwaUpdatePrompt";
 import DesktopWindowDragBand from "./components/DesktopWindowDragBand";
 import WindowsAppMenu from "./components/WindowsAppMenu";
 import OctopSpinner from "./components/OctopSpinner";
+import BrandLoading from "./components/BrandLoading";
 import { AntdAppProvider } from "./components/AntdAppProvider";
 import { popupLayer } from "./utils/overlayLayers";
 import GlobalErrorBoundary from "./components/ErrorBoundary";
@@ -57,6 +52,13 @@ import "./styles/theme-vars.css";
 import "./styles/layout.css";
 import "./styles/form-override.css";
 import "./styles/spin-override.css";
+
+const MainLayout = lazy(() => import("./layouts/MainLayout"));
+const LoginPage = lazy(() => import("./pages/Login"));
+const OidcComplete = lazy(() => import("./pages/Login/OidcComplete"));
+const SetupPage = lazy(() => import("./pages/Setup"));
+const InvitePage = lazy(() => import("./pages/Invite"));
+const SharePage = lazy(() => import("./pages/Share"));
 
 const AppRuntimePage = lazy(() => import("./pages/Apps/Detail"));
 
@@ -283,6 +285,7 @@ function ThemedApp() {
               strip has to live above the router, not only inside the shell. */}
           <DesktopWindowDragBand />
           <WindowsAppMenu />
+          <Suspense fallback={<BrandLoading viewport />}>
           {guestMode ? (
             // Guest tokens must not mount the dashboard shell: every global
             // request would be refused by the guest-scope allowlist.
@@ -354,6 +357,7 @@ function ThemedApp() {
               />
             </Routes>
           )}
+          </Suspense>
         </DesktopChromeProvider>
       </AntdAppProvider>
     </ConfigProvider>

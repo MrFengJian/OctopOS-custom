@@ -57,6 +57,8 @@ import ThemeSwitcher from "./ThemeSwitcher";
 
 const PaletteSwitcher = lazy(() => import("./PaletteSwitcher"));
 import type { OctopUser } from "../api/modules/auth";
+
+const AccountSecurityDrawer = lazy(() => import("./AccountSecurityDrawer"));
 import { useLayoutMode } from "../context/LayoutModeContext";
 import type { LayoutMode } from "../layouts/layoutModeStorage";
 import feishuIcon from "../assets/channels/feishu.svg";
@@ -66,7 +68,6 @@ import {
   ProfileAvatar,
   ProfileAvatarPicker,
 } from "../pages/Admin/Users/ProfileAvatar";
-import AccountSecurityDrawer from "./AccountSecurityDrawer";
 import styles from "./AvatarDropdown.module.less";
 
 const GITHUB_URL = "https://github.com/yueshi/OctopOS";
@@ -120,6 +121,7 @@ export default function AvatarDropdown({
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [securityMounted, setSecurityMounted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [ssoProviders, setSsoProviders] = useState<
     { kind: string; display_name: string; enabled: boolean }[]
@@ -258,7 +260,10 @@ export default function AvatarDropdown({
   const openSecurity = () => {
     setMenuOpen(false);
     onBeforeOpenSettings?.();
-    deferOpen(() => setSecurityOpen(true));
+    deferOpen(() => {
+      setSecurityMounted(true);
+      setSecurityOpen(true);
+    });
   };
 
   const openCustomizeNav = () => {
@@ -898,10 +903,14 @@ export default function AvatarDropdown({
         {settingsBody}
       </Drawer>
 
-      <AccountSecurityDrawer
-        open={securityOpen}
-        onClose={() => setSecurityOpen(false)}
-      />
+      {securityMounted ? (
+        <Suspense fallback={null}>
+          <AccountSecurityDrawer
+            open={securityOpen}
+            onClose={() => setSecurityOpen(false)}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }
