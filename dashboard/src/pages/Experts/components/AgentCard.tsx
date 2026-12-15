@@ -2,10 +2,11 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { Modal, Switch, Tag, Tooltip } from "antd";
+import { Switch, Tag, Tooltip } from "antd";
 import { message } from "@/utils/antdMessage";
 import { autonomyApi } from "../../../api/modules/autonomy";
 import { apiErrorMessage } from "../../../utils/apiError";
+import { showConfirmModal } from "@/utils/confirmModal";
 import { copyText } from "@/utils/copyText";
 
 import {
@@ -234,7 +235,7 @@ export const AgentCard = memo(function AgentCard({
 
   const handleDelete = useCallback(() => {
     const confirm = expertDeleteConfirm(agent, t);
-    Modal.confirm({
+    showConfirmModal({
       title: confirm.title,
       content: confirm.description,
       okText: t("common.delete", "Delete"),

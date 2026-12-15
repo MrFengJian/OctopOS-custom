@@ -294,9 +294,10 @@ export default defineConfig(({ mode }) => {
               },
             },
             {
-              // Read-only API calls (chat history, files, config).
+              // Read-only API calls (chat history, workspace tree, memory).
               // NetworkFirst ensures fresh data when online; cache used offline.
-              urlPattern: /^\/api\/(chats|agent\/files|agent\/memory)/,
+              urlPattern:
+                /^\/api\/(?:chats|agent\/(?:files|memory)|agents\/[^/]+\/(?:chats|threads|workspace\/tree|memory))/,
               handler: "NetworkFirst",
               options: {
                 cacheName: "api-readonly",
