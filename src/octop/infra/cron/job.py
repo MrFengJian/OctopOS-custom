@@ -35,6 +35,7 @@ class CronJob:
         model: str | None,
         task_type: str,
         mcp_servers: list[str] | None,
+        knowledge_base_ids: list[str] | None = None,
         user_id: int,
         allow_all: bool = False,
         script_lang: str | None = None,
@@ -55,6 +56,7 @@ class CronJob:
         self._model = model
         self._task_type = normalize_cron_task_type(task_type)
         self._mcp_servers = list(mcp_servers or [])
+        self._knowledge_base_ids = list(knowledge_base_ids or [])
         self._user_id = user_id
         self._meta = dict(meta or {})
         self._allow_all = bool(allow_all)
@@ -86,6 +88,7 @@ class CronJob:
             model=row.model,
             task_type=row.task_type,
             mcp_servers=list(row.mcp_servers),
+            knowledge_base_ids=list(row.knowledge_base_ids),
             user_id=row.user_id,
             meta=dict(getattr(row, "meta", None) or {}),
             allow_all=bool(row.allow_all),
@@ -125,6 +128,7 @@ class CronJob:
                     model=self._model,
                     mcp_servers=tuple(self._mcp_servers),
                     meta=dict(self._meta),
+                    knowledge_base_ids=tuple(self._knowledge_base_ids),
                     allow_all=self._allow_all,
                     script_lang=self._script_lang,
                     script_source=self._script_source,

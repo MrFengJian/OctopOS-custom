@@ -1070,6 +1070,7 @@
     "path_outside_root": "文件路径超出当前专家的存储根目录，无法读写。请改用存储根目录内的路径，或在专家设置中扩大存储根目录（Windows 上请显式指定盘符路径，例如 D:/octop-data）。",
     "model_not_authorized": "当前 API Key 无权访问模型 {model}。请前往腾讯云控制台 API Key 管理页开通该模型的访问权限，或在「管理 → 模型」中切换到该 Key 可用的模型。",
     "tool_call_repeat": "工具「{tool}」带着相同参数已连续调用 {count} 次，达到上限 {limit}，本轮已停止。请换一种做法，或前往「运行配置」调高「连续相同调用上限」，保存后重新加载该专家。",
+    "tool_call_run_limit": "本轮工具调用已超过上限（{count}/{limit}）。请前往「运行配置」的「工具调用上限」，调高「连续相同调用上限」或关闭限制，保存后重新加载该专家。",
     "database_corrupt": "本地 SQLite 数据库文件已损坏（database disk image is malformed），并非模型配置问题。请先停止 Octop 服务，运行 `octop doctor db` 定位损坏库文件，再执行 `octop doctor db --fix` 修复（详见 logs/octop.log）。"
   },
   "attachment": {

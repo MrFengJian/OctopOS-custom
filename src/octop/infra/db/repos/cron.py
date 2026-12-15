@@ -108,6 +108,7 @@ class CronJobRow:
     task_type: str
     mcp_servers: list[str]
     meta: dict[str, Any]
+    knowledge_base_ids: list[str]
     allow_all: int
     script_lang: str | None
     script_source: str | None
@@ -140,6 +141,7 @@ class CronJobRow:
             task_type=normalize_cron_task_type(str(r["task_type"])),
             mcp_servers=_decode_mcp_servers(r["mcp_servers"]),
             meta=_decode_meta(r["meta"]) if "meta" in keys else {},
+            knowledge_base_ids=_decode_mcp_servers(cell(r, "knowledge_base_ids")),
             allow_all=1 if _flag(r, "allow_all") else 0,
             script_lang=_optional_str(r, "script_lang"),
             script_source=_optional_str(r, "script_source"),
@@ -167,6 +169,7 @@ class CronJobRow:
             "task_type": self.task_type,
             "mcp_servers": list(self.mcp_servers),
             "meta": dict(self.meta),
+            "knowledge_base_ids": list(self.knowledge_base_ids),
             "allow_all": bool(self.allow_all),
             "script_lang": self.script_lang,
             "script_source": self.script_source,
@@ -198,6 +201,7 @@ class CronJobRepo:
         task_type: CronTaskType = DEFAULT_CRON_TASK_TYPE,
         mcp_servers: list[str] | None = None,
         meta: dict[str, Any] | None = None,
+        knowledge_base_ids: list[str] | None = None,
         allow_all: bool = False,
         script_lang: str | None = None,
         script_source: str | None = None,
@@ -209,9 +213,10 @@ class CronJobRepo:
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO cron_jobs(cron_id, name, agent_id, user_id, schedule_spec, prompt, "
-                "session_key, model, fresh_thread, task_type, mcp_servers, allow_all, "
-                "script_lang, script_source, script_path, meta, enabled, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "session_key, model, fresh_thread, task_type, mcp_servers, knowledge_base_ids, "
+                "allow_all, script_lang, script_source, script_path, meta, enabled, "
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     cron_id,
                     (name or "").strip() or default_cron_name(prompt, cron_id),
@@ -224,6 +229,7 @@ class CronJobRepo:
                     bool_int(fresh_thread),
                     task_type,
                     _encode_mcp_servers(mcp_servers),
+                    _encode_mcp_servers(knowledge_base_ids),
                     bool_int(allow_all),
                     script_lang,
                     script_source,
@@ -388,6 +394,7 @@ class CronJobRepo:
         task_type: CronTaskType | None = None,
         model: str | None | object = UNSET,
         mcp_servers: list[str] | None | object = UNSET,
+        knowledge_base_ids: list[str] | None | object = UNSET,
         allow_all: bool | object = UNSET,
         script_lang: str | None | object = UNSET,
         script_source: str | None | object = UNSET,
@@ -412,6 +419,13 @@ class CronJobRepo:
             fields.append("mcp_servers = ?")
             params.append(
                 _encode_mcp_servers(mcp_servers if isinstance(mcp_servers, list) else None)
+            )
+        if knowledge_base_ids is not UNSET:
+            fields.append("knowledge_base_ids = ?")
+            params.append(
+                _encode_mcp_servers(
+                    knowledge_base_ids if isinstance(knowledge_base_ids, list) else None
+                )
             )
         if allow_all is not UNSET:
             fields.append("allow_all = ?")

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -55,6 +57,7 @@ class CronDeliveryCommand:
     mcp_servers: tuple[str, ...]
     meta: dict[str, Any] = field(default_factory=dict)
     usage_source: str = "cron"
+    knowledge_base_ids: tuple[str, ...] = ()
     allow_all: bool = False
     script_lang: str | None = None
     script_source: str | None = None
@@ -306,6 +309,31 @@ class CronDeliveryService:
             return tr("cron.script.timeout", locale, seconds=exc.detail or "120")
         return tr("cron.script.unreadable", locale, path=exc.detail or command.script_path or "")
 
+    @asynccontextmanager
+    async def _trajectory_turn(
+        self,
+        *,
+        command: CronDeliveryCommand,
+        session: SessionRow,
+        request: dict[str, Any],
+        usage: UsageTracker,
+    ) -> AsyncIterator[Any]:
+        from octop.infra.gateway.process.processor import GlobalProcessor
+
+        processor = getattr(self._gateway, "processor", None)
+        if isinstance(processor, GlobalProcessor):
+            async with processor.trajectory_turn(
+                agent_id=command.agent_id,
+                thread_id=session.thread_id,
+                usage_tracker=usage,
+                user_content=command.prompt,
+                source="cron",
+                request=request,
+            ) as traj:
+                yield traj
+            return
+        yield None
+
     async def _deliver_agent(
         self,
         command: CronDeliveryCommand,
@@ -334,63 +362,75 @@ class CronDeliveryService:
         # A wake with no tool call produced nothing of substance: drop the turn
         # from the room entirely instead of posting "nothing to do" bubbles.
         wake_noop = False
-        try:
-            from octop.infra.connectors.gateway.adapters.agently_cli import write_scope
+        async with self._trajectory_turn(
+            command=command,
+            session=session,
+            request=request,
+            usage=usage,
+        ) as traj:
+            try:
+                from octop.infra.connectors.gateway.adapters.agently_cli import write_scope
 
-            policy = cron_hitl_scope(self._agent_manager, session.thread_id, command)
-            with write_scope(allowed=self._job_write_approved(command)), policy:
-                from octop.infra.cron.live_run import _auto_approve_stream
+                policy = cron_hitl_scope(self._agent_manager, session.thread_id, command)
+                with write_scope(allowed=self._job_write_approved(command)), policy:
+                    from octop.infra.cron.live_run import _auto_approve_stream
 
-                source = _auto_approve_stream(
-                    self,
-                    self._agent_manager.stream(command.agent_id, request),
-                    session,
-                    command,
-                )
-                async for chunk in source:
-                    tracker.observe(chunk)
-                    usage.observe(chunk)
-                    kind = chunk.get("type")
-                    if kind == "tool_call_chunk":
-                        saw_tool_call = True
-                    elif kind == "tool_result":
-                        log_failed_tool_results(
-                            chunk,
-                            agent_id=command.agent_id,
-                            thread_id=session.thread_id,
-                            seen=emitted_tool_error_ids,
-                            live=saw_tool_call,
-                        )
-                    if kind in ("token", "delta"):
-                        text = strip_internal_payloads(
-                            str(chunk.get("content") or chunk.get("text") or "")
-                        )
-                        if text:
-                            parts.append(text)
-                    elif kind == "hitl_required":
-                        interaction_required = True
-                        req = chunk.get("request")
-                        hitl_request = req if isinstance(req, dict) else None
-            if interaction_required and hitl_request is None:
-                # An interrupt without a request payload cannot be registered
-                # or resumed — stay loud instead of dropping it silently.
-                raise RuntimeError("cron agent run requires user interaction")
-            outbound = strip_thinking("".join(parts)).strip()
-            if is_wake:
-                if not saw_tool_call:
-                    wake_noop = True
-            elif not outbound and not interaction_required:
-                raise RuntimeError("cron agent run produced no visible response")
-            # A finished cron turn is checkpoint-authoritative; paused ones
-            # still need the synthetic stream row for their partial answer.
-            tracker.completed = not interaction_required
-        finally:
-            if not wake_noop:
-                inputs = tracker.inputs
+                    source = _auto_approve_stream(
+                        self,
+                        self._agent_manager.stream(command.agent_id, request),
+                        session,
+                        command,
+                    )
+                    async for chunk in source:
+                        tracker.observe(chunk)
+                        usage.observe(chunk)
+                        if traj is not None:
+                            await traj.observe(chunk)
+                        kind = chunk.get("type")
+                        if kind == "tool_call_chunk":
+                            saw_tool_call = True
+                        elif kind == "tool_result":
+                            log_failed_tool_results(
+                                chunk,
+                                agent_id=command.agent_id,
+                                thread_id=session.thread_id,
+                                seen=emitted_tool_error_ids,
+                                live=saw_tool_call,
+                            )
+                        if kind in ("token", "delta"):
+                            text = strip_internal_payloads(
+                                str(chunk.get("content") or chunk.get("text") or "")
+                            )
+                            if text:
+                                parts.append(text)
+                        elif kind == "hitl_required":
+                            interaction_required = True
+                            req = chunk.get("request")
+                            hitl_request = req if isinstance(req, dict) else None
+                if interaction_required and hitl_request is None:
+                    # An interrupt without a request payload cannot be registered
+                    # or resumed — stay loud instead of dropping it silently.
+                    raise RuntimeError("cron agent run requires user interaction")
+                outbound = strip_thinking("".join(parts)).strip()
                 if is_wake:
-                    inputs = [item for item in inputs if not wake_frame_text(item, command.prompt)]
-                self._project_best_effort(session.thread_id, inputs)
-                self._remember_thread_title(session, command, cron_owned=cron_owned)
+                    if not saw_tool_call:
+                        wake_noop = True
+                elif not outbound and not interaction_required:
+                    raise RuntimeError("cron agent run produced no visible response")
+                # A finished cron turn is checkpoint-authoritative; paused ones
+                # still need the synthetic stream row for their partial answer.
+                tracker.completed = not interaction_required
+            finally:
+                if not wake_noop:
+                    inputs = tracker.inputs
+                    if is_wake:
+                        inputs = [
+                            item
+                            for item in inputs
+                            if not wake_frame_text(item, command.prompt)
+                        ]
+                    self._project_best_effort(session.thread_id, inputs)
+                    self._remember_thread_title(session, command, cron_owned=cron_owned)
         if usage.usage is not None:
             from octop.infra.agents.teams.service import usage_owner_id  # noqa: PLC0415
 
@@ -699,12 +739,13 @@ class CronDeliveryService:
             user_id=session.user_id,
             channel_type=session.channel_type,
         )
+        explicit = [kb.strip() for kb in command.knowledge_base_ids if kb.strip()]
         attach_turn_knowledge(
             request,
             knowledge_repo=self._repos.knowledge_repo,
             user_id=session.user_id,
             is_admin=is_admin,
-            explicit_ids=None,
+            explicit_ids=explicit or None,
             extra_ids=self._agent_manager.default_knowledge_base_ids(command.agent_id),
             locale=locale,
         )
@@ -954,6 +995,9 @@ def command_from_row(row: Any) -> CronDeliveryCommand:
         model=str(row.model) if row.model else None,
         mcp_servers=tuple(str(name) for name in row.mcp_servers),
         meta=dict(meta) if isinstance(meta, dict) else {},
+        knowledge_base_ids=tuple(
+            str(kb) for kb in (getattr(row, "knowledge_base_ids", None) or ())
+        ),
         allow_all=bool(getattr(row, "allow_all", False)),
         script_lang=getattr(row, "script_lang", None),
         script_source=getattr(row, "script_source", None),

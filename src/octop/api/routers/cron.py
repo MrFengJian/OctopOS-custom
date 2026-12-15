@@ -42,6 +42,7 @@ class CronCreateBody(BaseModel):
             "job write-blocked (the default)."
         ),
     )
+    knowledge_base_ids: list[str] = Field(default_factory=list)
     allow_all: bool = False
     script_lang: str | None = None
     script_source: str | None = None
@@ -61,6 +62,7 @@ class CronPatchBody(BaseModel):
     model: str | None = None
     task_type: str | None = None
     mcp_servers: list[str] | None = None
+    knowledge_base_ids: list[str] | None = None
     allow_all: bool | None = None
     script_lang: str | None = None
     script_source: str | None = None
@@ -201,6 +203,13 @@ async def create_cron(
     mcp_servers = (
         await validate_chat_mcp_servers(server, user_id=user.id, names=body.mcp_servers) or []
     )
+    knowledge_base_ids = (
+        server.app_runtime.agent_registry.validate_knowledge_base_ids(
+            user.id, body.knowledge_base_ids
+        )
+        if body.knowledge_base_ids
+        else []
+    )
     validated_model = _validate_cron_model_access(
         server,
         user_id=user.id,
@@ -223,6 +232,7 @@ async def create_cron(
         # Only the explicit write opt-in is honoured from the client; other
         # meta keys are internal bookkeeping (drive kind, wake markers).
         meta={"allow_writes": True} if body.meta.get("allow_writes") else {},
+        knowledge_base_ids=knowledge_base_ids,
         allow_all=task.allow_all,
         script_lang=task.script_lang,
         script_source=task.script_source,
@@ -307,6 +317,15 @@ async def patch_cron(
         mcp_arg = await validate_chat_mcp_servers(
             server, user_id=user.id, names=body.mcp_servers or []
         )
+    kb_arg: object = UNSET
+    if "knowledge_base_ids" in patch_fields:
+        kb_arg = (
+            server.app_runtime.agent_registry.validate_knowledge_base_ids(
+                user.id, body.knowledge_base_ids or []
+            )
+            if body.knowledge_base_ids
+            else []
+        )
     model_update: dict[str, Any] = {}
     if "model" in patch_fields:
         target_task_type = str(task_kwargs.get("task_type") or existing.task_type)
@@ -330,6 +349,7 @@ async def patch_cron(
         **task_kwargs,
         **model_update,
         mcp_servers=mcp_arg,
+        knowledge_base_ids=kb_arg,
     )
     return cast(dict[str, Any], row.to_public_dict(include_agent=True))
 
