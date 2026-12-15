@@ -157,3 +157,16 @@ export function formatServerDateTimeSeconds(
     "hour",
   )}:${value("minute")}:${value("second")}`;
 }
+
+/** Localized short date in the given server timezone. */
+export function formatServerDate(
+  input: Date | string | number,
+  timeZone?: string,
+  locale?: string,
+): string {
+  const d = asDate(input);
+  if (!d) return "";
+  return d.toLocaleDateString(locale || undefined, {
+    ...timeZoneOptions(timeZone),
+  });
+}
