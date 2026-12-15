@@ -1185,6 +1185,7 @@ export function ProviderConfigModal({
       open={open}
       onClose={onClose}
       width={640}
+      styles={{ wrapper: { maxWidth: "100vw" } }}
       placement="right"
       destroyOnHidden
       footer={

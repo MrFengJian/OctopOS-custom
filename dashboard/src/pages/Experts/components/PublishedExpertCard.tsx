@@ -10,6 +10,7 @@ import {
 } from "../../../api/modules/publishedExperts";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { interactiveDivProps } from "@/utils/a11y";
 import styles from "../index.module.less";
 
 interface PublishedExpertCardProps {
@@ -56,7 +57,7 @@ export const PublishedExpertCard = memo(function PublishedExpertCard({
   return (
     <div
       className={styles.expertTemplateCard}
-      onClick={() => onInstall(expert)}
+      {...interactiveDivProps(() => onInstall(expert))}
       style={{ "--expert-accent": accent } as React.CSSProperties}
     >
       <div
