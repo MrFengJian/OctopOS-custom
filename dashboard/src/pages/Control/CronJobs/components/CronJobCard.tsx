@@ -6,6 +6,7 @@ import {
   Trash2,
   MoreHorizontal,
   Clock,
+  History,
   AlertCircle,
   CircleHelp,
 } from "lucide-react";
@@ -60,6 +61,7 @@ interface CronJobCardProps {
   timeZone: string;
   onToggleEnabled: (job: CronJob) => void;
   onExecuteNow: (job: CronJob) => void;
+  onOpenRuns?: (job: CronJob) => void;
   onEdit: (job: CronJob) => void;
   onDelete: (jobId: string) => void;
 }
@@ -69,6 +71,7 @@ export function CronJobCard({
   timeZone,
   onToggleEnabled,
   onExecuteNow,
+  onOpenRuns,
   onEdit,
   onDelete,
 }: CronJobCardProps) {
@@ -145,6 +148,13 @@ export function CronJobCard({
       : t("cronJobs.form.taskTypeAgent");
 
   const moreMenuItems: MenuProps["items"] = [
+    {
+      key: "edit",
+      label: t("common.edit"),
+      icon: <Pencil size={13} />,
+      disabled: job.enabled,
+      onClick: () => onEdit(job),
+    },
     {
       key: "delete",
       label: t("common.delete"),
@@ -287,15 +297,16 @@ export function CronJobCard({
           ) : null}
         </OctopCardFooterStart>
         <OctopCardFooterRight>
-          <Tooltip title={t("common.edit")} mouseEnterDelay={0.5}>
-            <OctopCardIconBtn
-              disabled={job.enabled}
-              onClick={() => onEdit(job)}
-              aria-label={t("common.edit")}
-            >
-              <Pencil size={13} />
-            </OctopCardIconBtn>
-          </Tooltip>
+          {onOpenRuns ? (
+            <Tooltip title={t("cronJobs.runs.open")} mouseEnterDelay={0.5}>
+              <OctopCardIconBtn
+                onClick={() => onOpenRuns(job)}
+                aria-label={t("cronJobs.runs.open")}
+              >
+                <History size={13} />
+              </OctopCardIconBtn>
+            </Tooltip>
+          ) : null}
           <OctopCardOutlineBtn onClick={() => onExecuteNow(job)}>
             <Play size={13} />
             {t("cronJobs.executeNow")}

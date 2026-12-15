@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from octop.api.common.agent import assert_agent_access, require_agent_row, user_owns_agent
@@ -245,24 +245,6 @@ async def get_cron(
     return cast(dict[str, Any], row.to_public_dict(include_agent=True))
 
 
-@router.get("/agents/{agent_id}/cron/{cron_id}/runs", summary="Cron run history")
-async def list_cron_runs(
-    agent_id: str,
-    cron_id: str,
-    limit: int = 100,
-    user: Any = Depends(current_user),
-    server: Any = Depends(get_server),
-) -> list[dict[str, Any]]:
-    """Per-run execution records for one scheduled job, newest first."""
-    agent_row = require_agent_row(agent_id, user=user, as_user=None, server=server)
-    existing = _get_cron_manager(server).get(cron_id)
-    if existing is None:
-        raise OctopError(ErrorCode.NOT_FOUND, "cron job not found")
-    _assert_cron_manage(agent_id=agent_id, agent_row=agent_row, user=user, row=existing)
-    runs = server.services.cron_repo.list_runs(cron_id, limit=max(1, min(limit, 500)))
-    return [run.to_public_dict() for run in runs]
-
-
 @router.patch("/agents/{agent_id}/cron/{cron_id}", summary="Update cron job")
 async def patch_cron(
     agent_id: str,
@@ -363,6 +345,63 @@ async def delete_cron(
         raise OctopError(ErrorCode.NOT_FOUND, "cron job not found")
     _assert_cron_manage(agent_id=agent_id, agent_row=agent_row, user=user, row=existing)
     await mgr.delete(cron_id)
+
+
+def _live_run_status(server: Any, row: dict[str, Any]) -> dict[str, Any]:
+    """Overlay the conversation's live phase onto a history row."""
+    thread_id = str(row.get("thread_id") or "")
+    gateway = getattr(getattr(server, "app_runtime", None), "gateway", None)
+    snapshot = getattr(getattr(gateway, "session_executions", None), "snapshot", None)
+    if not thread_id or not callable(snapshot):
+        return row
+    live = snapshot(thread_id)
+    if live.get("run_id") != row.get("run_id"):
+        return row
+    phase = str(live.get("phase") or "")
+    if phase in ("queued", "running", "waiting_approval"):
+        return {**row, "status": phase, "live": True}
+    return row
+
+
+class CronRunPage(BaseModel):
+    items: list[dict[str, Any]]
+    total: int
+    page: int
+    page_size: int
+
+
+@router.get(
+    "/agents/{agent_id}/cron/{cron_id}/runs",
+    response_model=CronRunPage,
+    summary="List cron execution history",
+)
+async def list_cron_runs(
+    agent_id: str,
+    cron_id: str,
+    page: int = Query(default=1, ge=1, description="1-based page of execution history."),
+    page_size: int = Query(default=20, ge=1, le=100, description="How many runs to return."),
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> CronRunPage:
+    """List one page of runs for a job, including a run that is still in progress.
+
+    The row is an index into the conversation. ``status`` for an in-progress
+    run is the conversation's live phase, not a separate task state machine.
+    """
+    agent_row = require_agent_row(agent_id, user=user, as_user=None, server=server)
+    row = _get_cron_manager(server).get(cron_id)
+    if row is None:
+        raise OctopError(ErrorCode.NOT_FOUND, "cron job not found")
+    _assert_cron_manage(agent_id=agent_id, agent_row=agent_row, user=user, row=row)
+    repo = server.services.cron_run_repo
+    total = repo.count_for_cron(cron_id)
+    items = repo.list_for_cron(cron_id, limit=page_size, offset=(page - 1) * page_size)
+    return CronRunPage(
+        items=[_live_run_status(server, item.to_public_dict()) for item in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.post("/agents/{agent_id}/cron/{cron_id}/run-now", status_code=204, summary="Run cron now")

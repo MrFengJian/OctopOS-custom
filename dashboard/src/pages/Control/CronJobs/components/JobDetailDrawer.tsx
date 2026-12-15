@@ -10,7 +10,7 @@ import {
 } from "antd";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { MessageSquare } from "lucide-react";
+import { History, MessageSquare } from "lucide-react";
 import type { CronJobSpecOutput } from "../../../../api/types";
 import { setPendingPrefillText } from "../../../Chat/hooks/chatStore";
 import { CHANNEL_LABEL_KEYS } from "../../../Agent/Channels/components/constants";
@@ -26,7 +26,6 @@ import {
   oneShotPhase,
   oneShotPhaseLabelKey,
 } from "../onceSchedule";
-import { RunHistory } from "./RunHistory";
 
 const { Text } = Typography;
 
@@ -36,17 +35,16 @@ interface JobDetailDrawerProps {
   open: boolean;
   job: CronJob | null;
   timeZone: string;
-  /** Owner agent; falls back to ``meta.orca_agent_id`` from the job row. */
-  agentId?: string | null;
   onClose: () => void;
+  onOpenRuns?: (job: CronJob) => void;
 }
 
 export function JobDetailDrawer({
   open,
   job,
   timeZone,
-  agentId,
   onClose,
+  onOpenRuns,
 }: JobDetailDrawerProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -54,9 +52,6 @@ export function JobDetailDrawer({
   if (!job) return null;
 
   const meta = (job.meta as Record<string, unknown> | undefined) ?? {};
-  const runAgentId =
-    agentId ||
-    (typeof meta.orca_agent_id === "string" ? meta.orca_agent_id : "");
   const sessionKey =
     typeof meta.octop_session_key === "string" ? meta.octop_session_key : "";
   const pinned = pinnedThreadId(sessionKey);
@@ -109,8 +104,16 @@ export function JobDetailDrawer({
       width={520}
       destroyOnHidden
       footer={
-        agentPrompt ? (
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          {onOpenRuns ? (
+            <Button
+              icon={<History size={14} />}
+              onClick={() => onOpenRuns(job)}
+            >
+              {t("cronJobs.runs.open")}
+            </Button>
+          ) : null}
+          {agentPrompt ? (
             <Button
               type="primary"
               icon={<MessageSquare size={14} />}
@@ -118,8 +121,8 @@ export function JobDetailDrawer({
             >
               {t("cronJobs.goToChat", "发送到聊天")}
             </Button>
-          </div>
-        ) : null
+          ) : null}
+        </div>
       }
     >
       {/* Basic information */}
@@ -298,22 +301,6 @@ export function JobDetailDrawer({
         )}
       </Descriptions>
 
-      {runAgentId ? (
-        <>
-          <Divider
-            orientation="left"
-            orientationMargin={0}
-            style={{ fontSize: 13, fontWeight: 600 }}
-          >
-            {t("cronJobs.runs.title")}
-          </Divider>
-          <RunHistory
-            agentId={runAgentId}
-            cronId={job.id}
-            timeZone={timeZone}
-          />
-        </>
-      ) : null}
     </Drawer>
   );
 }

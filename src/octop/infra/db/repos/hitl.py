@@ -1,4 +1,4 @@
-"""hitl_pending — durable HITL approvals/questions. SQL only.
+"""team_hitl_pending — durable HITL approvals/questions. SQL only.
 
 Mirrors the in-process ``HitlPendingStore``: the store stays the runtime
 source of truth, each register/resolve also lands here so a restart can
@@ -82,7 +82,7 @@ class HitlPendingRepo:
             # pause and leaving this one pending forever.
             pk = insert_returning_id(
                 conn,
-                "INSERT INTO hitl_pending("
+                "INSERT INTO team_hitl_pending("
                 "session_key, thread_id, kind, payload_json, created_by_agent, "
                 "task_id, status, expires_at, resume_token, created_at"
                 ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -101,18 +101,18 @@ class HitlPendingRepo:
             )
         row = self.get(pk)
         if row is None:
-            raise RuntimeError("hitl_pending insert failed")
+            raise RuntimeError("team_hitl_pending insert failed")
         return row
 
     def get(self, pk: int) -> HitlPendingRow | None:
         with self._db.connect() as conn:
-            r = conn.execute("SELECT * FROM hitl_pending WHERE id = ?", (pk,)).fetchone()
+            r = conn.execute("SELECT * FROM team_hitl_pending WHERE id = ?", (pk,)).fetchone()
         return HitlPendingRow.from_row(r) if r else None
 
     def list_pending(self) -> list[HitlPendingRow]:
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM hitl_pending WHERE status = ? ORDER BY created_at, id",
+                "SELECT * FROM team_hitl_pending WHERE status = ? ORDER BY created_at, id",
                 (HITL_STATUS_PENDING,),
             ).fetchall()
         return map_rows(rows, HitlPendingRow)
@@ -123,7 +123,7 @@ class HitlPendingRepo:
         *,
         status: str | None = None,
     ) -> list[HitlPendingRow]:
-        sql = "SELECT * FROM hitl_pending WHERE session_key = ?"
+        sql = "SELECT * FROM team_hitl_pending WHERE session_key = ?"
         params: list[object] = [session_key]
         if status is not None:
             sql += " AND status = ?"
@@ -139,7 +139,7 @@ class HitlPendingRepo:
         *,
         status: str | None = None,
     ) -> list[HitlPendingRow]:
-        sql = "SELECT * FROM hitl_pending WHERE thread_id = ?"
+        sql = "SELECT * FROM team_hitl_pending WHERE thread_id = ?"
         params: list[object] = [thread_id]
         if status is not None:
             sql += " AND status = ?"
@@ -152,7 +152,7 @@ class HitlPendingRepo:
     def has_pending_ask(self, session_key: str, *, task_id: str) -> bool:
         with self._db.connect() as conn:
             r = conn.execute(
-                "SELECT 1 FROM hitl_pending "
+                "SELECT 1 FROM team_hitl_pending "
                 "WHERE session_key = ? AND task_id = ? AND status = ? LIMIT 1",
                 (session_key, task_id, HITL_STATUS_PENDING),
             ).fetchone()
@@ -161,14 +161,14 @@ class HitlPendingRepo:
     def set_task_id(self, pk: int, task_id: str) -> None:
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE hitl_pending SET task_id = ? WHERE id = ?",
+                "UPDATE team_hitl_pending SET task_id = ? WHERE id = ?",
                 (task_id, pk),
             )
 
     def update_payload(self, pk: int, payload: dict[str, Any]) -> None:
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE hitl_pending SET payload_json = ? WHERE id = ?",
+                "UPDATE team_hitl_pending SET payload_json = ? WHERE id = ?",
                 (json.dumps(payload, ensure_ascii=False), pk),
             )
 
@@ -182,6 +182,6 @@ class HitlPendingRepo:
         resolved_at = now_ts() if status in HITL_TERMINAL_STATUSES else None
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE hitl_pending SET status = ?, resolved_by = ?, resolved_at = ? WHERE id = ?",
+                "UPDATE team_hitl_pending SET status = ?, resolved_by = ?, resolved_at = ? WHERE id = ?",
                 (status, resolved_by, resolved_at, pk),
             )

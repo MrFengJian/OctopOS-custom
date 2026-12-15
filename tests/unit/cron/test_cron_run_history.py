@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -83,36 +82,42 @@ def test_migration_adds_run_history_schema(tmp_path: Path) -> None:
     assert {
         "run_id",
         "cron_id",
-        "name",
         "thread_id",
+        "session_key",
         "status",
         "started_at",
         "finished_at",
+        "summary",
+        "pending_id",
+        "created_at",
+        "updated_at",
     } <= run_cols
     db.close()
 
 
 def test_run_record_roundtrip(tmp_path: Path) -> None:
-    db = _db(tmp_path)
-    repo = CronJobRepo(db)
-    started = int(time.time()) - 5
-    run_id = repo.start_run(
-        cron_id="j1", agent_id="a1", user_id=1, name="每日简报", started_at=started
-    )
-    repo.attach_run_thread(run_id, "thr_1")
-    repo.finish_run_record(run_id, status="ok")
+    from octop.infra.db.repos.cron_runs import CronRunRepo
 
-    runs = repo.list_runs("j1")
+    db = _db(tmp_path)
+    repo = CronRunRepo(db)
+    run_id = "run_1"
+    repo.open(
+        run_id=run_id,
+        cron_id="j1",
+        agent_id="a1",
+        user_id=1,
+        session_key="sk",
+    )
+    repo.attach(run_id, thread_id="thr_1", status="running", started=True)
+    repo.finish(run_id, status="succeeded", summary="ok")
+
+    runs = repo.list_for_cron("j1")
     assert [r.run_id for r in runs] == [run_id]
     assert runs[0].thread_id == "thr_1"
-    assert runs[0].status == "ok"
-    assert runs[0].started_at == started
+    assert runs[0].status == "succeeded"
+    assert runs[0].started_at is not None
     assert runs[0].finished_at is not None
-    assert runs[0].to_public_dict()["name"] == "每日简报"
-
-    failed = repo.start_run(cron_id="j1", agent_id="a1", user_id=1, name="每日简报")
-    repo.finish_run_record(failed, status="error", error="x" * 5000)
-    assert len(repo.list_runs("j1")[0].error or "") == 4000
+    assert runs[0].to_public_dict()["summary"] == "ok"
     db.close()
 
 
@@ -147,11 +152,10 @@ def test_list_visible_hides_cron_threads(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_fresh_run_marks_thread_and_links_record(tmp_path: Path) -> None:
     db = _db(tmp_path)
-    service, repos = _service(db)
-    run_id = repos.cron_repo.start_run(cron_id="j1", agent_id="a1", user_id=1, name="每日简报")
+    service, _repos = _service(db)
     title = "2026-12-14 09:00:00 · 每日简报"
 
-    await service.deliver(_command(fresh_thread=True, run_id=run_id, thread_title=title))
+    await service.deliver(_command(fresh_thread=True, thread_title=title))
 
     session = SessionRepo(db).get(_command().session_key)
     assert session is not None
@@ -159,8 +163,6 @@ async def test_fresh_run_marks_thread_and_links_record(tmp_path: Path) -> None:
     assert row is not None
     assert row.source == "cron"
     assert row.title == title
-    runs = repos.cron_repo.list_runs("j1")
-    assert runs[0].thread_id == session.thread_id
     db.close()
 
 
@@ -183,29 +185,24 @@ async def test_run_into_user_thread_keeps_it_visible(tmp_path: Path) -> None:
         chat_type="dm",
         thread_id="thr_keep",
     )
-    service, repos = _service(db)
-    run_id = repos.cron_repo.start_run(cron_id="j1", agent_id="a1", user_id=1, name="每日简报")
+    service, _repos = _service(db)
 
-    await service.deliver(_command(fresh_thread=False, run_id=run_id, thread_title="ignored"))
+    await service.deliver(_command(fresh_thread=False, thread_title="ignored"))
 
     row = ThreadRepo(db).get("thr_keep")
     assert row is not None
     assert row.source is None
-    # The run record still links the conversation its output landed in.
-    assert repos.cron_repo.list_runs("j1")[0].thread_id == "thr_keep"
     db.close()
 
 
 @pytest.mark.asyncio
 async def test_team_drive_wake_leaves_no_record_or_marker(tmp_path: Path) -> None:
     db = _db(tmp_path)
-    service, repos = _service(db)
-    run_id = repos.cron_repo.start_run(cron_id="j1", agent_id="a1", user_id=1, name="drive")
+    service, _repos = _service(db)
 
     await service.deliver(
         _command(
             fresh_thread=True,
-            run_id=run_id,
             thread_title="ignored",
             meta={"kind": "team_drive"},
         )
@@ -216,7 +213,7 @@ async def test_team_drive_wake_leaves_no_record_or_marker(tmp_path: Path) -> Non
     row = ThreadRepo(db).get(session.thread_id)
     assert row is not None
     assert row.source is None
-    assert repos.cron_repo.list_runs("j1")[0].thread_id is None
+    assert row.title == "每日简报"
     db.close()
 
 
@@ -247,28 +244,17 @@ def _job(
 
 
 @pytest.mark.asyncio
-async def test_job_run_records_ok_error_and_skips_team_drive(tmp_path: Path) -> None:
+async def test_job_passes_run_time_thread_title(tmp_path: Path) -> None:
     db = _db(tmp_path)
-    job, delivery, repo = _job(db)
+    job, delivery, _repo = _job(db)
 
     assert await job.run() is True
-    runs = repo.list_runs("j1")
-    assert runs[0].status == "ok"
-    assert runs[0].finished_at is not None
     command = delivery.deliver.call_args.args[0]
-    assert command.run_id == runs[0].run_id
-    assert command.thread_title.endswith("· 每日简报")
+    assert command.run_id is None
+    assert command.thread_title is not None and command.thread_title.endswith("· 每日简报")
 
     delivery.deliver = AsyncMock(side_effect=RuntimeError("boom"))
     assert await job.run() is True
-    failed = repo.list_runs("j1")[0]
-    assert failed.status == "error"
-    assert failed.error == "boom"
-
-    drive, drive_delivery, _ = _job(db, cron_id="drive1", meta={"kind": "team_drive"})
-    assert await drive.run() is True
-    assert drive_delivery.deliver.call_args.args[0].run_id is None
-    assert repo.list_runs("drive1") == []
     db.close()
 
 

@@ -653,6 +653,7 @@ class AgentManager:
         self._plugin_manager = plugin_manager
         self._cron_manager: CronManager | None = None
         self._proactive_scheduler: ProactiveCareScheduler | None = None
+        self._on_agent_started: Callable[[str], Awaitable[None]] | None = None
         self._team_processor: Any | None = None
         self._hitl_session_store: HitlSessionPolicyStore | None = None
         self._task_notify: Any | None = None
@@ -798,6 +799,10 @@ class AgentManager:
         """Harness inbox for team dispatches, when the harness manager is attached."""
         team = getattr(self._harness_manager, "team", None)
         return getattr(team, "inbox", None)
+
+    def set_on_agent_started(self, callback: Callable[[str], Awaitable[None]] | None) -> None:
+        """Run after an expert finishes loading. Used to deliver a pending channel intro."""
+        self._on_agent_started = callback
 
     def set_proactive_scheduler(self, scheduler: ProactiveCareScheduler) -> None:
         """Attach the process-wide proactive-care scheduler (optional; used after create/delete)."""
@@ -4788,6 +4793,16 @@ class AgentManager:
                 self._mark_bootstrap_graph_refresh_pending(agent_id, agent)
 
             agent.on_bootstrap_complete = _on_bootstrap_complete
+        await self._notify_agent_started(row.agent_id)
+
+    async def _notify_agent_started(self, agent_id: str) -> None:
+        callback = self._on_agent_started
+        if callback is None:
+            return
+        try:
+            await callback(agent_id)
+        except Exception:
+            logger.exception("agent started callback failed agent=%s", agent_id)
 
     def _mark_bootstrap_graph_refresh_pending(self, agent_id: str, agent: HarnessAgent) -> None:
         """Record DB-backed config updates; graph rebuild runs on the next turn."""

@@ -1,7 +1,6 @@
 import { request } from "../request";
 import type {
   OctopCronRow,
-  OctopCronRunRow,
   OctopCronCreateBody,
   OctopCronPatchBody,
 } from "../types";
@@ -13,6 +12,27 @@ export interface OctopCronSettings {
 export interface CronTaskExamples {
   zh?: string[];
   en?: string[];
+}
+
+export interface CronRunRow {
+  run_id: string;
+  cron_id: string;
+  thread_id: string;
+  status: string;
+  started_at: number | null;
+  finished_at: number | null;
+  summary: string;
+  error: string | null;
+  pending_id: string | null;
+  created_at: number;
+  live?: boolean;
+}
+
+export interface CronRunPage {
+  items: CronRunRow[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
 export const octopCronApi = {
@@ -43,8 +63,8 @@ export const octopCronApi = {
       method: "POST",
     }),
 
-  runs: (agentId: string, cronId: string, limit = 100) =>
-    request<OctopCronRunRow[]>(
-      `/agents/${agentId}/cron/${cronId}/runs?limit=${limit}`,
+  listRuns: (agentId: string, cronId: string, page = 1, pageSize = 10) =>
+    request<CronRunPage>(
+      `/agents/${agentId}/cron/${cronId}/runs?page=${page}&page_size=${pageSize}`,
     ),
 };

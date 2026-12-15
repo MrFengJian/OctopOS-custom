@@ -44,12 +44,13 @@ from octop.infra.db.repos.channels import ChannelRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.control_files import ControlFileRepo
 from octop.infra.db.repos.cron import CronJobRepo
+from octop.infra.db.repos.cron_runs import CronRunRepo
 from octop.infra.db.repos.external_deliveries import ExternalDeliveryRepo
 from octop.infra.db.repos.external_events import ExternalEventRepo
 from octop.infra.db.repos.external_sources import ExternalSourceRepo
 from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
 from octop.infra.db.repos.goal_deliverables import GoalDeliverableRepo
-from octop.infra.db.repos.hitl import HitlPendingRepo
+from octop.infra.db.repos.hitl_pending import HitlPendingRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
 from octop.infra.db.repos.notifications import NotificationRepo
@@ -101,6 +102,8 @@ class RepoBundle:
     channel_bind_code_repo: ChannelBindCodeRepo
     channel_link_code_repo: ChannelLinkCodeRepo
     cron_repo: CronJobRepo
+    cron_run_repo: CronRunRepo
+    hitl_pending_repo: HitlPendingRepo
     session_repo: SessionRepo
     thread_repo: ThreadRepo
     thread_message_repo: ThreadMessageRepo
@@ -177,6 +180,8 @@ class RepoBundle:
             channel_bind_code_repo=ChannelBindCodeRepo(db),
             channel_link_code_repo=ChannelLinkCodeRepo(db),
             cron_repo=CronJobRepo(db),
+            cron_run_repo=CronRunRepo(db),
+            hitl_pending_repo=HitlPendingRepo(db),
             session_repo=SessionRepo(db),
             thread_repo=ThreadRepo(db),
             thread_message_repo=ThreadMessageRepo(db),
@@ -289,6 +294,14 @@ class SharedServices:
     @property
     def cron_repo(self) -> CronJobRepo:
         return self.repos.cron_repo
+
+    @property
+    def cron_run_repo(self) -> CronRunRepo:
+        return self.repos.cron_run_repo
+
+    @property
+    def hitl_pending_repo(self) -> HitlPendingRepo:
+        return self.repos.hitl_pending_repo
 
     @property
     def session_repo(self) -> SessionRepo:
