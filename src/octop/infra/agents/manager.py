@@ -101,6 +101,7 @@ from octop.infra.agents.settings.runtime_limits import (
 )
 from octop.infra.agents.tool_scope import tool_scope
 from octop.infra.auth.channel_binding import resolve_identity
+from octop.infra.backend.adapter import cube_spec_scope
 from octop.infra.backend.docker_spec import (
     enrich_docker_backend_spec,
     inject_docker_global_environment,
@@ -1569,7 +1570,13 @@ class AgentManager:
                     logger.exception("failed to drop deleted expert %s from team rosters", agent_id)
             await asyncio.to_thread(self._quiesce_octop_memory, agent_id)
             await self._harness_manager.aremove_agent(agent_id)  # type: ignore[union-attr]
-            cube = self._agent_cube_spec(cfg.get("backend"))
+            try:
+                # ``named`` refs must be expanded before the sandbox is detected.
+                backend_spec = self._backend_spec_for_row(row, cfg=cfg)
+            except (OctopError, ValueError):
+                logger.warning("cannot resolve backend of %s; skip CubeSandbox cleanup", agent_id)
+                backend_spec = None
+            cube = self._agent_cube_spec(backend_spec)
             if cube is not None:
                 await asyncio.to_thread(
                     self._destroy_agent_cube_sandbox, self._prepare_cube_backend(cube, row)
@@ -4883,9 +4890,7 @@ class AgentManager:
             raise ValueError("CubeSandbox requires an agent with an owner")
         spec = backend if isinstance(backend, dict) else {}
         allowed = {"template", "timeout", "command_timeout"}
-        scope = str(spec.get("sandbox_scope") or spec.get("octop_scope") or "agent").strip().lower()
-        if scope not in {"agent", "user"}:
-            scope = "agent"
+        scope = cube_spec_scope(spec)
         prepared = {
             "type": "cubesandbox",
             **{key: value for key, value in spec.items() if key in allowed},
@@ -4929,7 +4934,7 @@ class AgentManager:
             return {"type": "cubesandbox"}
         if not isinstance(backend, dict):
             return None
-        if backend.get("type") == "cubesandbox" and backend.get("octop_scope", "agent") == "agent":
+        if backend.get("type") == "cubesandbox" and cube_spec_scope(backend) == "agent":
             return backend
         if backend.get("type") == "composite":
             routes = backend.get("routes")
