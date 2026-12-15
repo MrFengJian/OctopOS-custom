@@ -2048,7 +2048,7 @@
         "allowAll": "放通所有",
         "allowAllHint": "本对话不再弹出工具审批（提问除外）。",
         "smart": "智能审批",
-        "smartHint": "智能判断哪些操作可以直接执行，其余仍需确认。",
+        "smartHint": "只读工具和只读命令直接执行，其余仍需确认（提问除外）。",
         "allowTools": "放通部分工具",
         "allowToolsHint": "已放通：{{tools}}（破坏性 MiniApp 操作仍需确认）",
         "allowToolsCount": "放通 {{count}} 个工具",

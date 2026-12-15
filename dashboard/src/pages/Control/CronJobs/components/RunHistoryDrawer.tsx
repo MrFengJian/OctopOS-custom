@@ -16,6 +16,7 @@ import {
   OctopCardNameRow,
   OctopCardState,
   OctopCardTitleBlock,
+  type OctopCardStateTone,
 } from "../../../../components/OctopCard";
 import { formatCronTimestamp } from "../cronDisplay";
 import styles from "./RunHistoryDrawer.module.less";
@@ -42,20 +43,20 @@ const STATUS_KEYS: Record<string, string> = {
   timed_out: "cronJobs.runs.statusTimedOut",
 };
 
-function statusColor(status: string): string {
+function statusTone(status: string): OctopCardStateTone {
   switch (status) {
     case "succeeded":
-      return "var(--fn-color-success)";
+      return "success";
     case "failed":
     case "timed_out":
-      return "var(--fn-color-danger, #c0392b)";
+      return "danger";
     case "waiting_approval":
     case "queued":
-      return "var(--fn-color-warning)";
+      return "warning";
     case "running":
-      return "var(--fn-color-info, #1677ff)";
+      return "info";
     default:
-      return "var(--fn-text-secondary)";
+      return "neutral";
   }
 }
 
@@ -159,7 +160,7 @@ export function RunHistoryDrawer({
                       <OctopCardName>
                         {formatCronTimestamp(row.created_at, timeZone)}
                       </OctopCardName>
-                      <OctopCardState style={{ color: statusColor(row.status) }}>
+                      <OctopCardState tone={statusTone(row.status)}>
                         {statusKey ? t(statusKey) : row.status}
                       </OctopCardState>
                     </OctopCardNameRow>
