@@ -25,6 +25,8 @@ interface UseChatSendParams {
   activeThreadId: string | null;
   selectedModel: string | null;
   selectedConnectors: string[];
+  /** False while the agent's connector catalog is still loading; omit mcp_servers on turn so backend applies agent defaults. */
+  connectorsReady?: boolean;
   selectedKnowledgeBaseIds: string[];
   selectedTargetAgents?: string[];
   reasoningMode: "auto" | "enabled" | "disabled";
@@ -80,6 +82,7 @@ export function useChatSend({
   activeThreadId,
   selectedModel,
   selectedConnectors,
+  connectorsReady = true,
   selectedKnowledgeBaseIds,
   selectedTargetAgents = [],
   reasoningMode,
@@ -114,9 +117,14 @@ export function useChatSend({
       const mode = overrides?.conversationMode ?? conversationMode;
       const policy = overrides?.hitlPolicy ?? hitlPolicy;
       const restricted = mode === "ask" || mode === "plan";
+      const connectorsResolved =
+        restricted ||
+        overrides?.selectedConnectors !== undefined ||
+        connectorsReady;
       const connectors = restricted
         ? []
         : overrides?.selectedConnectors ?? selectedConnectors;
+      const mcpServersForTurn = connectorsResolved ? connectors : undefined;
       const knowledgeBaseIds =
         overrides?.selectedKnowledgeBaseIds ?? selectedKnowledgeBaseIds;
       const targetAgents = restricted
@@ -155,7 +163,7 @@ export function useChatSend({
           attachments,
           tid,
           modelOverride,
-          connectors,
+          mcpServersForTurn,
           knowledgeBaseIds,
           targetAgents,
           composerContext,
@@ -217,7 +225,7 @@ export function useChatSend({
           undefined,
           modelOverride,
           tid,
-          connectors,
+          mcpServersForTurn,
           knowledgeBaseIds,
           targetAgents,
           composerContext?.reasoningMode ?? reasoningMode,
@@ -240,6 +248,7 @@ export function useChatSend({
       resolvedAgentId,
       selectedModel,
       selectedConnectors,
+      connectorsReady,
       selectedKnowledgeBaseIds,
       selectedTargetAgents,
       reasoningMode,
