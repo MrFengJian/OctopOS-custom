@@ -160,6 +160,7 @@ from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.external_sources import ExternalSourceRepo
 from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
+from octop.infra.db.repos.quotas import QuotaRepo
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo, UserRow
 from octop.infra.errors import ErrorCode, OctopError
@@ -1223,6 +1224,7 @@ class AppService:
         external_source_repo: ExternalSourceRepo | None = None,
         external_subscription_repo: ExternalSubscriptionRepo | None = None,
         setup_plan_repo: AppSetupPlanRepo | None = None,
+        quota_repo: QuotaRepo | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._app_repo = app_repo
@@ -1246,6 +1248,7 @@ class AppService:
         self._external_source_repo = external_source_repo
         self._external_subscription_repo = external_subscription_repo
         self._setup_plan_repo = setup_plan_repo
+        self._quota_repo = quota_repo
         self._clock = clock or time.time
 
     # ----- lookup / ACL -----
@@ -6385,6 +6388,7 @@ class AppService:
                 source_repo=self._external_source_repo,
                 subscription_repo=self._external_subscription_repo,
                 secret_repo=self._secret_repo,
+                quota_repo=self._quota_repo,
             )
             for item in webhooks:
                 if not isinstance(item, Mapping):
@@ -8380,6 +8384,7 @@ class AppService:
         async with app_limits.service_slot(
             declaration.service_id,
             per_minute=declaration.max_calls_per_minute,
+            quota_repo=self._quota_repo,
         ):
             if extension_tool is not None:
                 result = await self._execute_extension_call(

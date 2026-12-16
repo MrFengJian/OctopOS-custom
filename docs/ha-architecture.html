@@ -527,7 +527,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <thead><tr><th>进程内状态</th><th>多副本行为</th><th>规划</th></tr></thead>
         <tbody>
           <tr><td>对话流 / 轨迹推送（WS hub、notify_ws）</td><td>只从处理请求的副本推送；换副本输出中断，刷新续聊</td><td><span class="status plan">Phase 3 · P3-2</span></td></tr>
-          <tr><td>metrics / 事件限流 / LLM 并发槽 / 上传会话</td><td>每副本各自计数与预算（<code>apps/limits.py</code>、<code>events/rate_limit.py</code>、<code>apps/upload_sessions.py</code>）</td><td><span class="status plan">Phase 3 · P3-3/P3-5</span></td></tr>
+          <tr><td>metrics / 上传会话</td><td>每副本各自计数与预算（<code>apps/upload_sessions.py</code>、<code>METRICS</code>）；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额已实现</span> <span class="status plan">metrics / 上传会话 Phase 3</span></td></tr>
           <tr><td>proactive scheduler、team sweeper</td><td>每副本都会调度/扫描（无跨副本租约）</td><td><span class="status open">Phase 2 · WP2-5</span></td></tr>
           <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td>内存态 / 进程内单例；多副本不等价</td><td><span class="status open">Phase 2 · WP2-4</span></td></tr>
           <tr><td>飞书去重库、connector-cli 登录态、sessions JSONL 兜底</td><td>本机文件，故障切换后有短窗口降级</td><td><span class="status out">接受（HA-2）</span></td></tr>

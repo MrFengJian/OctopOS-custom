@@ -27,6 +27,7 @@ from octop.infra.db.repos.app_webhooks import (
 )
 from octop.infra.db.repos.external_sources import ExternalSourceRepo
 from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
+from octop.infra.db.repos.quotas import QuotaRepo
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.events.service import SOURCE_KIND_APP_OUTBOUND
@@ -116,12 +117,14 @@ class AppWebhookService:
         source_repo: ExternalSourceRepo,
         subscription_repo: ExternalSubscriptionRepo,
         secret_repo: SecretRepo,
+        quota_repo: QuotaRepo | None = None,
     ) -> None:
         self._app_service = app_service
         self._webhook_repo = webhook_repo
         self._source_repo = source_repo
         self._subscription_repo = subscription_repo
         self._secret_repo = secret_repo
+        self._quota_repo = quota_repo
 
     def list_for_app(self, row: AppRecord) -> list[WebhookView]:
         return [WebhookView.from_row(item) for item in self._webhook_repo.list_for_app(row.app_id)]
@@ -271,7 +274,7 @@ class AppWebhookService:
         if not external_id:
             external_id = f"app-{new_short_id(20)}"
         emitted: list[dict[str, Any]] = []
-        async with app_limits.event_emit_slot(row.app_id):
+        async with app_limits.event_emit_slot(row.app_id, quota_repo=self._quota_repo):
             for hook in hooks:
                 source = self._source_repo.get(hook.source_id)
                 if source is None:

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from octop.api.common.client_ip import resolve_client_ip
 from octop.api.deps import get_server
 from octop.api.routers.auth import _user_json
-from octop.infra.apps.limits import public_slot
+from octop.infra.apps.limits import public_slot, quota_repo_for_services
 from octop.infra.apps.service import AppService
 from octop.infra.apps.wiring import build_app_service
 from octop.infra.auth.guest_sessions import AppSessionService
@@ -88,8 +88,14 @@ def _linked_user(server: OctopServer, user_id: int) -> User:
     return user
 
 
-async def _limit(request: Request) -> AsyncIterator[None]:
-    async with public_slot(f"app-access:{resolve_client_ip(request)}"):
+async def _limit(
+    request: Request,
+    server: OctopServer = Depends(get_server),
+) -> AsyncIterator[None]:
+    async with public_slot(
+        f"app-access:{resolve_client_ip(request)}",
+        quota_repo=quota_repo_for_services(server.services),
+    ):
         yield
 
 

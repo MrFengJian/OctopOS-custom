@@ -362,3 +362,74 @@ def test_delivery_claim_same_target_is_single_flight_across_replicas() -> None:
             )
             results = [fut_a.result(timeout=30), fut_b.result(timeout=30)]
         assert sum(1 for item in results if item is not None) == 1
+
+
+def test_global_quota_slots_are_exclusive_across_replicas() -> None:
+    from octop.infra.db.repos.quotas import QuotaRepo
+
+    with _two_replicas("quota_slots") as (first, second, _url):
+        repo_a = QuotaRepo(first)
+        repo_b = QuotaRepo(second)
+        n_threads = 8
+        barrier = threading.Barrier(n_threads)
+
+        def worker(index: int) -> str | None:
+            repo = repo_a if index % 2 == 0 else repo_b
+            token = f"t{index}"
+            barrier.wait(timeout=10)
+            if repo.acquire(
+                scope="test",
+                key="app",
+                concurrency=2,
+                per_minute=100,
+                window_seconds=60,
+                ttl_seconds=60,
+                token=token,
+                now=1_000_000,
+            ):
+                return token
+            return None
+
+        with ThreadPoolExecutor(max_workers=n_threads) as workers:
+            futures = [workers.submit(worker, index) for index in range(n_threads)]
+            winners = [token for fut in futures if (token := fut.result(timeout=30))]
+        assert len(winners) == 2
+        assert repo_b.renew_slot(winners[0], ttl_seconds=60, now=1_000_030)
+        assert not repo_a.renew_slot(winners[0], ttl_seconds=60, now=1_000_100)
+        assert repo_a.release_slot(winners[0])
+        assert repo_a.acquire(
+            scope="test",
+            key="app",
+            concurrency=2,
+            per_minute=100,
+            window_seconds=60,
+            ttl_seconds=60,
+            token="replacement",
+            now=1_000_001,
+        )
+
+
+def test_global_quota_hits_respect_limit_across_replicas() -> None:
+    from octop.infra.db.repos.quotas import QuotaRepo
+
+    with _two_replicas("quota_hits") as (first, second, _url):
+        repo_a = QuotaRepo(first)
+        repo_b = QuotaRepo(second)
+        n_threads = 8
+        barrier = threading.Barrier(n_threads)
+
+        def worker(index: int) -> bool:
+            repo = repo_a if index % 2 == 0 else repo_b
+            barrier.wait(timeout=10)
+            return repo.take_hit(
+                scope="webhook",
+                key="src",
+                limit=3,
+                window_seconds=60,
+                now=1_000_000,
+            )
+
+        with ThreadPoolExecutor(max_workers=n_threads) as workers:
+            futures = [workers.submit(worker, index) for index in range(n_threads)]
+            results = [fut.result(timeout=30) for fut in futures]
+        assert sum(1 for allowed in results if allowed) == 3

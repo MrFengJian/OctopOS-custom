@@ -38,6 +38,7 @@ class Metrics:
     light_app_csp_violation_total: int = 0
     light_app_csp_violation_rejected_total: int = 0
     light_app_service_rate_limited_total: int = 0
+    light_app_event_emit_rejected_total: int = 0
     light_app_sandbox_integrity_total: int = 0
     light_app_schedule_runs_total: int = 0
     light_app_schedule_errors_total: int = 0
@@ -88,6 +89,7 @@ class Metrics:
                 "light_app_public_rate_limited_total": self.light_app_public_rate_limited_total,
                 "light_app_csp_violation_total": self.light_app_csp_violation_total,
                 "light_app_service_rate_limited_total": (self.light_app_service_rate_limited_total),
+                "light_app_event_emit_rejected_total": self.light_app_event_emit_rejected_total,
                 "light_app_csp_violation_rejected_total": (
                     self.light_app_csp_violation_rejected_total
                 ),

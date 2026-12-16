@@ -42,6 +42,7 @@
 - **行级租约**：cron、channel、app schedule、app task、external delivery、system job（`system_job_runs`）、proactive（`proactive_care_state`）、knowledge index/graph 与 bridge（`job_claims`）均在 DB 内抢占，使用 DB 时钟 + 条件 UPDATE。
 - **副本存活**：每副本每 15s 写 `instance_presence`，TTL 60s；优雅退出删除。team `member_reply` wait 记录 `owner_instance_id`，只回收失联 owner 的 wait。
 - **MiniApp 并发**：同 app 短写事务用事务级 advisory lock 串行；长操作（source run）用会话级锁 `light_app_ops:{app_id}`（PG）；同 target delivery 单飞使用 `(target_type,target_id)` + 事务锁。
+- **全局配额与限流**：MiniApp LLM 并发槽、公开链接、外部服务调用、事件发送、CSP 上报及 webhook/订阅分钟限流使用 `quota_slots`（DB 时钟租约，90s TTL / 30s 续约）与 `quota_hits`（60s 滑动窗口），事务内按 key 串行；多副本合计不超过同一配额。
 - **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查 `_started`、`database_bound`、DB ping、core/fork schema 均等于期望版本。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
 - **可信代理**：`launch.py` 关闭 uvicorn `proxy_headers`，由 `client_ip.py` 单一路径按 `OCTOP_TRUSTED_PROXIES`（逗号分隔 CIDR，默认 loopback）从右往左解析 XFF；`setup.py`、bridge WS 使用同一解析。
 - **部署清单**：Helm 与 `docker-compose.cluster.yml` 已设 `OCTOP_HA=1` 与探针；compose 自带本地 volume 仅用于控制面演练降级，真实 HA 需共享/可迁移 workspace backend。
@@ -70,4 +71,4 @@ bash deploy/docker/ha-drill.sh down
 
 ## 7. 已知限制
 
-见 [consistency-contract.md](./consistency-contract.md) §2（不承诺严格 FIFO、coalesced expert 跨副本可能拆分、每副本全量专家、进程内限流、本机文件/connector-cli/飞书去重、bridge 失租短时并存等）。
+见 [consistency-contract.md](./consistency-contract.md) §2（不承诺严格 FIFO、coalesced expert 跨副本可能拆分、每副本全量专家、配额槽位崩溃释放时延、本机文件/connector-cli/飞书去重、bridge 失租短时并存等）。

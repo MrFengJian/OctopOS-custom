@@ -34,7 +34,7 @@ from octop.infra.apps.limits import (
     acquire_app_llm,
     app_llm_slot,
     csp_violation_slot,
-    release_app_llm,
+    quota_repo_for_services,
 )
 from octop.infra.apps.members import AppMemberService
 from octop.infra.apps.models import MAIN_TABLE_KEY, Schema
@@ -1273,6 +1273,7 @@ def _task_service(server: OctopServer) -> AppTaskService:
         usage_repo=server.services.usage_repo,
         policy_repo=server.services.user_policy_repo,
         audit_repo=server.services.audit_repo,
+        quota_repo=server.services.repos.quota_repo,
     )
 
 
@@ -3679,7 +3680,10 @@ async def report_security_event(
     _service_row, row, _decision = _authorize(server, user, app_id, Action.VIEW_APP)
     from octop.infra.metrics import METRICS  # noqa: PLC0415
 
-    async with csp_violation_slot(f"{row.app_id}:{user.id}"):
+    async with csp_violation_slot(
+        f"{row.app_id}:{user.id}",
+        quota_repo=quota_repo_for_services(server.services),
+    ):
         payload = {
             "kind": body.kind,
             "directive": body.directive,
@@ -4751,14 +4755,15 @@ async def ask_app_assistant(
 
     # Take the slot before the streaming response starts, so a busy app gets
     # a real 429 instead of a broken 200 stream.
-    acquire_app_llm(row.app_id)
+    lease = await acquire_app_llm(
+        row.app_id,
+        quota_repo=quota_repo_for_services(server.services),
+    )
 
     async def gen() -> AsyncIterator[str]:
-        try:
+        async with lease:
             async for event in assistant.stream(prepared):
                 yield format_sse("chunk", event)
-        finally:
-            release_app_llm(row.app_id)
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
@@ -4811,7 +4816,10 @@ async def generate_app_text(
 
     METRICS.inc("light_app_generate_total")
     locale = resolve_request_locale(request)
-    async with app_llm_slot(row.app_id):
+    async with app_llm_slot(
+        row.app_id,
+        quota_repo=quota_repo_for_services(server.services),
+    ):
         generated = await _generator(server).generate(
             row,
             user_id=user.id,

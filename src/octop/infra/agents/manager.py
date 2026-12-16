@@ -5781,6 +5781,7 @@ class AgentManager:
                 usage_repo=self._repos.usage_repo,
                 policy_repo=self._repos.user_policy_repo,
                 audit_repo=self._repos.audit_repo,
+                quota_repo=self._repos.quota_repo,
             )
             app_tools = filter_app_tools(
                 build_app_tools(

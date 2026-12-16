@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from octop.api.common.client_ip import resolve_client_ip
 from octop.api.deps import get_server
 from octop.api.routers.apps import _columns, _service
-from octop.infra.apps.limits import public_slot
+from octop.infra.apps.limits import public_slot, quota_repo_for_services
 from octop.infra.apps.models import MAIN_TABLE_KEY, PII_MASK, validate_html
 from octop.infra.apps.sandbox import APP_CSP, build_app_doc, build_wrapper_doc
 from octop.infra.errors import ErrorCode, OctopError
@@ -103,8 +103,16 @@ def _public_key(token: str, request: Request) -> str:
     return f"{digest}:{resolve_client_ip(request)}"
 
 
-async def _public_limit(token: str, request: Request) -> AsyncIterator[None]:
-    async with public_slot(_public_key(token, request)):
+async def _public_limit(
+    token: str,
+    request: Request,
+    server: Any = Depends(get_server),
+) -> AsyncIterator[None]:
+    services = getattr(server, "services", None)
+    async with public_slot(
+        _public_key(token, request),
+        quota_repo=quota_repo_for_services(services),
+    ):
         yield
 
 

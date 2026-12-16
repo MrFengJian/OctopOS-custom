@@ -27,6 +27,7 @@ from octop.infra.apps.models import MAIN_TABLE_KEY, Schema
 from octop.infra.apps.service import AppRecord, AppService
 from octop.infra.apps.task_types import TaskType, build_prompt, get_task_type, parse_output
 from octop.infra.db.repos.app_tasks import AppTaskRepo, AppTaskRow
+from octop.infra.db.repos.quotas import QuotaRepo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.resource_policy import assert_token_quota_available
 from octop.infra.utils.llm_text import llm_text_and_thinking
@@ -106,6 +107,7 @@ class AppTaskService:
         usage_repo: Any | None = None,
         policy_repo: Any | None = None,
         audit_repo: Any | None = None,
+        quota_repo: QuotaRepo | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._app_service = app_service
@@ -115,6 +117,7 @@ class AppTaskService:
         self._usage_repo = usage_repo
         self._policy_repo = policy_repo
         self._audit_repo = audit_repo
+        self._quota_repo = quota_repo
         self._clock = clock or time.time
 
     # ----- create / read / cancel ----------------------------------------
@@ -271,9 +274,9 @@ class AppTaskService:
         spec = get_task_type(task.task_type)
         if spec is None:
             raise ValueError(f"unknown task type: {task.task_type!r}")
-        # Process-local LLM slot: rejects immediately with APP_BUSY; the runner
+        # Shared LLM slot: rejects immediately with APP_BUSY; the runner
         # releases the task without consuming an attempt and retries next tick.
-        async with app_llm_slot(task.app_id):
+        async with app_llm_slot(task.app_id, quota_repo=self._quota_repo):
             return await self._execute(task, spec)
 
     async def _execute(self, task: AppTaskRow, spec: TaskType) -> AppTaskResult:

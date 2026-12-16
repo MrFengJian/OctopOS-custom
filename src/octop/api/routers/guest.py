@@ -11,7 +11,7 @@ from octop.api.common.client_ip import resolve_client_ip
 from octop.api.deps import current_principal, current_user, get_server
 from octop.api.routers.apps import _audit, _authorize
 from octop.infra.apps import access as app_access
-from octop.infra.apps.limits import public_slot
+from octop.infra.apps.limits import public_slot, quota_repo_for_services
 from octop.infra.auth.guest_sessions import AppSessionService
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.server import OctopServer
@@ -174,7 +174,10 @@ async def refresh_guest_session(
     response: Response,
     server: OctopServer = Depends(get_server),
 ) -> GuestTokenOut:
-    async with public_slot(f"guest-refresh:{resolve_client_ip(request)}"):
+    async with public_slot(
+        f"guest-refresh:{resolve_client_ip(request)}",
+        quota_repo=quota_repo_for_services(server.services),
+    ):
         tokens = _sessions(server).rotate(body.refresh_token)
     _no_store(response)
     return GuestTokenOut(

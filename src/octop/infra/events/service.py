@@ -138,7 +138,7 @@ class ExternalEventService:
     ) -> None:
         self._repos = repos
         self._secret_repo = secret_repo
-        self._limiter = limiter or SlidingWindowLimiter()
+        self._limiter = limiter or SlidingWindowLimiter(quota_repo=repos.quota_repo)
         self._connector_runner = connector_runner
 
     # ----- sources -----------------------------------------------------------
@@ -523,6 +523,7 @@ class ExternalEventService:
             source_id,
             now=now,
             limit=DEFAULT_LIMIT_PER_MINUTE,
+            scope="webhook",
         )
 
     def verify_webhook(
@@ -591,7 +592,9 @@ class ExternalEventService:
             if not matches_filter(item, clean_type, payload):
                 continue
             if item.max_per_minute and not self._limiter.allow(
-                f"subscription:{item.subscription_id}", limit=item.max_per_minute
+                f"subscription:{item.subscription_id}",
+                limit=item.max_per_minute,
+                scope="subscription",
             ):
                 rate_limited += 1
                 continue

@@ -14,7 +14,7 @@ from octop.api.deps import current_user, get_server, optional_principal
 from octop.api.routers.apps import _audit, _authorize, _service
 from octop.infra.apps import access as app_access
 from octop.infra.apps.host_policy import HostPolicyService
-from octop.infra.apps.limits import public_slot
+from octop.infra.apps.limits import public_slot, quota_repo_for_services
 from octop.infra.apps.members import (
     HOST_APPROVED,
     STATUS_ACTIVE,
@@ -580,8 +580,14 @@ async def preview_app_invite(
     server: OctopServer = Depends(get_server),
 ) -> InvitePreviewOut:
     async with (
-        public_slot(f"invite:{resolve_client_ip(request)}"),
-        public_slot(f"invite-code:{_fingerprint(body.token)}"),
+        public_slot(
+            f"invite:{resolve_client_ip(request)}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
+        public_slot(
+            f"invite-code:{_fingerprint(body.token)}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
     ):
         preview = _member_service(server).preview_invite(body.token)
     return InvitePreviewOut(**asdict(preview))
@@ -604,8 +610,14 @@ async def redeem_app_invite(
     principal: Principal | None = Depends(optional_principal),
 ) -> RedemptionOut:
     async with (
-        public_slot(f"invite:{resolve_client_ip(request)}"),
-        public_slot(f"invite-code:{_fingerprint(body.token)}"),
+        public_slot(
+            f"invite:{resolve_client_ip(request)}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
+        public_slot(
+            f"invite-code:{_fingerprint(body.token)}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
     ):
         result = _member_service(server).redeem_invite(
             body.token,
@@ -713,8 +725,14 @@ async def preview_app_join_code(
     server: OctopServer = Depends(get_server),
 ) -> JoinCodePreviewOut:
     async with (
-        public_slot(f"join:{resolve_client_ip(request)}"),
-        public_slot(f"join-code:{_fingerprint(body.code.strip().upper())}"),
+        public_slot(
+            f"join:{resolve_client_ip(request)}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
+        public_slot(
+            f"join-code:{_fingerprint(body.code.strip().upper())}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
     ):
         preview = _member_service(server).preview_join_code(body.code)
     return JoinCodePreviewOut(**asdict(preview))
@@ -737,8 +755,14 @@ async def redeem_app_join_code(
     principal: Principal | None = Depends(optional_principal),
 ) -> RedemptionOut:
     async with (
-        public_slot(f"join:{resolve_client_ip(request)}"),
-        public_slot(f"join-code:{_fingerprint(body.code.strip().upper())}"),
+        public_slot(
+            f"join:{resolve_client_ip(request)}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
+        public_slot(
+            f"join-code:{_fingerprint(body.code.strip().upper())}",
+            quota_repo=quota_repo_for_services(server.services),
+        ),
     ):
         result = _member_service(server).redeem_join_code(
             body.code,

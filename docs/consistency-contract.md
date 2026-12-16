@@ -18,6 +18,8 @@
 | 外部 source 运行 | 同 app 同时仅一个 source 运行（手动 / 调度 / app.refresh） | 会话级锁 `light_app_ops:{app_id}`；忙返回 `APP_BUSY` 且不记失败 |
 | 事件投递 | 同 `(target_type,target_id)` 同时最多一条 delivery 执行（webhook 与 coalesced expert 例外）；失租结果被 fencing 丢弃 | 事务内 per-target advisory lock + `lease_until` token 校验 + 心跳续约 |
 | 后台任务 | task/schedule/delivery/system job/cron/channel 租约到期后由其他副本接管（约 ≤90s，视租期）；同一槽位只执行一次 | DB 时钟租约 + 条件 UPDATE + 槽位去重 |
+| 并发槽位与分钟配额 | app LLM 并发槽/分钟预算、公开链接、外部服务调用、事件发送、CSP 上报按 key 全局合计不超限；被拒请求不占槽也不消耗分钟配额 | `quota_slots`（DB 时钟租约 90s，租期内 30s 续约，过期自动回收）+ `quota_hits`（60s 滑动窗口），同事务校验并在 PG 下按 key `pg_advisory_xact_lock` 串行 |
+| 外部事件限流 | webhook 入口与订阅 `max_per_minute` 多副本合计不超限 | `SlidingWindowLimiter` 落 `quota_hits`（按 scope/key 隔离） |
 | readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均等于本二进制期望版本时 200 | `health.py` |
 
 ## 2. 不承诺 / 已知限制
@@ -31,7 +33,8 @@
 - **app 并发单飞范围**：`external_deliveries` 同 target 单飞仅针对 app/expert（非 coalesce）/team；`webhook` 可并发。target 序列化使用现有 `(target_type,target_id)`，不新增 `app_id` 列。
 - **计数尝试口径**：delivery 在 `claim` 时 `attempt+1`；租约过期回收不额外递增；达到 `MAX_ATTEMPTS` 置 `dead`。
 - **每副本全量专家**：每个副本仍加载全部已启用专家（Agent/thread 归属属 Phase 3）。
-- **进程内限流/配额**：app LLM 槽、公开链接、事件发送等按副本计（Phase 3 再收敛为 DB 配额）。
+- **配额槽位释放时延**：并发槽位采用 90s 租约、30s 续约；持有进程崩溃后槽位最多约 90s 自动释放。单机/测试未注入 DB 配额仓时仍使用进程内窗口。
+- **仍按副本统计的指标**：`METRICS` 计数器、上传会话等非 MiniApp 配额门控仍为进程内状态；跨副本告警/指标聚合不在本契约内。
 - **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/OpenSandbox/TOS 等）；本地盘/emptyDir 不共享；本机 `connector-cli`、飞书去重文件、本地 sessions JSONL 仍为单机文件。
 - **bridge 出站连接**：同连接在集群中由 DB 租约单 owner 持有并续约；其他副本周期尝试接管，失租后的旧连接可能短时间并存（依赖对端容忍重连）。
 - **HA 下内置 ACME 与 setup wizard**：`OCTOP_HA=1` 明确禁用（报错）；使用外部 Ingress/终止 TLS，首次初始化用 `octop init` 或 `OCTOP_DEFAULT_PASSWORD`。
