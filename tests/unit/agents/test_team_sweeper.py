@@ -57,6 +57,7 @@ def db(tmp_path: Path) -> SqlitePool:
 @pytest.fixture
 def repos(db: SqlitePool) -> SimpleNamespace:
     return SimpleNamespace(
+        db=db,
         team_wait_repo=TeamWaitRepo(db),
         team_runtime_repo=TeamRuntimeRepo(db),
         team_task_repo=TeamTaskRepo(db),
@@ -286,6 +287,7 @@ def test_recover_inflight_parks_tasks_lost_on_restart(repos: SimpleNamespace, te
         idempotency_key="dispatch:1",
         task_id=task.task_id,
         external_ref="job-lost",
+        owner_instance_id="dead-instance",
     )
     assert wait is not None
     coordinator = Coordinator()
@@ -299,6 +301,37 @@ def test_recover_inflight_parks_tasks_lost_on_restart(repos: SimpleNamespace, te
         e.get("type") == "wait.timeout" and e.get("payload", {}).get("reason") == "process_restart"
         for e in coordinator.events
     )
+
+
+def test_recover_inflight_leaves_live_and_legacy_waits(
+    repos: SimpleNamespace, team_id: str
+) -> None:
+    from octop.infra.db.repos.ha_state import HaStateRepo
+
+    now = int(time.time())
+    _runtime(repos, team_id)
+    task = repos.team_task_repo.create(
+        team_id=team_id, title="T", assignee="member-1", status="running"
+    )
+    live = repos.team_wait_repo.create(
+        team_id,
+        kind="member_reply",
+        idempotency_key="dispatch:live",
+        task_id=task.task_id,
+        owner_instance_id="live-instance",
+    )
+    legacy = repos.team_wait_repo.create(
+        team_id,
+        kind="member_reply",
+        idempotency_key="dispatch:legacy",
+        task_id=task.task_id,
+    )
+    assert live is not None and legacy is not None
+    HaStateRepo(repos.db).touch_presence("live-instance")
+
+    assert _sweeper(repos, Coordinator(), now=now).recover_inflight() == 0
+    assert repos.team_wait_repo.get(live.wait_id).status == "waiting"  # type: ignore[union-attr]
+    assert repos.team_wait_repo.get(legacy.wait_id).status == "waiting"  # type: ignore[union-attr]
 
 
 def _windowed_sweeper(

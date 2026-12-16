@@ -32,6 +32,7 @@ from octop.infra.db.repos.app_schedules import (
     schedule_jitter,
 )
 from octop.infra.db.repos.apps import LightAppRepo
+from octop.infra.errors import ErrorCode, OctopError
 
 if TYPE_CHECKING:
     from octop.config import OctopConfig
@@ -261,6 +262,18 @@ class AppSourceScheduler:
             METRICS.inc("light_app_schedule_lease_lost_total")
             logger.warning(
                 "light app schedule %s (%s/%s) aborted after lease loss",
+                item.schedule_id,
+                item.app_id,
+                item.action,
+            )
+            return
+
+        if isinstance(error, OctopError) and error.code is ErrorCode.APP_BUSY:
+            # Another replica (or a manual run) holds the app's ops lock.
+            # Release the schedule lease without counting a failure; retry next tick.
+            self._schedule_repo.release(item.schedule_id, lease_until=current["lease"])
+            logger.info(
+                "light app schedule %s (%s/%s) skipped: app busy",
                 item.schedule_id,
                 item.app_id,
                 item.action,

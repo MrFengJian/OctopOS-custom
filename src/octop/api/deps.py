@@ -69,6 +69,10 @@ _JWT_EXEMPT_PATTERNS = (re.compile(r"^/api/apps/[^/]+/services/[^/]+/media/[^/]+
 _JWT_EXEMPT_EXACT = (
     "/api/health",
     "/api/health/",
+    "/api/health/live",
+    "/api/health/live/",
+    "/api/health/ready",
+    "/api/health/ready/",
     "/api/memory-mcp/codex-review",  # Checks live Memory credential and per-token model grant.
     "/api/memory-mcp/codex-config",  # Authenticated through the live Memory space token.
     "/api/auth/login",

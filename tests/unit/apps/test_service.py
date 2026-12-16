@@ -4385,6 +4385,45 @@ async def test_table_triggers_append_inbox_events(world: World) -> None:
     _assert_code(exc, ErrorCode.APP_SHARE_INVALID)
 
 
+async def test_trigger_event_failure_rolls_back_row_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    await world.service.set_table_rules(
+        row,
+        table="main",
+        rules={
+            "triggers": {
+                "on_create": {"event_type": "row.created"},
+                "on_update": {"event_type": "row.updated"},
+            }
+        },
+    )
+    assert world.service._event_repo is not None
+    original = world.service._event_repo.create_in_conn
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("event insert failed")
+
+    monkeypatch.setattr(world.service._event_repo, "create_in_conn", boom)
+    with pytest.raises(RuntimeError):
+        await world.service.append_row_record(row, {"title": "A", "status": "new"})
+    assert world.repo.count_data_rows(app_id, "main") == 0
+    table = world.repo.get_table(app_id, "main")
+    assert table is not None and table.row_count == 0 and table.data_bytes == 0
+
+    monkeypatch.setattr(world.service._event_repo, "create_in_conn", original)
+    _index, created = await world.service.append_row_record(row, {"title": "A", "status": "new"})
+    monkeypatch.setattr(world.service._event_repo, "create_in_conn", boom)
+    with pytest.raises(RuntimeError):
+        await world.service.update_row(row, created.row_id, {"title": "B", "status": "done"})
+    stored = world.repo.get_data_row(app_id, created.row_id)
+    assert stored is not None and stored.values["title"] == "A" and stored.version == 1
+    events, _latest = world.service.list_events(row)
+    assert [item.event_type for item in events] == ["row.created"]
+
+
 async def test_source_retry_after_partial_commit_does_not_duplicate(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

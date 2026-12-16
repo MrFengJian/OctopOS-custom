@@ -364,3 +364,5 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 - **正在生成的回答**：会中断一次，不保证跨副本接续；需要用户重新发送或刷新后继续。
 - **定时任务与通道**：持有租约的副本停止后，约 90 秒内由其他副本接手（见 [第 2 节](#2-存在数据库里的内容)）。定时任务为至少执行一次语义；通道会重连一次。飞书通道在切换后短时间内可能重复处理消息（见 [第 7.3 节](#73-当前限制)）。
 - **数据丢失**：只取决于 PostgreSQL 的复制与备份策略，与 Octop 副本数无关。
+
+运维细节（探针 `/api/health/live` 与 `/api/health/ready`、`OCTOP_HA=1` 校验、HA 下内置 ACME 与 setup wizard 禁用、system job/proactive/knowledge/bridge 的 DB 槽位与 owner 租约、滚动升级语义、`deploy/docker/ha-drill.sh` 演练）见 [enterprise-ha.md](./enterprise-ha.md)。

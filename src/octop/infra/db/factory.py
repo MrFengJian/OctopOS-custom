@@ -38,6 +38,9 @@ def open_database(config: OctopConfig, paths: PathLayout) -> DatabasePool:
     env overrides are set, falls back to ``paths.db`` (legacy layout).
     """
     db_cfg = config.database
+    from octop.infra.ha import assert_ha_database_supported  # noqa: PLC0415
+
+    assert_ha_database_supported(db_cfg)
     if db_cfg.is_postgresql:
         return PostgresPool(db_cfg.postgresql_conninfo())
 

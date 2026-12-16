@@ -79,6 +79,10 @@ class BridgeConnectionRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
 
+    @property
+    def db(self) -> DatabasePool:
+        return self._db
+
     def create(
         self,
         *,

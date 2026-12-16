@@ -38,6 +38,25 @@ def test_secret_get_or_create(secrets: SecretRepo):
     assert val2 == b"initial_value"
 
 
+def test_secret_get_or_create_returns_winner_when_insert_races(
+    secrets: SecretRepo, monkeypatch: pytest.MonkeyPatch
+):
+    """A replica that loses the first-writer race must return the stored key."""
+    secrets.put("jwt", b"winner")
+    real_get = secrets.get
+    calls = {"n": 0}
+
+    def racing_get(key: str) -> bytes | None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None  # snapshot taken before the other replica committed
+        return real_get(key)
+
+    monkeypatch.setattr(secrets, "get", racing_get)
+    assert secrets.get_or_create("jwt", lambda: b"loser") == b"winner"
+    assert real_get("jwt") == b"winner"
+
+
 def test_secret_rotate(secrets: SecretRepo):
     secrets.get_or_create("jwt_secret", lambda: b"old_value")
     before = int(time.time())

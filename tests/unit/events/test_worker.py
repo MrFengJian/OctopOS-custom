@@ -785,3 +785,99 @@ def test_failing_connector_poll_is_auto_disabled(repos: RepoBundle) -> None:
     assert disabled is not None and disabled.enabled == 0
     audit = repos.audit_repo.query(action="external.source.auto_disabled")
     assert any(entry.target == row.source_id for entry in audit)
+
+
+async def test_delivery_finish_requires_current_lease_token(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    source = _source(service)
+    _subscription(
+        repos,
+        source_id=source.source_id,
+        target_type="app",
+        target_id="app-lease",
+        mode="app.import",
+    )
+    ingested = _ingest(service, source, {"summary": "x", "records": [{"name": "A"}]})
+    delivery = repos.external_delivery_repo.list_by_event(ingested.event.event_id)[0]
+    claimed = repos.external_delivery_repo.claim(delivery.delivery_id, lease_seconds=60)
+    assert claimed is not None and claimed.lease_until is not None
+    assert (
+        repos.external_delivery_repo.finish(
+            delivery.delivery_id, lease_until=claimed.lease_until + 1, status="delivered"
+        )
+        is False
+    )
+    renewed = repos.external_delivery_repo.renew(
+        delivery.delivery_id, lease_until=claimed.lease_until, lease_seconds=120
+    )
+    assert renewed is not None and renewed >= claimed.lease_until
+    assert (
+        repos.external_delivery_repo.finish(
+            delivery.delivery_id, lease_until=claimed.lease_until, status="delivered"
+        )
+        is False
+    )
+    assert (
+        repos.external_delivery_repo.finish(
+            delivery.delivery_id, lease_until=renewed, status="delivered"
+        )
+        is True
+    )
+    row = repos.external_delivery_repo.get(delivery.delivery_id)
+    assert row is not None and row.status == "delivered" and row.attempt == 1
+
+
+async def test_same_target_claims_are_single_flight(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    source = _source(service)
+    _subscription(
+        repos,
+        source_id=source.source_id,
+        target_type="app",
+        target_id="app-serial",
+        mode="app.import",
+    )
+    for external_id in ("e1", "e2"):
+        service.ingest(
+            source=source,
+            event_type="order.created",
+            external_id=external_id,
+            occurred_at=None,
+            payload={"summary": external_id, "records": [{"name": external_id}]},
+        )
+    repo = repos.external_delivery_repo
+    due = repo.list_due()
+    assert len(due) == 2
+    first = repo.claim(due[0].delivery_id, lease_seconds=60)
+    assert first is not None and first.lease_until is not None
+    assert repo.claim(due[1].delivery_id, lease_seconds=60) is None
+    assert repo.finish(first.delivery_id, lease_until=first.lease_until, status="delivered") is True
+    second = repo.claim(due[1].delivery_id, lease_seconds=60)
+    assert second is not None and second.attempt == 1
+
+
+async def test_requeue_expired_dead_letters_at_max_attempts(
+    repos: RepoBundle, service: ExternalEventService
+) -> None:
+    source = _source(service)
+    _subscription(
+        repos,
+        source_id=source.source_id,
+        target_type="app",
+        target_id="app-dead",
+        mode="app.import",
+    )
+    ingested = _ingest(service, source, {"summary": "x", "records": [{"name": "A"}]})
+    delivery = repos.external_delivery_repo.list_by_event(ingested.event.event_id)[0]
+    claimed = repos.external_delivery_repo.claim(delivery.delivery_id, now=100, lease_seconds=10)
+    assert claimed is not None and claimed.attempt == 1
+    with repos.db.transaction() as conn:
+        conn.execute(
+            "UPDATE external_deliveries SET attempt = 6 WHERE delivery_id = ?",
+            (delivery.delivery_id,),
+        )
+    assert repos.external_delivery_repo.requeue_expired(111, max_attempts=6) == 1
+    row = repos.external_delivery_repo.get(delivery.delivery_id)
+    assert row is not None and row.status == "dead" and row.lease_until is None

@@ -1,6 +1,8 @@
 """Gated PostgreSQL control-plane integration tests.
 
-Set ``OCTOP_TEST_DATABASE_URL`` to a **dedicated** database (tests DROP SCHEMA public).
+Set ``OCTOP_TEST_DATABASE_URL`` to a dedicated test database. Each reset only
+clears the schema the connection's ``search_path`` points at (``public`` by
+default, or a throwaway schema when the URL carries ``options=-c search_path=...``).
 Example::
 
     export OCTOP_TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:15432/octop_test'
@@ -26,11 +28,15 @@ def _conninfo() -> str:
     return os.environ["OCTOP_TEST_DATABASE_URL"]
 
 
-def _reset_public_schema(pool: object) -> None:
+def _reset_current_schema(pool: object) -> None:
+    """Drop and recreate the connection's current schema (no global ``public`` reset)."""
     with pool.connect() as conn:  # type: ignore[attr-defined]
-        conn.execute("DROP SCHEMA public CASCADE")
-        conn.execute("CREATE SCHEMA public")
-        conn.execute("GRANT ALL ON SCHEMA public TO CURRENT_USER")
+        row = conn.execute("SELECT current_schema() AS s").fetchone()
+        schema = str(row["s"] if hasattr(row, "keys") else row[0])
+        quoted = '"' + schema.replace('"', '""') + '"'
+        conn.execute(f"DROP SCHEMA {quoted} CASCADE")
+        conn.execute(f"CREATE SCHEMA {quoted}")
+        conn.execute(f"GRANT ALL ON SCHEMA {quoted} TO CURRENT_USER")
         conn.execute("COMMIT")
 
 
@@ -56,7 +62,7 @@ def test_pg_migrate_and_user_roundtrip() -> None:
 
     pool = PostgresPool(_conninfo())
     try:
-        _reset_public_schema(pool)
+        _reset_current_schema(pool)
         run_migrations(pool)
         repo = UserRepo(pool)
         username = f"pg_tester_{uuid.uuid4().hex[:8]}"
@@ -86,7 +92,7 @@ def test_pg_control_plane_repo_smoke() -> None:
 
     pool = PostgresPool(_conninfo())
     try:
-        _reset_public_schema(pool)
+        _reset_current_schema(pool)
         run_migrations(pool)
 
         users = UserRepo(pool)
@@ -194,7 +200,7 @@ def test_pg_backup_roundtrip(tmp_path: Path) -> None:
     )
     pool = PostgresPool(conninfo)
     try:
-        _reset_public_schema(pool)
+        _reset_current_schema(pool)
         run_migrations(pool)
         repo = UserRepo(pool)
         username = f"pg_bak_{uuid.uuid4().hex[:8]}"
@@ -217,7 +223,7 @@ def test_pg_backup_roundtrip(tmp_path: Path) -> None:
             dest=archive,
         )
 
-        _reset_public_schema(pool)
+        _reset_current_schema(pool)
         run_migrations(pool)
         result = restore_system_backup(
             archive,
@@ -244,7 +250,7 @@ async def test_setup_database_postgresql_bind(tmp_octop_home: Path) -> None:
 
     pool = PostgresPool(_conninfo())
     try:
-        _reset_public_schema(pool)
+        _reset_current_schema(pool)
     finally:
         pool.close()
 
@@ -295,7 +301,7 @@ def test_pg_knowledge_base_max_documents_schema_and_crud() -> None:
 
     pool = PostgresPool(_conninfo())
     try:
-        _reset_public_schema(pool)
+        _reset_current_schema(pool)
         run_migrations(pool)
 
         # 1. Assert schema column exists in information_schema
@@ -304,7 +310,8 @@ def test_pg_knowledge_base_max_documents_schema_and_crud() -> None:
                 """
                 SELECT column_name, data_type, column_default
                 FROM information_schema.columns
-                WHERE table_name = 'knowledge_bases' AND column_name = 'max_documents';
+                WHERE table_name = 'knowledge_bases' AND column_name = 'max_documents'
+                  AND table_schema = current_schema();
                 """
             )
             col = cursor.fetchone()
@@ -360,7 +367,7 @@ def test_pg_concurrent_ingest_and_team_seq_are_conflict_safe() -> None:
 
     pool = PostgresPool(_conninfo())
     try:
-        _reset_public_schema(pool)
+        _reset_current_schema(pool)
         run_migrations(pool)
         user_id = UserRepo(pool).create(
             username=f"u_{uuid.uuid4().hex[:8]}", password_hash="h", role="admin"
@@ -400,3 +407,11 @@ def test_pg_concurrent_ingest_and_team_seq_are_conflict_safe() -> None:
         assert [event.seq for event in events] == list(range(1, 21))
     finally:
         pool.close()
+
+
+@pytest.mark.postgresql
+def test_ci_postgres_step_has_database_url() -> None:
+    """The CI PostgreSQL step must really run the gated tests, not skip them all."""
+    if os.environ.get("CI_PG_REQUIRED") != "1":
+        pytest.skip("only enforced in the CI PostgreSQL step")
+    assert os.environ.get("OCTOP_TEST_DATABASE_URL")

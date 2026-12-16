@@ -190,6 +190,12 @@ async def run_foreground(
         ssl_keyfile=ssl_keyfile,
     )
     level = (log_level or cfg.log_level).lower()
+    if workers > 1:
+        logger.warning(
+            "--workers > 1 is not a high-availability mechanism: Octop runs one process "
+            "per replica (uvicorn multi-worker is a no-op here); run multiple replicas "
+            "with PostgreSQL and OCTOP_HA=1 instead"
+        )
     worker_count = 1 if plan.dual_listeners or reload else workers
     if plan.dual_listeners and (reload or workers > 1):
         logger.warning(
@@ -214,6 +220,7 @@ async def run_foreground(
             log_level=level,
             workers=worker_count,
             reload=False,
+            proxy_headers=False,
             ssl_certfile=plan.ssl_certfile,
             ssl_keyfile=plan.ssl_keyfile,
             ws_max_size=BRIDGE_WS_MAX_BYTES,
@@ -229,6 +236,7 @@ async def run_foreground(
             log_level=level,
             workers=1,
             reload=False,
+            proxy_headers=False,
             timeout_graceful_shutdown=_UVICORN_GRACEFUL_SHUTDOWN_TIMEOUT,
         )
         servers.append(_build_uvicorn_server(uvicorn, https_config, on_signal=_request_exit))
@@ -248,6 +256,7 @@ async def run_foreground(
             log_level=level,
             workers=worker_count,
             reload=reload,
+            proxy_headers=False,
             ssl_certfile=plan.ssl_certfile,
             ssl_keyfile=plan.ssl_keyfile,
             ws_max_size=BRIDGE_WS_MAX_BYTES,

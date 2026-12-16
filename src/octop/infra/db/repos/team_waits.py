@@ -45,6 +45,7 @@ class TeamWaitRow:
     last_attempt_at: int | None
     created_at: int
     settled_at: int | None
+    owner_instance_id: str | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> TeamWaitRow:
@@ -55,6 +56,8 @@ class TeamWaitRow:
                 return {}
             return loaded if isinstance(loaded, dict) else {}
 
+        keys = set(r.keys())
+        owner = r["owner_instance_id"] if "owner_instance_id" in keys else None
         return cls(
             pk=int(r["id"]),
             wait_id=str(r["wait_id"]),
@@ -75,6 +78,7 @@ class TeamWaitRow:
             ),
             created_at=int(r["created_at"]),
             settled_at=int(r["settled_at"]) if r["settled_at"] is not None else None,
+            owner_instance_id=str(owner) if owner is not None else None,
         )
 
 
@@ -95,6 +99,7 @@ class TeamWaitRepo:
         escalation_policy: dict[str, Any] | None = None,
         external_ref: str | None = None,
         payload: dict[str, Any] | None = None,
+        owner_instance_id: str | None = None,
     ) -> TeamWaitRow | None:
         """Create one wait, or return ``None`` when the idempotency key exists."""
         wait_id = new_short_id()
@@ -110,8 +115,8 @@ class TeamWaitRepo:
                 "INSERT INTO team_waits("
                 "wait_id, team_id, task_id, kind, due_at, timeout_at, deadline_at, "
                 "escalation_policy_json, idempotency_key, external_ref, payload_json, "
-                "created_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "created_at, owner_instance_id"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     wait_id,
                     team_id,
@@ -125,6 +130,7 @@ class TeamWaitRepo:
                     external_ref,
                     json.dumps(payload or {}, ensure_ascii=False),
                     ts,
+                    owner_instance_id,
                 ),
             )
         return self.get(wait_id)

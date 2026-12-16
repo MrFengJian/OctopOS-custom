@@ -41,7 +41,7 @@ def test_light_app_tables_exist(db: SqlitePool) -> None:
         ).fetchone()[0]
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(light_apps)")}
     assert {"light_apps", "light_app_collaborators", "light_app_row_history"} <= names
-    assert version == 52
+    assert version == 53
     assert {"app_id", "agent_id", "owner_user_id", "row_count"} <= columns
 
 
@@ -264,3 +264,175 @@ def test_source_delete_cascades_with_app(db: SqlitePool, ids: dict[str, object])
     )
     repo.delete(app.app_id)
     assert repo.list_sources(app.app_id) == []
+
+
+def test_row_limit_is_enforced_inside_the_repo_transaction(
+    db: SqlitePool, ids: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.errors import ErrorCode, OctopError
+
+    monkeypatch.setattr("octop.infra.db.repos.apps.MAX_ROWS", 2)
+    repo = LightAppRepo(db)
+    app = repo.create(
+        agent_id=str(ids["agent_id"]),
+        owner_user_id=int(ids["alice"]),
+        name="Tracker",
+        storage_version=2,
+    )
+    repo.create_table(app.app_id, "main")
+    repo.append_data_row(app.app_id, "main", {"name": "a"})
+    repo.append_data_row(app.app_id, "main", {"name": "b"})
+    with pytest.raises(OctopError) as exc:
+        repo.append_data_row(app.app_id, "main", {"name": "c"})
+    assert exc.value.code is ErrorCode.APP_LIMIT_EXCEEDED
+    assert repo.count_data_rows(app.app_id, "main") == 2
+    table = repo.get_table(app.app_id, "main")
+    assert table is not None
+    assert table.row_count == 2
+
+
+def test_import_rows_rolls_back_the_whole_batch_on_limit(
+    db: SqlitePool, ids: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.errors import ErrorCode, OctopError
+
+    monkeypatch.setattr("octop.infra.db.repos.apps.MAX_ROWS", 2)
+    repo = LightAppRepo(db)
+    app = repo.create(
+        agent_id=str(ids["agent_id"]),
+        owner_user_id=int(ids["alice"]),
+        name="Tracker",
+        storage_version=2,
+    )
+    repo.create_table(app.app_id, "main")
+    repo.append_data_row(app.app_id, "main", {"name": "a"})
+    with pytest.raises(OctopError) as exc:
+        repo.import_rows(app.app_id, "main", [{"name": "b"}, {"name": "c"}])
+    assert exc.value.code is ErrorCode.APP_LIMIT_EXCEEDED
+    assert repo.count_data_rows(app.app_id, "main") == 1
+    table = repo.get_table(app.app_id, "main")
+    assert table is not None
+    assert table.row_count == 1
+
+
+def test_data_bytes_use_utf8_length(db: SqlitePool, ids: dict[str, object]) -> None:
+    import json
+
+    repo = LightAppRepo(db)
+    app = repo.create(
+        agent_id=str(ids["agent_id"]),
+        owner_user_id=int(ids["alice"]),
+        name="Tracker",
+        storage_version=2,
+    )
+    repo.create_table(app.app_id, "main")
+    _index, row = repo.append_data_row(app.app_id, "main", {"name": "中文"})
+    expected = len(json.dumps(row.values, ensure_ascii=False).encode("utf-8"))
+    table = repo.get_table(app.app_id, "main")
+    assert table is not None
+    assert table.data_bytes == expected
+    updated = repo.update_data_row(app.app_id, row.row_id, {"name": "中文更长的名字"})
+    assert updated is not None
+    expected_updated = len(json.dumps(updated.values, ensure_ascii=False).encode("utf-8"))
+    table = repo.get_table(app.app_id, "main")
+    assert table is not None
+    assert table.data_bytes == expected_updated
+    assert repo.delete_data_row(app.app_id, row.row_id) is True
+    table = repo.get_table(app.app_id, "main")
+    assert table is not None
+    assert table.data_bytes == 0
+    assert table.row_count == 0
+
+
+def test_app_event_create_is_idempotent_for_same_event_id(
+    db: SqlitePool, ids: dict[str, object]
+) -> None:
+    from octop.infra.db.repos.app_events import AppEventRepo
+
+    apps = LightAppRepo(db)
+    app = apps.create(
+        agent_id=str(ids["agent_id"]),
+        owner_user_id=int(ids["alice"]),
+        name="Tracker",
+        storage_version=2,
+    )
+    events = AppEventRepo(db)
+    first = events.create(
+        app_id=app.app_id,
+        event_type="test.event",
+        source="src",
+        summary="dup",
+        event_id="evt_dup",
+    )
+    second = events.create(
+        app_id=app.app_id,
+        event_type="test.event",
+        source="src",
+        summary="dup",
+        event_id="evt_dup",
+    )
+    assert first.pk == second.pk
+    rows, _latest = events.list_after(app.app_id)
+    assert len(rows) == 1
+
+
+def test_schema_change_cas_and_rollback(db: SqlitePool, ids: dict[str, object]) -> None:
+    from octop.infra.errors import ErrorCode, OctopError
+
+    repo = LightAppRepo(db)
+    app = repo.create(
+        agent_id=str(ids["agent_id"]),
+        owner_user_id=int(ids["alice"]),
+        name="Tracker",
+        storage_version=2,
+    )
+    repo.create_table(app.app_id, "main")
+    assert repo.set_table_schema(app.app_id, "main", '{"columns": []}', 1) is True
+    assert repo.set_table_schema(app.app_id, "main", "{}", 2, expected_version=99) is False
+
+    repo.append_data_row(app.app_id, "main", {"name": "a"})
+    row = repo.list_all_data_rows(app.app_id, "main")[0]
+
+    def reject(_rows: list[object]) -> list[tuple[str, dict[str, str]]]:
+        raise OctopError(ErrorCode.APP_ROW_INVALID, "nope")
+
+    with pytest.raises(OctopError):
+        repo.apply_schema_change(
+            app.app_id,
+            "main",
+            expected_version=1,
+            new_schema_json="{}",
+            new_version=2,
+            transform=reject,
+        )
+    after = repo.get_data_row(app.app_id, row.row_id)
+    assert after is not None and after.version == row.version
+    table = repo.get_table(app.app_id, "main")
+    assert table is not None and table.schema_version == 1
+
+    def keep(rows: list[object]) -> list[tuple[str, dict[str, str]]]:
+        return [(item.row_id, item.values) for item in rows]  # type: ignore[attr-defined]
+
+    repo.apply_schema_change(
+        app.app_id,
+        "main",
+        expected_version=1,
+        new_schema_json='{"columns": []}',
+        new_version=2,
+        transform=keep,
+    )
+    table = repo.get_table(app.app_id, "main")
+    assert table is not None and table.schema_version == 2
+    updated = repo.get_data_row(app.app_id, row.row_id)
+    assert updated is not None and updated.version == row.version + 1
+
+    with pytest.raises(OctopError) as exc:
+        repo.apply_schema_change(
+            app.app_id,
+            "main",
+            expected_version=1,
+            new_schema_json="{}",
+            new_version=3,
+            transform=keep,
+        )
+    assert exc.value.code is ErrorCode.APP_CONFLICT

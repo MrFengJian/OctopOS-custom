@@ -20,7 +20,8 @@ Scope: 面向决策者的全景文档——Octop 现在是什么、能干什么�
 2. **Super-agent 借鉴补的正是控制面**——但设计文档里只有「方案 A」和「带边界的目标」
    是当前真需求，工单/直通模型属于第二阶段储备。
 3. **分布式不是 Octop 的演进方向**。正确形态是「每节点一个 Octop + 外部协调层」，
-   而不是把 `SharedServices` 改成分布式。
+   而不是把 `SharedServices` 改成分布式。可选的多副本 HA profile（共享 PostgreSQL +
+   资源级 DB 租约 + cookie 亲和）见 [ADR 004](./adr/004-high-availability.md)，不改变单节点内核定位。
 
 ---
 
@@ -450,7 +451,7 @@ Super-agent 提供这层的设计模式（`docs/superagent-borrowing-design.md`�
 
 | 项 | 冲突点 | 处置 |
 |---|---|---|
-| 分布式节点 | ADR 001 单进程 + `SharedServices` 进程全局 | **每节点一个 Octop + 外部协调层** |
+| 分布式节点 | ADR 001 单进程 + `SharedServices` 进程全局 | **每节点一个 Octop + 外部协调层**；多副本 HA profile 见 [ADR 004](./adr/004-high-availability.md) |
 | 多租户分区 | 无 tenant 维度 | 每门店一实例可规避 |
 | AI 运维 | 无节点、无健康聚合 | 自研 |
 

@@ -231,7 +231,7 @@ def test_reindex_all_updates_base_model_marks_documents_pending_and_enqueues(
     assert enqueued == [(kb.id, doc.id)]
 
 
-def test_resume_pending_index_jobs_resets_processing_and_enqueues(
+def test_resume_pending_index_jobs_enqueues_unclaimed_processing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pool = SqlitePool(tmp_path / "octop.db")
@@ -253,8 +253,32 @@ def test_resume_pending_index_jobs_resets_processing_and_enqueues(
 
     jobs.resume_pending_index_jobs(services)
 
-    assert repo.get_document(doc.id).status == "pending"
+    # Status is only changed by the worker that claims the job; resume leaves
+    # another replica's in-flight document untouched.
+    assert repo.get_document(doc.id).status == "processing"
     assert enqueued == [(kb.id, doc.id)]
+
+
+def test_resume_pending_documents_skips_active_claim(tmp_path: Path) -> None:
+    from octop.infra.db.repos.ha_state import HaStateRepo
+
+    pool = SqlitePool(tmp_path / "octop.db")
+    run_migrations(pool)
+    repo = KnowledgeRepo(pool)
+    owner_id = UserRepo(pool).create(username="owner", password_hash="h", role="user")
+    kb = repo.create_base(owner_user_id=owner_id, name="Docs")
+    doc = repo.create_document(
+        kb_id=kb.id, filename="notes.md", content_type="text/markdown", byte_size=5
+    )
+    ha = HaStateRepo(pool)
+    assert ha.claim_job(f"knowledge_index:{doc.id}", "other-replica", lease_seconds=600)
+
+    assert repo.resume_pending_documents() == []
+
+    with pool.transaction() as conn:
+        conn.execute("UPDATE job_claims SET lease_until = 0")
+    rows = repo.resume_pending_documents()
+    assert [row.id for row in rows] == [doc.id]
 
 
 def test_indexing_refreshes_an_existing_graph_after_the_index_slot(

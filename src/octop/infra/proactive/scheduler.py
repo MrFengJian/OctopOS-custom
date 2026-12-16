@@ -17,7 +17,7 @@ import logging
 import random
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, time, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from octop.infra.gateway.threads import ThreadRegistry
@@ -388,6 +388,38 @@ class ProactiveCareScheduler:
         for cfg in configs:
             self.ensure_scheduled(cfg.agent_id)
 
+    def reconcile(self) -> None:
+        """Converge local loops with the DB: add newly enabled agents, drop disabled ones."""
+        if self._suspended:
+            return
+        try:
+            configs = self._config_repo.list_enabled()
+        except Exception:
+            logger.warning(
+                "ProactiveCareScheduler: reconcile failed to list enabled agents",
+                exc_info=True,
+            )
+            return
+        enabled = {cfg.agent_id for cfg in configs}
+        for agent_id in list(self._tasks):
+            task = self._tasks[agent_id]
+            if agent_id not in enabled or task.done():
+                if not task.done():
+                    task.cancel()
+                self._tasks.pop(agent_id, None)
+        for agent_id in enabled:
+            self.ensure_scheduled(agent_id)
+
+    def _ha_state(self) -> Any | None:
+        db = getattr(self._config_repo, "db", None)
+        if db is None:
+            return None
+        if getattr(db, "dialect", None) not in {"sqlite", "postgresql"}:
+            return None
+        from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+        return HaStateRepo(db)
+
     def suspend(self) -> None:
         """Stop creating new loops. Tests call this so leftover sleeps do not hang pytest."""
         self._suspended = True
@@ -593,6 +625,23 @@ class ProactiveCareScheduler:
                 bound_tz: str = timezone_name,
             ) -> bool:
                 return self._moment_is_good(agent_id, bound_cfg, bound_tz)
+
+            ha = self._ha_state()
+            if ha is not None:
+                gap_seconds = max(60, int(cfg.min_interval_hours * 3600))
+                if not ha.claim_care_slot(agent_id, gap_seconds=gap_seconds):
+                    next_at = ha.care_next_allowed_at(agent_id)
+                    now_utc = datetime.now(UTC)
+                    if next_at is not None and next_at > int(now_utc.timestamp()):
+                        hold_until = datetime.fromtimestamp(next_at, UTC)
+                    else:
+                        hold_until = now_utc + timedelta(seconds=60)
+                    logger.info(
+                        "ProactiveCareScheduler: agent=%s slot held elsewhere until %s",
+                        agent_id,
+                        hold_until.isoformat(),
+                    )
+                    continue
 
             try:
                 await self._care_service.run(

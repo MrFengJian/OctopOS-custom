@@ -36,17 +36,17 @@ def _fresh(tmp_path: Path) -> SqlitePool:
 
 def test_fresh_install_uses_both_streams(tmp_path: Path) -> None:
     db = _fresh(tmp_path)
-    assert current_version(db) == 52
+    assert current_version(db) == 53
     assert _has_table(db, "light_apps")
-    # Core stays at upstream's max; the fork's 025-052 are namespace-owned.
+    # Core stays at upstream's max; the fork's 025-053 are namespace-owned.
     assert _core_version(db) == _max_discovered_version("sqlite")
-    assert _core_version(db) < 52
+    assert _core_version(db) < 53
 
 
 def test_second_run_is_idempotent(tmp_path: Path) -> None:
     db = _fresh(tmp_path)
     run_migrations(db)
-    assert current_version(db) == 52
+    assert current_version(db) == 53
     assert _core_version(db) == _max_discovered_version("sqlite")
 
 
@@ -63,7 +63,7 @@ def test_adopts_legacy_fork_watermark(tmp_path: Path) -> None:
     assert _core_version(db) == 21
 
     run_migrations(db)
-    assert current_version(db) == 52
+    assert current_version(db) == 53
     assert _core_version(db) == _max_discovered_version("sqlite")
 
 
@@ -79,15 +79,15 @@ def test_adoption_is_noop_without_fork_tables(tmp_path: Path) -> None:
 
 def test_apply_is_idempotent(tmp_path: Path) -> None:
     db = _fresh(tmp_path)
-    assert apply_octopos_migrations(db) == 52
-    assert apply_octopos_migrations(db) == 52
+    assert apply_octopos_migrations(db) == 53
+    assert apply_octopos_migrations(db) == 53
     assert NAMESPACE == "octopos"
 
 
 def test_core_version_above_split_runs_its_sql(tmp_path: Path, monkeypatch) -> None:
     """A future upstream 030 must run its file, not a fork version branch.
 
-    Fork 025-052 live in the ``octopos`` namespace; a leftover ``version ==``
+    Fork 025-053 live in the ``octopos`` namespace; a leftover ``version ==``
     branch in the core loop would execute fork helpers for upstream's next
     migration and advance the watermark without applying its SQL.
     """
@@ -109,7 +109,7 @@ def test_core_version_above_split_runs_its_sql(tmp_path: Path, monkeypatch) -> N
 
     assert _has_table(db, "collision_probe")
     assert _core_version(db) == 30
-    assert current_version(db) == 52
+    assert current_version(db) == 53
 
 
 def test_pinned_postgres_helpers_share_one_connection() -> None:

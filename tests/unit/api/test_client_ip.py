@@ -69,3 +69,45 @@ def test_missing_peer_collapses_to_a_single_bucket():
 def test_blank_header_entries_are_ignored():
     request = _Request(peer="127.0.0.1", forwarded_for=" , ")
     assert resolve_client_ip(request) == "127.0.0.1"
+
+
+def test_trusted_proxy_cidr_skips_trusted_chain(monkeypatch: Any) -> None:
+    from octop.infra.utils import client_ip
+
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8, 127.0.0.1")
+    client_ip._trusted_networks.cache_clear()
+    request = _Request(peer="10.1.2.3", forwarded_for="203.0.113.9, 10.0.0.7")
+    assert resolve_client_ip(request) == "203.0.113.9"
+
+
+def test_untrusted_peer_ignores_forwarded_for_with_cidr_config(monkeypatch: Any) -> None:
+    from octop.infra.utils import client_ip
+
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    client_ip._trusted_networks.cache_clear()
+    request = _Request(peer="203.0.113.7", forwarded_for="203.0.113.9")
+    assert resolve_client_ip(request) == "203.0.113.7"
+
+
+def test_xff_entries_with_ports_are_normalized(monkeypatch: Any) -> None:
+    from octop.infra.utils import client_ip
+
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    client_ip._trusted_networks.cache_clear()
+    assert (
+        resolve_client_ip(_Request(peer="10.0.0.1", forwarded_for="203.0.113.5:1234"))
+        == "203.0.113.5"
+    )
+    assert (
+        resolve_client_ip(_Request(peer="10.0.0.1", forwarded_for="[2001:db8::1]:443"))
+        == "2001:db8::1"
+    )
+
+
+def test_default_trusts_ipv4_mapped_loopback(monkeypatch: Any) -> None:
+    from octop.infra.utils import client_ip
+
+    monkeypatch.delenv("OCTOP_TRUSTED_PROXIES", raising=False)
+    client_ip._trusted_networks.cache_clear()
+    request = _Request(peer="::ffff:127.0.0.1", forwarded_for="203.0.113.8")
+    assert resolve_client_ip(request) == "203.0.113.8"

@@ -1,10 +1,12 @@
-"""Liveness probe (no auth)."""
+"""Health probes: legacy liveness, liveness (no deps) and readiness (no auth)."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 
 from octop.api.deps import get_server
 
@@ -19,3 +21,52 @@ async def health(server: Any = Depends(get_server)) -> dict[str, Any]:
         "started_at": server._started_at,
         "db": server.database_bound,
     }
+
+
+@router.get("/live", summary="Liveness probe")
+async def health_live() -> dict[str, Any]:
+    """Always 200 while the process is alive; must not touch the DB or server state."""
+    return {"ok": True}
+
+
+def _not_ready(reason: str) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"ok": False, "reason": reason})
+
+
+@router.get("/ready", summary="Readiness probe")
+async def health_ready(request: Request) -> Any:
+    """200 only when the server booted, the DB is reachable and schemas match this build."""
+    server = getattr(request.app.state, "octop_server", None)
+    if server is None or not getattr(server, "_started", False):
+        return _not_ready("starting")
+    if not server.database_bound or server.services is None or server.app_runtime is None:
+        return _not_ready("database_not_bound")
+
+    db = server.services.db
+
+    def ping() -> None:
+        with db.connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+
+    try:
+        await asyncio.wait_for(asyncio.to_thread(ping), timeout=2.0)
+    except Exception:
+        return _not_ready("database_unreachable")
+
+    try:
+        from octop.infra.db.migrate import (  # noqa: PLC0415
+            current_core_schema_version,
+            max_core_schema_version,
+        )
+        from octop.infra.db.octopos_migrations import (  # noqa: PLC0415
+            current_version,
+            max_discovered_version,
+        )
+
+        core_ok = current_core_schema_version(db) == max_core_schema_version(db.dialect)
+        fork_ok = current_version(db) == max_discovered_version(db.dialect)
+    except Exception:
+        return _not_ready("schema_unavailable")
+    if not (core_ok and fork_ok):
+        return _not_ready("schema_mismatch")
+    return {"ok": True}

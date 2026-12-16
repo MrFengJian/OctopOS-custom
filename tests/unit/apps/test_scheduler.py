@@ -237,7 +237,7 @@ async def test_source_rearm_uses_finish_time(
         table_key="main",
         kind="external",
         mode="append",
-        schedule_seconds=60,
+        schedule_seconds=300,
         params={"instance_id": "conn", "tool": "fetch"},
         created_by=world.alice_id,
     )
@@ -252,7 +252,7 @@ async def test_source_rearm_uses_finish_time(
     item = world.repo.get_source(app_id, "s1")
     assert item is not None and item.next_run_at is not None
     # A run longer than the interval must re-arm from 1600, not from 1000.
-    assert item.next_run_at == 1600 + 60 + schedule_jitter("sch_src_s1", 60)
+    assert item.next_run_at == 1600 + 300 + schedule_jitter("sch_src_s1", 300)
 
 
 async def test_action_timeout_marks_error_and_releases_lease(

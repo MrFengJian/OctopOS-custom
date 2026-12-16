@@ -84,7 +84,7 @@ def test_migration_003_repairs_stored_hard_cuts(tmp_path: Path) -> None:
             "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
         ).fetchone()[0]
         title = conn.execute("SELECT title FROM threads WHERE thread_id = ?", ("t1",)).fetchone()[0]
-    assert v == 52
+    assert v == 53
     assert title == "x" * 39 + "…"
     # Idempotent repair
     assert repair_all_legacy_thread_titles(pool) == 0

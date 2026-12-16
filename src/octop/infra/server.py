@@ -37,6 +37,12 @@ from octop.infra.db.factory import open_database, should_defer_control_plane_db
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import SharedServices, build_shared_services
 from octop.infra.gateway.gateway import Gateway
+from octop.infra.instance import (
+    BRIDGE_RESUME_INTERVAL_SECONDS,
+    PRESENCE_HEARTBEAT_SECONDS,
+    PROACTIVE_RECONCILE_SECONDS,
+    set_instance_id,
+)
 from octop.infra.proactive.scheduler import ProactiveCareScheduler
 from octop.infra.proactive.service import ProactiveCareService
 from octop.infra.setup import password_file as _wizard_pw
@@ -406,6 +412,10 @@ class OctopServer:
         self._started = False
         self._started_at: int | None = None
         self.instance_id = uuid.uuid4().hex
+        set_instance_id(self.instance_id)
+        self._presence_task: asyncio.Task[None] | None = None
+        self._proactive_reconcile_task: asyncio.Task[None] | None = None
+        self._bridge_resume_task: asyncio.Task[None] | None = None
         self._serve_background = True
         self._started_extensions: tuple[str, ...] = ()
         self._sso_service: SsoService | None = None
@@ -496,6 +506,17 @@ class OctopServer:
         install_shell_output_decoding()
         config = ensure_mobile_capabilities_probed(self.paths.config)
         self.config = config
+        from octop.infra.ha import assert_ha_database_supported, ha_enabled  # noqa: PLC0415
+
+        # Checked before the deferred-SQLite early return so a misconfigured HA
+        # profile fails at startup instead of silently serving as SQLite.
+        assert_ha_database_supported(config.database)
+        logger.info(
+            "Octop startup instance_id=%s mode=%s database=%s",
+            self.instance_id,
+            "ha" if ha_enabled() else "single",
+            config.database.driver,
+        )
 
         self.expert_catalog = ExpertCatalog(
             default_library_root(),
@@ -577,7 +598,9 @@ class OctopServer:
             boot_from_services(self.services.settings_repo, self.services.secret_repo)
             sync_search_settings_env(self.services.settings_repo)
             self._ensure_jwt_secret()
+            self._touch_presence()
             await self._boot_runtime(config)
+            self._start_ha_loops()
         except Exception:
             if self.services is None:
                 db.close()
@@ -880,13 +903,6 @@ class OctopServer:
         resume_pending_index_jobs(self.services)
         resume_pending_graph_jobs(self.services)
 
-        # Resume Bridge links that opted into auto-reconnect (best-effort).
-        async def _resume_bridges() -> None:
-            with suppress(Exception):
-                await bridge_mgr.resume_auto_connections()
-
-        asyncio.create_task(_resume_bridges(), name="bridge-auto-resume")
-
         from octop.infra.setup.completion import seal_setup_wizard_if_installed  # noqa: PLC0415
 
         seal_setup_wizard_if_installed(self)
@@ -981,6 +997,99 @@ class OctopServer:
                 file_path,
             )
 
+    def _touch_presence(self) -> None:
+        if self.services is None:
+            return
+        try:
+            from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+            HaStateRepo(self.services.db).touch_presence(self.instance_id)
+        except Exception:
+            logger.warning("instance presence touch failed", exc_info=True)
+
+    def _start_ha_loops(self) -> None:
+        if self._presence_task is None or self._presence_task.done():
+            self._presence_task = asyncio.create_task(
+                self._presence_loop(), name="instance-presence"
+            )
+        if self.app_runtime is not None and (
+            self._proactive_reconcile_task is None or self._proactive_reconcile_task.done()
+        ):
+            self._proactive_reconcile_task = asyncio.create_task(
+                self._proactive_reconcile_loop(), name="proactive-reconcile"
+            )
+        if self._bridge_resume_task is None or self._bridge_resume_task.done():
+            self._bridge_resume_task = asyncio.create_task(
+                self._bridge_resume_loop(), name="bridge-auto-resume"
+            )
+
+    async def _stop_ha_loops(self) -> None:
+        tasks = [
+            self._presence_task,
+            self._proactive_reconcile_task,
+            self._bridge_resume_task,
+        ]
+        self._presence_task = None
+        self._proactive_reconcile_task = None
+        self._bridge_resume_task = None
+        for task in tasks:
+            if task is not None:
+                task.cancel()
+        for task in tasks:
+            if task is not None:
+                with suppress(asyncio.CancelledError):
+                    await task
+        if self.services is not None:
+            try:
+                from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+                await asyncio.to_thread(
+                    HaStateRepo(self.services.db).remove_presence, self.instance_id
+                )
+            except Exception:
+                logger.warning("instance presence removal failed", exc_info=True)
+
+    async def _presence_loop(self) -> None:
+        while True:
+            await asyncio.sleep(PRESENCE_HEARTBEAT_SECONDS)
+            try:
+                services = self.services
+                if services is not None:
+                    from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+                    await asyncio.to_thread(
+                        HaStateRepo(services.db).touch_presence, self.instance_id
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("instance presence heartbeat failed", exc_info=True)
+
+    async def _proactive_reconcile_loop(self) -> None:
+        while True:
+            await asyncio.sleep(PROACTIVE_RECONCILE_SECONDS)
+            try:
+                rt = self.app_runtime
+                if rt is not None:
+                    await asyncio.to_thread(rt.proactive_scheduler.reconcile)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("proactive reconcile failed", exc_info=True)
+
+    async def _bridge_resume_loop(self) -> None:
+        while True:
+            try:
+                rt = self.app_runtime
+                mgr = getattr(rt, "bridge_manager", None) if rt is not None else None
+                if mgr is not None:
+                    await mgr.resume_auto_connections()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("bridge auto-resume failed", exc_info=True)
+            await asyncio.sleep(BRIDGE_RESUME_INTERVAL_SECONDS)
+
     async def stop(self) -> None:
         if not self._started:
             return
@@ -993,6 +1102,7 @@ class OctopServer:
     async def _teardown_runtime(self) -> None:
         """Stop extensions and the runtime, close the DB, and clear both handles."""
         try:
+            await self._stop_ha_loops()
             started, self._started_extensions = self._started_extensions, ()
             if started:
                 from octop.infra.extensions import run_shutdown_hooks  # noqa: PLC0415

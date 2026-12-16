@@ -40,9 +40,9 @@ def test_board_tables_exist(db: SqlitePool) -> None:
         }
         columns = {
             table: {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
-            for table in ("team_goals", "team_tasks", "hitl_pending")
+            for table in ("team_goals", "team_tasks", "team_hitl_pending")
         }
-    assert {"team_goals", "team_tasks", "hitl_pending"} <= names
+    assert {"team_goals", "team_tasks", "team_hitl_pending"} <= names
     assert {"goal_id", "team_id", "status", "created_by"} <= columns["team_goals"]
     assert {
         "task_id",
@@ -52,7 +52,9 @@ def test_board_tables_exist(db: SqlitePool) -> None:
         "version",
         "due_at",
     } <= columns["team_tasks"]
-    assert {"session_key", "kind", "task_id", "status", "expires_at"} <= columns["hitl_pending"]
+    assert {"session_key", "kind", "task_id", "status", "expires_at"} <= columns[
+        "team_hitl_pending"
+    ]
 
 
 def test_goal_archive_replaces_active(db: SqlitePool, env: dict[str, object]) -> None:

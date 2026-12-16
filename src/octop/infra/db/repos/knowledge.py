@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from octop.infra.db.lease import unix_now_sql
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, bool_int, map_rows, now_ts, partial_updates
 from octop.infra.knowledge.relpath import (
@@ -104,6 +105,10 @@ class KnowledgeDocumentRow:
 class KnowledgeRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
+
+    @property
+    def db(self) -> DatabasePool:
+        return self._db
 
     def _allocate_base_id(self) -> str:
         for _ in range(16):
@@ -611,17 +616,20 @@ class KnowledgeRepo:
         return self.get_document(document.id)
 
     def resume_pending_documents(self) -> list[KnowledgeDocumentRow]:
-        """Return pending work after resetting jobs interrupted while processing."""
-        ts = now_ts()
-        with self._db.transaction() as conn:
-            conn.execute(
-                "UPDATE knowledge_documents "
-                "SET status = 'pending', error_message = '', updated_at = ? "
-                "WHERE status = 'processing' AND is_dir = 0",
-                (ts,),
-            )
+        """Return unclaimed pending docs and processing docs whose job claim expired.
+
+        Status is left untouched; the worker claims the job and sets processing
+        when it actually starts, so one replica's boot never resets another
+        replica's in-flight document.
+        """
+        now = unix_now_sql(self._db.dialect)
+        with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM knowledge_documents WHERE status = 'pending' AND is_dir = 0 "
-                "ORDER BY kb_id, document_id"
+                "SELECT d.* FROM knowledge_documents d "
+                "LEFT JOIN job_claims jc "
+                "  ON jc.job_key = 'knowledge_index:' || d.document_id "
+                "WHERE d.is_dir = 0 AND d.status IN ('pending', 'processing') "
+                f"AND (jc.lease_until IS NULL OR jc.lease_until <= {now}) "
+                "ORDER BY d.kb_id, d.document_id"
             ).fetchall()
         return map_rows(rows, KnowledgeDocumentRow)

@@ -11,11 +11,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field
 
+from octop.api.common.client_ip import UNKNOWN_CLIENT, resolve_client_ip
 from octop.api.deps import get_server, require_database, resolve_user_from_token, sign_token
 from octop.infra.agents.providers.presets import load_provider_presets
 from octop.infra.agents.providers.probe import make_probe_provider_row, probe_provider_row
 from octop.infra.desktop import desktop_shell_enabled
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.ha import ha_enabled
 from octop.infra.setup import password_file as _wizard
 from octop.infra.setup.wizard_tokens import RateLimited
 from octop.infra.users.identity import Role
@@ -136,7 +138,8 @@ def _resolve_admin_password(server: Any, provided: str | None) -> str:
 
 
 def _client_host(request: Request) -> str:
-    return request.client.host if request.client else ""
+    host = resolve_client_ip(request)
+    return "" if host == UNKNOWN_CLIENT else host
 
 
 def _desktop_local_account(request: Request, server: Any) -> bool:
@@ -148,6 +151,16 @@ def _desktop_local_account(request: Request, server: Any) -> bool:
     if not desktop_shell_enabled() or _setup_password_required(server):
         return False
     return _client_host(request) in _LOOPBACK_HOSTS
+
+
+def _reject_ha_wizard() -> None:
+    if ha_enabled():
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "setup wizard is disabled in HA mode; bootstrap the first admin with "
+            "`octop init` or OCTOP_DEFAULT_PASSWORD and terminate TLS outside Octop",
+            status=409,
+        )
 
 
 def _enforce_wizard_open(server: Any) -> None:
@@ -374,6 +387,7 @@ async def apply_database(
     database that already has users when ``adopt_existing`` is set; SQLite still
     requires an empty file. The caller must already hold a wizard session.
     """
+    _reject_ha_wizard()
     _enforce_wizard_open(server)
     _require_wizard_token(authorization, server)
     from octop.infra.db.probe import probe_database
@@ -413,6 +427,7 @@ async def begin_setup(request: Request, server: Any = Depends(get_server)) -> di
     The desktop shell may also begin the guide to add the ``local`` account
     after other users already exist.
     """
+    _reject_ha_wizard()
     um = server.user_manager
     if um is not None and um.count() != 0:
         if not _desktop_local_account(request, server):
@@ -430,10 +445,11 @@ async def verify_password(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Validate the CLI-generated wizard password and return a short-lived wizard token."""
+    _reject_ha_wizard()
     _enforce_wizard_open(server)
     if not _setup_password_required(server):
         raise OctopError(ErrorCode.FORBIDDEN, "setup password not required")
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = resolve_client_ip(request)
     try:
         server.wizard_tokens.record_attempt(client_ip)
     except RateLimited:
@@ -457,6 +473,7 @@ async def initial_admin(
     On the desktop shell, the same call may add the ``local`` account when
     other users already exist. Any other username stays refused.
     """
+    _reject_ha_wizard()
     um = server.user_manager
     existing = um is not None and um.count() != 0
     if existing and (
@@ -538,6 +555,7 @@ async def finish(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     """Apply optional provider draft, bootstrap default ``main`` agent, clear wizard token."""
+    _reject_ha_wizard()
     _enforce_wizard_token_phase(request, server)
     require_database(server)
     assert server.user_manager is not None

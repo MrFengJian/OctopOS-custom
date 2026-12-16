@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from octop.infra.db.lease import unix_now_sql
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import (
     DbRow,
@@ -303,46 +304,79 @@ class LightAppScheduleRepo:
             )
         return self.get(schedule_id)
 
+    def _lease_now(self, now: int | None) -> tuple[str, tuple[int, ...]]:
+        """SQL clock expression for lease arithmetic.
+
+        PostgreSQL always evaluates the database clock so replicas with skewed
+        clocks cannot steal each other's leases. SQLite is single-writer; an
+        explicit ``now`` is kept for deterministic tests.
+        """
+        if self._db.dialect == "postgresql" or now is None:
+            return unix_now_sql(self._db.dialect), ()
+        return "?", (int(now),)
+
     def claim(
         self,
         schedule_id: str,
         *,
-        now: int,
+        now: int | None = None,
         lease_seconds: int,
         due_only: bool = True,
     ) -> int | None:
         """Take the lease for one run; returns its expiry or None if not claimable."""
-        lease_until = now + max(1, lease_seconds)
+        now_expr, now_params = self._lease_now(now)
+        seconds = max(1, int(lease_seconds))
         sql = (
-            "UPDATE light_app_schedules SET lease_until = ?, updated_at = ? "
+            f"UPDATE light_app_schedules SET lease_until = {now_expr} + ?, "
+            f"updated_at = {now_expr} "
             "WHERE schedule_id = ? AND enabled = 1 "
-            "AND (lease_until IS NULL OR lease_until <= ?)"
+            f"AND (lease_until IS NULL OR lease_until <= {now_expr})"
         )
-        params: list[Any] = [lease_until, now, schedule_id, now]
+        params: list[Any] = [
+            *now_params,
+            seconds,
+            *now_params,
+            schedule_id,
+            *now_params,
+        ]
         if due_only:
-            sql += " AND next_run_at <= ?"
-            params.append(now)
+            sql += f" AND next_run_at <= {now_expr}"
+            params.extend(now_params)
         with self._db.transaction() as conn:
             cursor = conn.execute(sql, tuple(params))
-        return lease_until if int(cursor.rowcount) > 0 else None
+            if int(cursor.rowcount) == 0:
+                return None
+            row = conn.execute(
+                "SELECT lease_until FROM light_app_schedules WHERE schedule_id = ?",
+                (schedule_id,),
+            ).fetchone()
+        return int(row["lease_until"]) if row is not None else None
 
     def heartbeat(
         self,
         schedule_id: str,
         *,
         lease_until: int,
-        now: int,
+        now: int | None = None,
         lease_seconds: int,
     ) -> int | None:
         """Extend a held lease; None means the lease was lost."""
-        renewed = now + max(1, lease_seconds)
+        now_expr, now_params = self._lease_now(now)
+        seconds = max(1, int(lease_seconds))
         with self._db.transaction() as conn:
             cursor = conn.execute(
-                "UPDATE light_app_schedules SET lease_until = ?, updated_at = ? "
+                f"UPDATE light_app_schedules SET lease_until = {now_expr} + ?, "
+                f"updated_at = {now_expr} "
                 "WHERE schedule_id = ? AND lease_until = ?",
-                (renewed, now, schedule_id, lease_until),
+                (*now_params, seconds, *now_params, schedule_id, lease_until),
             )
-        return renewed if int(cursor.rowcount) > 0 else None
+            if int(cursor.rowcount) == 0:
+                return None
+            row = conn.execute(
+                "SELECT lease_until FROM light_app_schedules WHERE schedule_id = ?",
+                (schedule_id,),
+            ).fetchone()
+        return int(row["lease_until"]) if row is not None else None
 
     def release(self, schedule_id: str, *, lease_until: int) -> bool:
         """Give the lease back without changing run state."""

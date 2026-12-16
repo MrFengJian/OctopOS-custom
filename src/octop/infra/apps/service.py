@@ -36,6 +36,7 @@ import httpx
 from octop_harness.backends import BackendWorkspace
 from octop_harness.security.ssrf import validate_agent_fetch_url
 
+from octop.infra.app_data_limits import MAX_CSV_BYTES, MAX_ROWS
 from octop.infra.apps import access as app_access
 from octop.infra.apps import aggregate as app_aggregate
 from octop.infra.apps import capabilities as app_capabilities
@@ -47,11 +48,9 @@ from octop.infra.apps.models import (
     MAIN_TABLE_KEY,
     MAX_APPS_PER_OWNER,
     MAX_COLLABORATORS,
-    MAX_CSV_BYTES,
     MAX_GUESTS,
     MAX_LABEL_LEN,
     MAX_ROW_READ,
-    MAX_ROWS,
     MAX_TABLES_PER_APP,
     PII_MASK,
     TABLE_KEY_RE,
@@ -93,6 +92,7 @@ from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentia
 from octop.infra.connectors.gateway.adapters.douban import COVER_URL_PREFIXES
 from octop.infra.connectors.gateway.adapters.http_extract import normalize_request_headers
 from octop.infra.connectors.gateway.registry import mcp_tools_for_kind
+from octop.infra.db.locks import app_ops_lock
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_access import (
     APP_ACCESS_APPROVED,
@@ -2083,7 +2083,10 @@ class AppService:
         """
         if row.storage_version >= 2:
             return True
-        async with _lock_for(row.app_id):
+        async with (
+            _lock_for(row.app_id),
+            app_ops_lock(self._app_repo.db, row.app_id, scope="migrate"),
+        ):
             current = self._app_repo.get(row.app_id)
             if current is None:
                 raise OctopError.localized(ErrorCode.APP_NOT_FOUND)
@@ -2866,36 +2869,56 @@ class AppService:
             clean[str(name)] = clean_config
         return clean
 
-    def _emit_row_event(
+    def _emit_row_event_conn(
         self,
+        conn: Any,
         row: AppRecord,
         key: str,
+        rules: Mapping[str, Any],
         trigger: str,
         row_id: str,
         values: Mapping[str, str],
-    ) -> None:
-        """Append an inbox event for a configured on_create/on_update trigger."""
+    ) -> bool:
+        """Insert a configured trigger event in the caller's locked transaction."""
         if self._event_repo is None:
-            return
-        rules = self.table_rules(row, key)
+            return False
         triggers = rules.get("triggers")
         if not isinstance(triggers, Mapping):
-            return
+            return False
         config = triggers.get(trigger)
         if not isinstance(config, Mapping):
-            return
+            return False
         when = config.get("when")
         if isinstance(when, Mapping):
             field = str(when.get("field") or "")
             if field and str(values.get(field, "")) != str(when.get("equals") or ""):
-                return
-        event_type = str(config.get("event_type") or f"row.{trigger.removeprefix('on_')}")
-        self.append_event(
-            row,
+                return False
+        event_type = str(config.get("event_type") or f"row.{trigger.removeprefix('on_')}").strip()[
+            :100
+        ]
+        if not event_type:
+            return False
+        payload = {"table": key, "row_id": row_id}
+        raw = json.dumps(payload, ensure_ascii=False)
+        if len(raw.encode("utf-8")) > APP_EVENT_MAX_PAYLOAD_BYTES:
+            raise _invalid(ErrorCode.APP_SOURCE_INVALID, "event payload exceeds 64 KB")
+        self._event_repo.create_in_conn(
+            conn,
+            app_id=row.app_id,
             event_type=event_type,
-            payload={"table": key, "row_id": row_id},
             source="trigger",
-            summary=f"{trigger} {key}",
+            summary=f"{trigger} {key}"[:500],
+            payload=payload,
+        )
+        return True
+
+    def _prune_events(self, app_id: str) -> None:
+        if self._event_repo is None:
+            return
+        self._event_repo.prune(
+            app_id,
+            before=int(time.time()) - APP_EVENT_RETENTION_SECONDS,
+            keep=APP_EVENT_KEEP,
         )
 
     def _check_transition(
@@ -2972,6 +2995,47 @@ class AppService:
             cache[table_key] = ids
         return ids
 
+    async def _reference_id_sets(
+        self,
+        current: AppRecord,
+        schema: Schema,
+    ) -> dict[str, set[str]]:
+        """Prefetch reference target id sets before entering a write transaction."""
+        ids: dict[str, set[str]] = {}
+        ref_columns = self._reference_columns(schema)
+        if not ref_columns:
+            return ids
+        ws = await self._workspace(current.agent_id)
+        for column in ref_columns:
+            target_key = column.ref_table or ""
+            if target_key in ids:
+                continue
+            # Raises APP_SCHEMA_INVALID when the target table no longer exists.
+            await self._read_schema(ws, current.app_id, target_key)
+            ids[target_key] = await self._reference_ids(current, target_key)
+        return ids
+
+    @staticmethod
+    def _validate_reference_sets(
+        schema: Schema,
+        values: Mapping[str, str],
+        ref_ids: Mapping[str, set[str]],
+    ) -> None:
+        for column in AppService._reference_columns(schema):
+            value = str(values.get(column.name) or "").strip()
+            if not value:
+                continue
+            target_key = column.ref_table or ""
+            ids = ref_ids.get(target_key)
+            if ids is None or value not in ids:
+                raise _invalid(
+                    ErrorCode.APP_ROW_INVALID,
+                    f"column {column.name!r} references a missing row in table {target_key!r}",
+                    column=column.name,
+                    ref_table=target_key,
+                    row_id=value,
+                )
+
     async def _validate_references(
         self,
         current: AppRecord,
@@ -3002,6 +3066,21 @@ class AppService:
                     ref_table=target_key,
                     row_id=value,
                 )
+
+    async def _inbound_reference_columns(
+        self,
+        current: AppRecord,
+        target_table: str,
+    ) -> list[tuple[str, str]]:
+        """(table_key, column) pairs that may reference *target_table*."""
+        ws = await self._workspace(current.agent_id)
+        columns: list[tuple[str, str]] = []
+        for table_view in self.list_tables(current):
+            schema = await self._read_schema(ws, current.app_id, table_view.table_key)
+            for column in self._reference_columns(schema):
+                if column.ref_table == target_table:
+                    columns.append((table_view.table_key, column.name))
+        return columns
 
     async def _inbound_references(
         self,
@@ -3766,6 +3845,18 @@ class AppService:
                         f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
                         limit=MAX_CSV_BYTES,
                     )
+                rules = self.table_rules(current, key) if self._event_repo is not None else {}
+                emitted = False
+
+                def on_write(
+                    conn: Any, written_row_id: str, written_values: dict[str, str]
+                ) -> None:
+                    nonlocal emitted
+                    if self._emit_row_event_conn(
+                        conn, current, key, rules, "on_create", written_row_id, written_values
+                    ):
+                        emitted = True
+
                 index, stored = self._app_repo.append_data_row(
                     current.app_id,
                     key,
@@ -3776,8 +3867,10 @@ class AppService:
                     client_request_id=client_request_id,
                     created_by=created_by,
                     row_owner_user_id=row_owner_user_id,
+                    on_write=on_write,
                 )
-                self._emit_row_event(current, key, "on_create", stored.row_id, stored.values)
+                if emitted:
+                    self._prune_events(current.app_id)
                 await self._after_write(ws, current.app_id)
                 return index, stored
             if scope == "user":
@@ -3852,7 +3945,17 @@ class AppService:
         schema_file, _data_file = table_file_names(key)
         schema_text = schema.to_json()
         await self._write_atomic(ws, app_id, {schema_file: schema_text})
-        self._app_repo.set_table_schema(app_id, key, schema_text, schema.version)
+        if not self._app_repo.set_table_schema(
+            app_id,
+            key,
+            schema_text,
+            schema.version,
+            expected_version=schema.version,
+        ):
+            raise OctopError(
+                ErrorCode.APP_CONFLICT,
+                "schema changed since it was read; refresh and retry",
+            )
 
     async def save_import_file(self, row: AppRecord, *, filename: str, data: bytes) -> str:
         """Store an uploaded import file under ``inbound/imports/`` in the workspace."""
@@ -5429,107 +5532,34 @@ class AppService:
                     )
                 if pii_changed:
                     await self._persist_schema(ws, current.app_id, key, schema)
-                updated_count = 0
-                duplicate_count = 0
-                if mode == IMPORT_MODE_REPLACE:
-                    self._app_repo.replace_data_rows(
-                        current.app_id,
-                        key,
-                        imported_rows,
-                        source=source,
-                        created_by=owner_id,
-                        row_owner_user_id=owner_override,
-                        history_actor=history_actor,
-                    )
-                elif upsert_key:
-                    for index, item in enumerate(imported_rows):
-                        key_values = [item.get(name, "") for name in upsert_key]
-                        if any(value == "" for value in key_values):
-                            client_request_id = (
-                                f"{client_request_id_prefix}:{index}"
-                                if client_request_id_prefix
-                                else None
-                            )
-                            if (
-                                client_request_id is not None
-                                and self._app_repo.find_data_row_by_client_request_id(
-                                    current.app_id, client_request_id
-                                )
-                                is not None
-                            ):
-                                duplicate_count += 1
-                                continue
-                            self._app_repo.append_data_row(
-                                current.app_id,
-                                key,
-                                item,
-                                source=source,
-                                client_request_id=client_request_id,
-                                created_by=owner_id,
-                                row_owner_user_id=owner_override,
-                            )
-                            continue
-                        source_key = "|".join(key_values)
-                        existing_row = self._app_repo.find_data_row_by_source(
-                            current.app_id,
-                            key,
-                            source,
-                            source_key,
+                on_before_update = (
+                    (
+                        lambda existing_row, item: self._check_transition(
+                            current, key, existing_row.values, item
                         )
-                        if existing_row is None:
-                            self._app_repo.append_data_row(
-                                current.app_id,
-                                key,
-                                item,
-                                source=source,
-                                source_id=source,
-                                source_key=source_key,
-                                created_by=owner_id,
-                                row_owner_user_id=owner_override,
-                            )
-                        else:
-                            self._check_transition(current, key, existing_row.values, item)
-                            self._app_repo.update_data_row(
-                                current.app_id,
-                                existing_row.row_id,
-                                item,
-                                history_actor=history_actor,
-                                history_source=source,
-                            )
-                            updated_count += 1
-                elif client_request_id_prefix:
-                    # Event imports carry a stable prefix so a retried delivery
-                    # does not append the same records twice.
-                    for index, item in enumerate(imported_rows):
-                        client_request_id = f"{client_request_id_prefix}:{index}"
-                        if (
-                            self._app_repo.find_data_row_by_client_request_id(
-                                current.app_id, client_request_id
-                            )
-                            is not None
-                        ):
-                            duplicate_count += 1
-                            continue
-                        self._app_repo.append_data_row(
-                            current.app_id,
-                            key,
-                            item,
-                            source=source,
-                            client_request_id=client_request_id,
-                            created_by=owner_id,
-                            row_owner_user_id=owner_override,
-                        )
-                else:
-                    self._app_repo.append_data_rows(
-                        current.app_id,
-                        key,
-                        imported_rows,
-                        created_by=owner_id,
-                        row_owner_user_id=owner_override,
                     )
+                    if upsert_key
+                    else None
+                )
+                # One repo transaction: limits, writes and stats commit or roll
+                # back together, and the per-app lock serializes other replicas.
+                imported_count, updated_count, _duplicate_count = self._app_repo.import_rows(
+                    current.app_id,
+                    key,
+                    imported_rows,
+                    mode=mode,
+                    upsert_key=upsert_key or None,
+                    client_request_id_prefix=client_request_id_prefix,
+                    source=source,
+                    created_by=owner_id,
+                    row_owner_user_id=owner_override,
+                    history_actor=history_actor,
+                    history_source=source,
+                    on_before_update=on_before_update,
+                )
                 await self._after_write(ws, current.app_id)
                 return ImportResult(
-                    imported=len(imported_rows) - updated_count - duplicate_count,
+                    imported=imported_count,
                     skipped=len(clean) - len(imported_rows),
                     errors=errors,
                     warnings=warnings,
@@ -5667,20 +5697,34 @@ class AppService:
                     f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
                     limit=MAX_CSV_BYTES,
                 )
+            rules = self.table_rules(current, key) if self._event_repo is not None else {}
+            emitted = False
+
+            def on_write(conn: Any, written_row_id: str, written_values: dict[str, str]) -> None:
+                nonlocal emitted
+                if self._emit_row_event_conn(
+                    conn, current, key, rules, "on_update", written_row_id, written_values
+                ):
+                    emitted = True
+
             updated = self._app_repo.update_data_row(
                 current.app_id,
                 row_id,
                 normalized,
-                expected_version=expected_version,
+                expected_version=(
+                    expected_version if expected_version is not None else existing_row.version
+                ),
                 history_actor=_history_actor(actor_user_id),
                 history_source=source,
+                on_write=on_write,
             )
             if updated is None:
                 raise OctopError(
                     ErrorCode.APP_CONFLICT,
                     "row changed since it was read; refresh and retry",
                 )
-            self._emit_row_event(current, key, "on_update", updated.row_id, updated.values)
+            if emitted:
+                self._prune_events(current.app_id)
             await self._after_write(ws, current.app_id)
             return {
                 "row_id": updated.row_id,
@@ -5714,20 +5758,18 @@ class AppService:
             )
             if owner_filter is not None and app_access.row_owner_id(existing_row) != owner_filter:
                 raise _invalid(ErrorCode.APP_ROW_NOT_FOUND, f"row not found: {row_id}")
-            inbound = await self._inbound_references(current, existing_row.table_key, {row_id})
-            if inbound:
-                table_key, column_name, _value = inbound[0]
-                raise OctopError(
-                    ErrorCode.APP_ROW_IN_USE,
-                    f"row is referenced by {table_key}.{column_name}; remove those references first",
-                    details={"table": table_key, "column": column_name},
-                )
+            reference_columns = await self._inbound_reference_columns(
+                current, existing_row.table_key
+            )
             if not self._app_repo.delete_data_row(
                 current.app_id,
                 row_id,
-                expected_version=expected_version,
+                expected_version=(
+                    expected_version if expected_version is not None else existing_row.version
+                ),
                 history_actor=_history_actor(actor_user_id),
                 history_source=source,
+                reference_columns=reference_columns,
             ):
                 raise OctopError(
                     ErrorCode.APP_CONFLICT,
@@ -9964,65 +10006,68 @@ class AppService:
 
         Raises on failure after recording ``last_status='error'`` and
         re-scheduling (exponential backoff) so the auto-sync scheduler and
-        manual triggers share the same bookkeeping.
+        manual triggers share the same bookkeeping. When another replica is
+        already running a source for this app, raises ``APP_BUSY`` without
+        recording a failed run.
         """
         item = self._app_repo.get_source(row.app_id, source_id)
         if item is None:
             raise OctopError.localized(ErrorCode.APP_NOT_FOUND)
-        run_at = int(self._clock())
-        try:
-            params = json.loads(item.params_json)
-            if not isinstance(params, dict):
-                params = {}
-            raw_upsert = params.get("upsert_key")
-            upsert_key = (
-                [str(value) for value in raw_upsert]
-                if isinstance(raw_upsert, list) and raw_upsert
-                else None
+        async with app_ops_lock(self._app_repo.db, row.app_id):
+            run_at = int(self._clock())
+            try:
+                params = json.loads(item.params_json)
+                if not isinstance(params, dict):
+                    params = {}
+                raw_upsert = params.get("upsert_key")
+                upsert_key = (
+                    [str(value) for value in raw_upsert]
+                    if isinstance(raw_upsert, list) and raw_upsert
+                    else None
+                )
+                include_pii = params.get("include_pii") is True
+                if item.kind == SOURCE_KIND_WORKSPACE_FILE:
+                    result = await self.import_from_file(
+                        row,
+                        path=str(params.get("path") or ""),
+                        table=item.table_key,
+                        mode=item.mode,
+                        mapping=json.loads(item.mapping_json),
+                        upsert_key=upsert_key,
+                        include_pii=include_pii,
+                        created_by=item.created_by,
+                        idempotency_source=item.source_id,
+                        record_history=False,
+                    )
+                elif item.kind == SOURCE_KIND_EXTERNAL:
+                    result = await self._run_external_source(
+                        row,
+                        item,
+                        params,
+                        upsert_key=upsert_key,
+                        include_pii=include_pii,
+                        idempotency_source=item.source_id,
+                        record_history=False,
+                    )
+                else:
+                    raise _invalid(
+                        ErrorCode.APP_SOURCE_INVALID,
+                        f"invalid source kind: {item.kind!r}",
+                    )
+            except OctopError as exc:
+                self._record_run(item, status=SOURCE_STATUS_ERROR, run_at=run_at, error=exc.message)
+                raise
+            except Exception as exc:
+                self._record_run(item, status=SOURCE_STATUS_ERROR, run_at=run_at, error=str(exc))
+                raise _invalid(ErrorCode.APP_SOURCE_INVALID, f"source run failed: {exc}") from exc
+            self._record_run(
+                item,
+                status=SOURCE_STATUS_OK,
+                run_at=run_at,
+                error="",
+                row_count=result.imported,
             )
-            include_pii = params.get("include_pii") is True
-            if item.kind == SOURCE_KIND_WORKSPACE_FILE:
-                result = await self.import_from_file(
-                    row,
-                    path=str(params.get("path") or ""),
-                    table=item.table_key,
-                    mode=item.mode,
-                    mapping=json.loads(item.mapping_json),
-                    upsert_key=upsert_key,
-                    include_pii=include_pii,
-                    created_by=item.created_by,
-                    idempotency_source=item.source_id,
-                    record_history=False,
-                )
-            elif item.kind == SOURCE_KIND_EXTERNAL:
-                result = await self._run_external_source(
-                    row,
-                    item,
-                    params,
-                    upsert_key=upsert_key,
-                    include_pii=include_pii,
-                    idempotency_source=item.source_id,
-                    record_history=False,
-                )
-            else:
-                raise _invalid(
-                    ErrorCode.APP_SOURCE_INVALID,
-                    f"invalid source kind: {item.kind!r}",
-                )
-        except OctopError as exc:
-            self._record_run(item, status=SOURCE_STATUS_ERROR, run_at=run_at, error=exc.message)
-            raise
-        except Exception as exc:
-            self._record_run(item, status=SOURCE_STATUS_ERROR, run_at=run_at, error=str(exc))
-            raise _invalid(ErrorCode.APP_SOURCE_INVALID, f"source run failed: {exc}") from exc
-        self._record_run(
-            item,
-            status=SOURCE_STATUS_OK,
-            run_at=run_at,
-            error="",
-            row_count=result.imported,
-        )
-        return result
+            return result
 
     def _record_run(
         self,
@@ -10305,12 +10350,17 @@ class AppService:
                         ErrorCode.APP_SCHEMA_INVALID,
                         "new columns cannot be required while the app already has rows",
                     )
-                self._app_repo.set_table_schema(
+                if not self._app_repo.set_table_schema(
                     current.app_id,
                     key,
                     new_schema.to_json(),
                     new_schema.version,
-                )
+                    expected_version=schema.version,
+                ):
+                    raise OctopError(
+                        ErrorCode.APP_CONFLICT,
+                        "schema changed since it was read; refresh and retry",
+                    )
                 self._app_repo.touch(current.app_id)
                 schema_file, _ = table_file_names(key)
                 try:
@@ -10438,40 +10488,40 @@ class AppService:
                 )
             new_schema = Schema(columns=tuple(new_columns), version=schema.version + 1)
             errors: list[str] = []
-            reference_cache: dict[str, set[str]] = {}
             if current.storage_version >= 2:
-                rewritten: list[tuple[str, dict[str, str]]] = []
-                for data_row in self._app_repo.list_all_data_rows(current.app_id, key):
-                    values = {
-                        clean_renames.get(name, name): value
-                        for name, value in data_row.values.items()
-                        if name not in clean_drops
-                    }
-                    try:
-                        normalized = validate_row(new_schema, values)
-                        await self._validate_references(
-                            current,
-                            new_schema,
-                            normalized,
-                            cache=reference_cache,
+                ref_ids = await self._reference_id_sets(current, new_schema)
+
+                def transform(data_rows: list[Any]) -> list[tuple[str, dict[str, str]]]:
+                    rewritten: list[tuple[str, dict[str, str]]] = []
+                    for data_row in data_rows:
+                        values = {
+                            clean_renames.get(name, name): value
+                            for name, value in data_row.values.items()
+                            if name not in clean_drops
+                        }
+                        try:
+                            normalized = validate_row(new_schema, values)
+                            self._validate_reference_sets(new_schema, normalized, ref_ids)
+                            rewritten.append((data_row.row_id, normalized))
+                        except OctopError as exc:
+                            if len(errors) < MAX_IMPORT_ERRORS:
+                                errors.append(f"row {data_row.row_id}: {exc.message}")
+                    if errors:
+                        raise _invalid(
+                            ErrorCode.APP_ROW_INVALID,
+                            "schema change rejected; existing rows do not fit the new schema",
+                            errors=errors,
                         )
-                        rewritten.append((data_row.row_id, normalized))
-                    except OctopError as exc:
-                        if len(errors) < MAX_IMPORT_ERRORS:
-                            errors.append(f"row {data_row.row_id}: {exc.message}")
-                if errors:
-                    raise _invalid(
-                        ErrorCode.APP_ROW_INVALID,
-                        "schema change rejected; existing rows do not fit the new schema",
-                        errors=errors,
-                    )
-                self._app_repo.set_table_schema(
+                    return rewritten
+
+                self._app_repo.apply_schema_change(
                     current.app_id,
                     key,
-                    new_schema.to_json(),
-                    new_schema.version,
+                    expected_version=schema.version,
+                    new_schema_json=new_schema.to_json(),
+                    new_version=new_schema.version,
+                    transform=transform,
                 )
-                self._app_repo.rewrite_data_rows(current.app_id, key, rewritten)
             else:
                 rows = await self._read_rows_file(ws, current.app_id, schema, key)
                 rewritten_rows: list[dict[str, str]] = []

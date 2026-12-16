@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from octop.config import load_config
+from octop.infra.ha import ha_enabled
 from octop.infra.setup.tls.manager import get_tls_manager
 from octop.infra.setup.tls.modes import is_renewal_mode
 from octop.infra.utils.paths import PathLayout
@@ -41,6 +42,9 @@ def cert_expires_within_days(expires_at: str, *, days: int = RENEWAL_WINDOW_DAYS
 
 
 async def _auto_renew_job(paths: PathLayout) -> None:
+    if ha_enabled():
+        logger.info("TLS auto-renew disabled in HA mode; terminate TLS outside Octop")
+        return
     config = load_config(paths.config)
     if not is_renewal_mode(config):
         return
@@ -73,6 +77,9 @@ async def _auto_renew_job(paths: PathLayout) -> None:
 
 def install_auto_renewal_job(cron_manager: CronManager, *, paths: PathLayout) -> None:
     """Schedule a daily job to renew Let's Encrypt certs within the renewal window."""
+    if ha_enabled():
+        logger.info("TLS auto-renewal job not scheduled in HA mode")
+        return
     config = load_config(paths.config)
     if not is_renewal_mode(config):
         return

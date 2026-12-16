@@ -89,12 +89,16 @@ def effective_current_version(db: Any) -> int:
     return max(core, current_version(db))
 
 
+def max_discovered_version(dialect: str) -> int:
+    """Highest OctopOS fork migration known to this build for *dialect*."""
+    return max((version for version, _ in discover(MIGRATIONS_DIR, dialect)), default=0)
+
+
 def max_supported_version(dialect: str) -> int:
     """Highest version this build can migrate to (core or fork)."""
     from octop.infra.db.migrate import _max_discovered_version
 
-    fork = max((version for version, _ in discover(MIGRATIONS_DIR, dialect)), default=0)
-    return max(_max_discovered_version(dialect), fork)
+    return max(_max_discovered_version(dialect), max_discovered_version(dialect))
 
 
 def adopt_legacy_layout(db: Any) -> None:

@@ -19,6 +19,7 @@ from octop.i18n import tr
 from octop.infra.apps.task_types import get_task_type
 from octop.infra.apps.tasks import AppTaskCancelled, AppTaskService
 from octop.infra.apps.wiring import build_app_service
+from octop.infra.db.lease import RENEW_SECONDS
 from octop.infra.db.repos.app_tasks import (
     TASK_CANCELLED,
     TASK_FAILED,
@@ -26,6 +27,7 @@ from octop.infra.db.repos.app_tasks import (
     AppTaskRepo,
     AppTaskRow,
 )
+from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.notifications import create_notification
 from octop.infra.utils.locale import Locale, resolve_user_locale
 
@@ -37,7 +39,8 @@ logger = logging.getLogger(__name__)
 
 SCAN_SECONDS = 10
 LEASE_SECONDS = 300
-"""Lease is longer than every P1 task timeout; Tier 2 adds a heartbeat."""
+"""Lease is longer than every P1 task timeout; the runner heartbeats to renew it."""
+HEARTBEAT_SECONDS = RENEW_SECONDS
 
 MAX_PER_TICK = 5
 
@@ -126,8 +129,84 @@ class AppTaskRunner:
             return
         spec = get_task_type(task.task_type)
         timeout = spec.timeout_seconds if spec is not None else 60.0
+        current = {"lease": lease}
+        stop = asyncio.Event()
+        lease_lost = asyncio.Event()
+
+        def renew() -> None:
+            try:
+                renewed = self._task_repo.heartbeat(
+                    task.task_id,
+                    lease_until=current["lease"],
+                    now=int(self._clock()),
+                    lease_seconds=LEASE_SECONDS,
+                )
+            except Exception:
+                logger.warning("MiniApp AI task %s heartbeat failed", task.task_id, exc_info=True)
+                return
+            if renewed is None:
+                logger.warning("MiniApp AI task %s lost its lease while running", task.task_id)
+                lease_lost.set()
+                return
+            current["lease"] = renewed
+
+        async def heartbeat() -> None:
+            renew()
+            while not lease_lost.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=HEARTBEAT_SECONDS)
+                    return
+                except TimeoutError:
+                    renew()
+
+        beat = asyncio.create_task(heartbeat(), name=f"task-lease-{task.task_id}")
+        lost_wait = asyncio.create_task(lease_lost.wait(), name=f"task-lost-{task.task_id}")
+        action = asyncio.create_task(
+            asyncio.wait_for(self._service.execute(task), timeout=timeout),
+            name=f"task-action-{task.task_id}",
+        )
         try:
-            result = await asyncio.wait_for(self._service.execute(task), timeout=timeout)
+            done, _pending = await asyncio.wait(
+                {action, lost_wait}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if action in done:
+                await self._handle_action_done(
+                    task, action, timeout=timeout, lease=current["lease"]
+                )
+            elif lost_wait in done:
+                action.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await action
+                logger.warning(
+                    "MiniApp AI task %s (%s/%s) aborted after lease loss",
+                    task.task_id,
+                    task.app_id,
+                    task.task_type,
+                )
+        except asyncio.CancelledError:
+            action.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await action
+            raise
+        finally:
+            stop.set()
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat
+            lost_wait.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await lost_wait
+
+    async def _handle_action_done(
+        self,
+        task: AppTaskRow,
+        action: asyncio.Task[Any],
+        *,
+        timeout: float,
+        lease: int,
+    ) -> None:
+        try:
+            result = action.result()
         except AppTaskCancelled:
             self._finish(task, status=TASK_CANCELLED, lease=lease)
         except TimeoutError:
@@ -137,6 +216,24 @@ class AppTaskRunner:
                 lease=lease,
                 error=f"task timed out after {timeout:g}s",
             ):
+                await self._notify(task, TASK_FAILED)
+        except OctopError as exc:
+            if exc.code is ErrorCode.APP_BUSY:
+                released = self._task_repo.release(task.task_id, lease_until=lease)
+                logger.info(
+                    "MiniApp AI task %s deferred (APP_BUSY, released=%s)",
+                    task.task_id,
+                    released,
+                )
+                return
+            logger.warning(
+                "MiniApp AI task %s (%s/%s) failed",
+                task.task_id,
+                task.app_id,
+                task.task_type,
+                exc_info=True,
+            )
+            if self._finish(task, status=TASK_FAILED, lease=lease, error=str(exc)[:1_000]):
                 await self._notify(task, TASK_FAILED)
         except Exception as exc:
             logger.warning(

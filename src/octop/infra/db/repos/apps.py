@@ -8,12 +8,20 @@ and permission checks do not need to touch every agent workspace.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from octop.infra.app_data_limits import MAX_CSV_BYTES, MAX_ROWS
 from octop.infra.db.pool import DatabasePool
-from octop.infra.db.repos._base import DbRow, map_rows, now_ts, partial_updates
+from octop.infra.db.repos._base import (
+    DbRow,
+    lock_light_app,
+    map_rows,
+    now_ts,
+    partial_updates,
+)
+from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.ulid import new_short_id
 
 PERMISSION_VIEW = "view"
@@ -326,6 +334,10 @@ class LightAppRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
 
+    @property
+    def db(self) -> DatabasePool:
+        return self._db
+
     def allocate_id(self) -> str:
         for _ in range(16):
             app_id = f"app_{new_short_id(10)}"
@@ -443,6 +455,50 @@ class LightAppRepo:
 
     # ----- data rows (v2 storage) -----
 
+    @staticmethod
+    def _check_table_limits_conn(
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        *,
+        add_rows: int = 0,
+        add_bytes: int = 0,
+    ) -> None:
+        """Reject a write that would push the table past MAX_ROWS / MAX_CSV_BYTES."""
+        current = conn.execute(
+            "SELECT row_count, data_bytes FROM light_app_tables WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        ).fetchone()
+        if current is None:
+            return
+        if int(current["row_count"] or 0) + add_rows > MAX_ROWS:
+            raise OctopError(
+                ErrorCode.APP_LIMIT_EXCEEDED,
+                f"table has reached the {MAX_ROWS}-row limit",
+                details={"limit": MAX_ROWS},
+            )
+        if int(current["data_bytes"] or 0) + add_bytes > MAX_CSV_BYTES:
+            raise OctopError(
+                ErrorCode.APP_LIMIT_EXCEEDED,
+                f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
+                details={"limit": MAX_CSV_BYTES},
+            )
+
+    @staticmethod
+    def _check_absolute_limits(row_count: int, data_bytes: int) -> None:
+        if row_count > MAX_ROWS:
+            raise OctopError(
+                ErrorCode.APP_LIMIT_EXCEEDED,
+                f"table has reached the {MAX_ROWS}-row limit",
+                details={"limit": MAX_ROWS},
+            )
+        if data_bytes > MAX_CSV_BYTES:
+            raise OctopError(
+                ErrorCode.APP_LIMIT_EXCEEDED,
+                f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
+                details={"limit": MAX_CSV_BYTES},
+            )
+
     def append_data_row(
         self,
         app_id: str,
@@ -456,22 +512,30 @@ class LightAppRepo:
         created_by: int | None = None,
         row_owner_user_id: int | None = None,
         row_id: str | None = None,
+        on_write: Callable[[Any, str, dict[str, str]], None] | None = None,
     ) -> tuple[int, LightAppDataRow]:
         """Insert one row, or return the existing row for an idempotent retry."""
         ts = now_ts()
         payload = json.dumps(values, ensure_ascii=False)
+        payload_bytes = len(payload.encode("utf-8"))
         rid = row_id or f"row_{new_short_id(12)}"
         owner = row_owner_user_id if row_owner_user_id is not None else created_by
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
+
+            def written(row: LightAppDataRow) -> LightAppDataRow:
+                if on_write is not None:
+                    on_write(conn, row.row_id, row.values)
+                return row
+
             if client_request_id is not None:
                 existing = conn.execute(
                     "SELECT * FROM light_app_rows WHERE app_id = ? AND client_request_id = ?",
                     (app_id, client_request_id),
                 ).fetchone()
                 if existing is not None:
-                    return self._row_index(conn, app_id, table_key, int(existing["id"])), (
-                        LightAppDataRow.from_row(existing)
-                    )
+                    row = written(LightAppDataRow.from_row(existing))
+                    return self._row_index(conn, app_id, table_key, int(existing["id"])), row
             if source_id is not None and source_key is not None:
                 existing = conn.execute(
                     "SELECT * FROM light_app_rows WHERE app_id = ? AND table_key = ? "
@@ -479,32 +543,21 @@ class LightAppRepo:
                     (app_id, table_key, source_id, source_key),
                 ).fetchone()
                 if existing is not None:
-                    old_len = len(str(existing["values_json"]))
-                    conn.execute(
-                        "UPDATE light_app_rows SET values_json = ?, version = version + 1, "
-                        "updated_at = ? WHERE id = ?",
-                        (payload, ts, int(existing["id"])),
+                    idx, updated_row = self._update_source_key_row_conn(
+                        conn, app_id, table_key, existing, payload, ts
                     )
-                    self._adjust_table_stats(
-                        conn,
-                        app_id,
-                        table_key,
-                        row_delta=0,
-                        bytes_delta=len(payload) - old_len,
-                    )
-                    updated = conn.execute(
-                        "SELECT * FROM light_app_rows WHERE id = ?",
-                        (int(existing["id"]),),
-                    ).fetchone()
-                    index = self._row_index(conn, app_id, table_key, int(existing["id"]))
-                    return index, LightAppDataRow.from_row(updated)
+                    return idx, written(updated_row)
             index = self._row_index(conn, app_id, table_key, None)
-            conn.execute(
+            self._check_table_limits_conn(
+                conn, app_id, table_key, add_rows=1, add_bytes=payload_bytes
+            )
+            cursor = conn.execute(
                 "INSERT INTO light_app_rows("
                 "row_id, app_id, table_key, values_json, version, source, source_id, "
                 "source_key, client_request_id, created_by, row_owner_user_id, "
                 "created_at, updated_at"
-                ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT DO NOTHING",
                 (
                     rid,
                     app_id,
@@ -520,17 +573,78 @@ class LightAppRepo:
                     ts,
                 ),
             )
+            if not int(cursor.rowcount or 0):
+                # Bare DO NOTHING also swallows the global UNIQUE(row_id): only an
+                # idempotency-key match is a retry; anything else must fail loudly.
+                if client_request_id is not None:
+                    existing = conn.execute(
+                        "SELECT * FROM light_app_rows WHERE app_id = ? AND client_request_id = ?",
+                        (app_id, client_request_id),
+                    ).fetchone()
+                    if existing is not None:
+                        row = written(LightAppDataRow.from_row(existing))
+                        return self._row_index(conn, app_id, table_key, int(existing["id"])), row
+                if source_id is not None and source_key is not None:
+                    existing = conn.execute(
+                        "SELECT * FROM light_app_rows WHERE app_id = ? AND table_key = ? "
+                        "AND source_id = ? AND source_key = ?",
+                        (app_id, table_key, source_id, source_key),
+                    ).fetchone()
+                    if existing is not None:
+                        idx, updated_row = self._update_source_key_row_conn(
+                            conn, app_id, table_key, existing, payload, ts
+                        )
+                        return idx, written(updated_row)
+                raise RuntimeError(
+                    f"light app row insert conflicted without an idempotency match: {rid}"
+                )
             self._adjust_table_stats(
                 conn,
                 app_id,
                 table_key,
                 row_delta=1,
-                bytes_delta=len(payload),
+                bytes_delta=payload_bytes,
             )
-        row = self.get_data_row(app_id, rid)
-        if row is None:
-            raise RuntimeError(f"light app row insert failed: {rid}")
-        return index, row
+            stored = conn.execute(
+                "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
+                (app_id, rid),
+            ).fetchone()
+            if stored is None:
+                raise RuntimeError(f"light app row insert failed: {rid}")
+            return index, written(LightAppDataRow.from_row(stored))
+
+    def _update_source_key_row_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        existing: DbRow,
+        payload: str,
+        ts: int,
+    ) -> tuple[int, LightAppDataRow]:
+        old_bytes = len(str(existing["values_json"]).encode("utf-8"))
+        new_bytes = len(payload.encode("utf-8"))
+        self._check_table_limits_conn(
+            conn, app_id, table_key, add_rows=0, add_bytes=new_bytes - old_bytes
+        )
+        conn.execute(
+            "UPDATE light_app_rows SET values_json = ?, version = version + 1, "
+            "updated_at = ? WHERE id = ?",
+            (payload, ts, int(existing["id"])),
+        )
+        self._adjust_table_stats(
+            conn,
+            app_id,
+            table_key,
+            row_delta=0,
+            bytes_delta=new_bytes - old_bytes,
+        )
+        updated = conn.execute(
+            "SELECT * FROM light_app_rows WHERE id = ?",
+            (int(existing["id"]),),
+        ).fetchone()
+        index = self._row_index(conn, app_id, table_key, int(existing["id"]))
+        return index, LightAppDataRow.from_row(updated)
 
     def append_data_rows(
         self,
@@ -556,6 +670,10 @@ class LightAppRepo:
         payloads = [json.dumps(values, ensure_ascii=False) for values in rows]
         total_bytes = sum(len(payload.encode("utf-8")) for payload in payloads)
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
+            self._check_table_limits_conn(
+                conn, app_id, table_key, add_rows=len(rows), add_bytes=total_bytes
+            )
             for index, payload in enumerate(payloads):
                 conn.execute(
                     "INSERT INTO light_app_rows("
@@ -582,6 +700,203 @@ class LightAppRepo:
                 bytes_delta=total_bytes,
             )
         return len(rows)
+
+    def import_rows(
+        self,
+        app_id: str,
+        table_key: str,
+        rows: list[dict[str, str]],
+        *,
+        mode: str = "append",
+        upsert_key: Sequence[str] | None = None,
+        client_request_id_prefix: str | None = None,
+        source: str = "import",
+        created_by: int | None = None,
+        row_owner_user_id: int | None = None,
+        history_actor: str | None = None,
+        history_source: str = "",
+        on_before_update: Callable[[LightAppDataRow, dict[str, str]], None] | None = None,
+    ) -> tuple[int, int, int]:
+        """Write one validated import batch atomically under the per-app lock.
+
+        Returns ``(imported, updated, duplicate)``. Limits are checked in the
+        transaction, so exceeding a limit rolls the whole batch back.
+        """
+        ts = now_ts()
+        owner = row_owner_user_id if row_owner_user_id is not None else created_by
+        with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
+            if mode == "replace":
+                self._replace_data_rows_conn(
+                    conn,
+                    app_id,
+                    table_key,
+                    rows,
+                    source=source,
+                    created_by=created_by,
+                    row_owner_user_id=row_owner_user_id,
+                    history_actor=history_actor,
+                    ts=ts,
+                )
+                return len(rows), 0, 0
+
+            imported = updated = duplicate = 0
+
+            def insert_row(
+                item: dict[str, str],
+                *,
+                row_source: str,
+                source_key: str | None = None,
+                client_request_id: str | None = None,
+            ) -> None:
+                nonlocal imported
+                payload = json.dumps(item, ensure_ascii=False)
+                payload_bytes = len(payload.encode("utf-8"))
+                self._check_table_limits_conn(
+                    conn, app_id, table_key, add_rows=1, add_bytes=payload_bytes
+                )
+                conn.execute(
+                    "INSERT INTO light_app_rows("
+                    "row_id, app_id, table_key, values_json, version, source, source_id, "
+                    "source_key, client_request_id, created_by, row_owner_user_id, "
+                    "created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        f"row_{new_short_id(12)}",
+                        app_id,
+                        table_key,
+                        payload,
+                        row_source,
+                        row_source if source_key is not None else None,
+                        source_key,
+                        client_request_id,
+                        created_by,
+                        owner,
+                        ts,
+                        ts,
+                    ),
+                )
+                self._adjust_table_stats(
+                    conn, app_id, table_key, row_delta=1, bytes_delta=payload_bytes
+                )
+                imported += 1
+
+            if upsert_key:
+                for index, item in enumerate(rows):
+                    key_values = [item.get(name, "") for name in upsert_key]
+                    if any(value == "" for value in key_values):
+                        client_request_id = (
+                            f"{client_request_id_prefix}:{index}"
+                            if client_request_id_prefix
+                            else None
+                        )
+                        if client_request_id is not None:
+                            seen = conn.execute(
+                                "SELECT 1 FROM light_app_rows "
+                                "WHERE app_id = ? AND client_request_id = ?",
+                                (app_id, client_request_id),
+                            ).fetchone()
+                            if seen is not None:
+                                duplicate += 1
+                                continue
+                        insert_row(item, row_source=source, client_request_id=client_request_id)
+                        continue
+                    source_key = "|".join(key_values)
+                    existing = conn.execute(
+                        "SELECT * FROM light_app_rows WHERE app_id = ? AND table_key = ? "
+                        "AND source_id = ? AND source_key = ?",
+                        (app_id, table_key, source, source_key),
+                    ).fetchone()
+                    if existing is None:
+                        insert_row(item, row_source=source, source_key=source_key)
+                        continue
+                    existing_row = LightAppDataRow.from_row(existing)
+                    if on_before_update is not None:
+                        on_before_update(existing_row, item)
+                    payload = json.dumps(item, ensure_ascii=False)
+                    old_bytes = len(str(existing["values_json"]).encode("utf-8"))
+                    new_bytes = len(payload.encode("utf-8"))
+                    self._check_table_limits_conn(
+                        conn, app_id, table_key, add_rows=0, add_bytes=new_bytes - old_bytes
+                    )
+                    cursor = conn.execute(
+                        "UPDATE light_app_rows SET values_json = ?, version = version + 1, "
+                        "updated_at = ? WHERE app_id = ? AND row_id = ? AND version = ?",
+                        (
+                            payload,
+                            ts,
+                            app_id,
+                            str(existing["row_id"]),
+                            int(existing["version"]),
+                        ),
+                    )
+                    if cursor.rowcount == 0:
+                        raise OctopError(
+                            ErrorCode.APP_CONFLICT,
+                            "row changed since it was read; refresh and retry",
+                        )
+                    if history_actor is not None:
+                        self._insert_row_history_conn(
+                            conn,
+                            app_id=app_id,
+                            table_key=table_key,
+                            row_id=str(existing["row_id"]),
+                            version=int(existing["version"]) + 1,
+                            action="update",
+                            actor=history_actor,
+                            source=history_source,
+                            before_json=str(existing["values_json"]),
+                            after_json=payload,
+                            changed_at=ts,
+                        )
+                    self._adjust_table_stats(
+                        conn, app_id, table_key, row_delta=0, bytes_delta=new_bytes - old_bytes
+                    )
+                    updated += 1
+                return imported, updated, duplicate
+
+            if client_request_id_prefix:
+                for index, item in enumerate(rows):
+                    client_request_id = f"{client_request_id_prefix}:{index}"
+                    seen = conn.execute(
+                        "SELECT 1 FROM light_app_rows WHERE app_id = ? AND client_request_id = ?",
+                        (app_id, client_request_id),
+                    ).fetchone()
+                    if seen is not None:
+                        duplicate += 1
+                        continue
+                    insert_row(item, row_source=source, client_request_id=client_request_id)
+                return imported, updated, duplicate
+
+            # Plain append keeps the historical writer default ("manual").
+            total_bytes = sum(
+                len(json.dumps(item, ensure_ascii=False).encode("utf-8")) for item in rows
+            )
+            self._check_table_limits_conn(
+                conn, app_id, table_key, add_rows=len(rows), add_bytes=total_bytes
+            )
+            for item in rows:
+                conn.execute(
+                    "INSERT INTO light_app_rows("
+                    "row_id, app_id, table_key, values_json, version, source, "
+                    "created_by, row_owner_user_id, created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                    (
+                        f"row_{new_short_id(12)}",
+                        app_id,
+                        table_key,
+                        json.dumps(item, ensure_ascii=False),
+                        "manual",
+                        created_by,
+                        owner,
+                        ts,
+                        ts,
+                    ),
+                )
+            self._adjust_table_stats(
+                conn, app_id, table_key, row_delta=len(rows), bytes_delta=total_bytes
+            )
+            return len(rows), 0, 0
 
     def list_data_rows(
         self,
@@ -772,16 +1087,19 @@ class LightAppRepo:
         expected_version: int | None = None,
         history_actor: str | None = None,
         history_source: str = "",
+        on_write: Callable[[Any, str, dict[str, str]], None] | None = None,
     ) -> LightAppDataRow | None:
         """Update one row with an optional CAS check; None means stale/missing.
 
         ``history_actor`` is the ``user:<id>``/``_system`` label recorded in
         ``light_app_row_history``; omit it to skip history (migrations and
-        other non-user writes).
+        other non-user writes). ``on_write(conn, row_id, values)`` runs inside
+        the same locked transaction (used for same-transaction inbox triggers).
         """
         ts = now_ts()
         payload = json.dumps(values, ensure_ascii=False)
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
             existing = conn.execute(
                 "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
                 (app_id, row_id),
@@ -790,7 +1108,16 @@ class LightAppRepo:
                 return None
             if expected_version is not None and int(existing["version"]) != expected_version:
                 return None
-            old_len = len(str(existing["values_json"]))
+            old_bytes = len(str(existing["values_json"]).encode("utf-8"))
+            new_bytes = len(payload.encode("utf-8"))
+            table_key = str(existing["table_key"])
+            self._check_table_limits_conn(
+                conn,
+                app_id,
+                table_key,
+                add_rows=0,
+                add_bytes=new_bytes - old_bytes,
+            )
             cursor = conn.execute(
                 "UPDATE light_app_rows SET values_json = ?, version = version + 1, updated_at = ? "
                 "WHERE app_id = ? AND row_id = ? AND version = ?",
@@ -801,9 +1128,9 @@ class LightAppRepo:
             self._adjust_table_stats(
                 conn,
                 app_id,
-                str(existing["table_key"]),
+                table_key,
                 row_delta=0,
-                bytes_delta=len(payload) - old_len,
+                bytes_delta=new_bytes - old_bytes,
             )
             updated = conn.execute(
                 "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
@@ -823,7 +1150,10 @@ class LightAppRepo:
                     after_json=payload,
                     changed_at=ts,
                 )
-        return LightAppDataRow.from_row(updated)
+            result = LightAppDataRow.from_row(updated)
+            if on_write is not None:
+                on_write(conn, result.row_id, result.values)
+            return result
 
     def delete_data_row(
         self,
@@ -833,9 +1163,16 @@ class LightAppRepo:
         expected_version: int | None = None,
         history_actor: str | None = None,
         history_source: str = "",
+        reference_columns: Sequence[tuple[str, str]] | None = None,
     ) -> bool:
-        """Delete one row with an optional CAS check."""
+        """Delete one row with an optional CAS check.
+
+        ``reference_columns`` (table_key, column) pairs are checked inside the
+        locked transaction so a concurrent writer cannot add a reference
+        between the service's pre-check and the delete.
+        """
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
             existing = conn.execute(
                 "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
                 (app_id, row_id),
@@ -844,6 +1181,20 @@ class LightAppRepo:
                 return False
             if expected_version is not None and int(existing["version"]) != expected_version:
                 return False
+            for ref_table, ref_column in reference_columns or ():
+                expr = self._row_text_expr(ref_column)
+                hit = conn.execute(
+                    f"SELECT 1 FROM light_app_rows WHERE app_id = ? AND table_key = ? "
+                    f"AND TRIM(COALESCE({expr}, '')) = ? AND row_id <> ? LIMIT 1",
+                    (app_id, ref_table, row_id, row_id),
+                ).fetchone()
+                if hit is not None:
+                    raise OctopError(
+                        ErrorCode.APP_ROW_IN_USE,
+                        f"row is referenced by {ref_table}.{ref_column}; "
+                        "remove those references first",
+                        details={"table": ref_table, "column": ref_column},
+                    )
             cursor = conn.execute(
                 "DELETE FROM light_app_rows WHERE app_id = ? AND row_id = ? AND version = ?",
                 (app_id, row_id, int(existing["version"])),
@@ -855,7 +1206,7 @@ class LightAppRepo:
                 app_id,
                 str(existing["table_key"]),
                 row_delta=-1,
-                bytes_delta=-len(str(existing["values_json"])),
+                bytes_delta=-len(str(existing["values_json"]).encode("utf-8")),
             )
             if history_actor is not None:
                 self._insert_row_history_conn(
@@ -891,61 +1242,88 @@ class LightAppRepo:
         recorded individually: their ids/created_at/source are in the table.
         """
         ts = now_ts()
+        with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
+            return self._replace_data_rows_conn(
+                conn,
+                app_id,
+                table_key,
+                rows,
+                source=source,
+                created_by=created_by,
+                row_owner_user_id=row_owner_user_id,
+                history_actor=history_actor,
+                ts=ts,
+            )
+
+    def _replace_data_rows_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        rows: list[dict[str, str]],
+        *,
+        source: str,
+        created_by: int | None,
+        row_owner_user_id: int | None,
+        history_actor: str | None,
+        ts: int,
+    ) -> int:
         owner = row_owner_user_id if row_owner_user_id is not None else created_by
         payloads = [json.dumps(values, ensure_ascii=False) for values in rows]
         total_bytes = sum(len(payload.encode("utf-8")) for payload in payloads)
-        with self._db.transaction() as conn:
-            previous: list[DbRow] = []
-            if history_actor is not None:
-                previous = conn.execute(
-                    "SELECT row_id, values_json, version FROM light_app_rows "
-                    "WHERE app_id = ? AND table_key = ?",
-                    (app_id, table_key),
-                ).fetchall()
-            conn.execute(
-                "DELETE FROM light_app_rows WHERE app_id = ? AND table_key = ?",
-                (app_id, table_key),
-            )
-            for payload in payloads:
-                conn.execute(
-                    "INSERT INTO light_app_rows("
-                    "row_id, app_id, table_key, values_json, version, source, "
-                    "created_by, row_owner_user_id, created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
-                    (
-                        f"row_{new_short_id(12)}",
-                        app_id,
-                        table_key,
-                        payload,
-                        source,
-                        created_by,
-                        owner,
-                        ts,
-                        ts,
-                    ),
-                )
-            if history_actor is not None:
-                for old in previous:
-                    self._insert_row_history_conn(
-                        conn,
-                        app_id=app_id,
-                        table_key=table_key,
-                        row_id=str(old["row_id"]),
-                        version=int(old["version"]),
-                        action="replace",
-                        actor=history_actor,
-                        source=source,
-                        before_json=str(old["values_json"]),
-                        after_json=None,
-                        changed_at=ts,
-                    )
-            conn.execute(
-                "UPDATE light_app_tables SET row_count = ?, data_bytes = ?, "
-                "data_version = data_version + 1, updated_at = ? "
+        self._check_absolute_limits(len(rows), total_bytes)
+        previous: list[DbRow] = []
+        if history_actor is not None:
+            previous = conn.execute(
+                "SELECT row_id, values_json, version FROM light_app_rows "
                 "WHERE app_id = ? AND table_key = ?",
-                (len(rows), total_bytes, ts, app_id, table_key),
+                (app_id, table_key),
+            ).fetchall()
+        conn.execute(
+            "DELETE FROM light_app_rows WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        )
+        for payload in payloads:
+            conn.execute(
+                "INSERT INTO light_app_rows("
+                "row_id, app_id, table_key, values_json, version, source, "
+                "created_by, row_owner_user_id, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                (
+                    f"row_{new_short_id(12)}",
+                    app_id,
+                    table_key,
+                    payload,
+                    source,
+                    created_by,
+                    owner,
+                    ts,
+                    ts,
+                ),
             )
-            self._refresh_app_totals_conn(conn, app_id)
+        if history_actor is not None:
+            for old in previous:
+                self._insert_row_history_conn(
+                    conn,
+                    app_id=app_id,
+                    table_key=table_key,
+                    row_id=str(old["row_id"]),
+                    version=int(old["version"]),
+                    action="replace",
+                    actor=history_actor,
+                    source=source,
+                    before_json=str(old["values_json"]),
+                    after_json=None,
+                    changed_at=ts,
+                )
+        conn.execute(
+            "UPDATE light_app_tables SET row_count = ?, data_bytes = ?, "
+            "data_version = data_version + 1, updated_at = ? "
+            "WHERE app_id = ? AND table_key = ?",
+            (len(rows), total_bytes, ts, app_id, table_key),
+        )
+        self._refresh_app_totals_conn(conn, app_id)
         return len(rows)
 
     def rewrite_data_rows(
@@ -961,6 +1339,8 @@ class LightAppRepo:
         payloads = [(json.dumps(values, ensure_ascii=False), row_id) for row_id, values in rows]
         total_bytes = sum(len(payload.encode("utf-8")) for payload, _ in payloads)
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
+            self._check_absolute_limits(0, total_bytes)
             for payload, row_id in payloads:
                 conn.execute(
                     "UPDATE light_app_rows SET values_json = ?, version = version + 1, "
@@ -1051,6 +1431,7 @@ class LightAppRepo:
 
     def set_storage_version(self, app_id: str, version: int) -> None:
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
             conn.execute(
                 "UPDATE light_apps SET storage_version = ?, updated_at = ? WHERE app_id = ?",
                 (version, now_ts(), app_id),
@@ -1062,13 +1443,91 @@ class LightAppRepo:
         table_key: str,
         schema_json: str,
         schema_version: int,
-    ) -> None:
+        *,
+        expected_version: int | None = None,
+    ) -> bool:
+        """Store one table's schema; with expected_version, CAS against schema_version."""
         with self._db.transaction() as conn:
-            conn.execute(
+            lock_light_app(conn, self._db.dialect, app_id)
+            sql = (
                 "UPDATE light_app_tables SET schema_json = ?, schema_version = ?, updated_at = ? "
-                "WHERE app_id = ? AND table_key = ?",
-                (schema_json, schema_version, now_ts(), app_id, table_key),
+                "WHERE app_id = ? AND table_key = ?"
             )
+            params: list[object] = [
+                schema_json,
+                schema_version,
+                now_ts(),
+                app_id,
+                table_key,
+            ]
+            if expected_version is not None:
+                sql += " AND schema_version = ?"
+                params.append(expected_version)
+            cursor = conn.execute(sql, tuple(params))
+        return int(cursor.rowcount or 0) > 0
+
+    def apply_schema_change(
+        self,
+        app_id: str,
+        table_key: str,
+        *,
+        expected_version: int,
+        new_schema_json: str,
+        new_version: int,
+        transform: Callable[[list[LightAppDataRow]], list[tuple[str, dict[str, str]]]],
+    ) -> None:
+        """CAS the schema and rewrite every row in one locked transaction.
+
+        ``transform`` runs inside the transaction with rows re-read under the
+        lock and returns ``(row_id, normalized_values)`` pairs (or raises).
+        """
+        ts = now_ts()
+        with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
+            current = conn.execute(
+                "SELECT schema_version FROM light_app_tables WHERE app_id = ? AND table_key = ?",
+                (app_id, table_key),
+            ).fetchone()
+            if current is None or int(current["schema_version"] or 1) != int(expected_version):
+                raise OctopError(
+                    ErrorCode.APP_CONFLICT,
+                    "schema changed since it was read; refresh and retry",
+                )
+            rows = [
+                LightAppDataRow.from_row(row)
+                for row in conn.execute(
+                    "SELECT * FROM light_app_rows WHERE app_id = ? AND table_key = ? ORDER BY id",
+                    (app_id, table_key),
+                ).fetchall()
+            ]
+            rewritten = transform(rows)
+            payloads = [
+                (row_id, json.dumps(values, ensure_ascii=False)) for row_id, values in rewritten
+            ]
+            total_bytes = sum(len(payload.encode("utf-8")) for _, payload in payloads)
+            self._check_absolute_limits(len(payloads), total_bytes)
+            cursor = conn.execute(
+                "UPDATE light_app_tables SET schema_json = ?, schema_version = ?, updated_at = ? "
+                "WHERE app_id = ? AND table_key = ? AND schema_version = ?",
+                (new_schema_json, new_version, ts, app_id, table_key, int(expected_version)),
+            )
+            if int(cursor.rowcount or 0) == 0:
+                raise OctopError(
+                    ErrorCode.APP_CONFLICT,
+                    "schema changed since it was read; refresh and retry",
+                )
+            for row_id, payload in payloads:
+                conn.execute(
+                    "UPDATE light_app_rows SET values_json = ?, version = version + 1, "
+                    "updated_at = ? WHERE app_id = ? AND row_id = ?",
+                    (payload, ts, app_id, row_id),
+                )
+            conn.execute(
+                "UPDATE light_app_tables SET data_bytes = ?, data_version = data_version + 1, "
+                "updated_at = ? WHERE app_id = ? AND table_key = ?",
+                (total_bytes, ts, app_id, table_key),
+            )
+            self._refresh_app_totals_conn(conn, app_id)
 
     def get_table_schema(self, app_id: str, table_key: str) -> tuple[str, int] | None:
         with self._db.connect() as conn:
@@ -1105,18 +1564,21 @@ class LightAppRepo:
         row_delta: int,
         bytes_delta: int,
     ) -> None:
-        current = conn.execute(
-            "SELECT row_count, data_bytes FROM light_app_tables WHERE app_id = ? AND table_key = ?",
-            (app_id, table_key),
-        ).fetchone()
-        if current is None:
-            return
-        row_count = max(0, int(current["row_count"] or 0) + row_delta)
-        data_bytes = max(0, int(current["data_bytes"] or 0) + bytes_delta)
         conn.execute(
-            "UPDATE light_app_tables SET row_count = ?, data_bytes = ?, "
-            "data_version = data_version + 1, updated_at = ? WHERE app_id = ? AND table_key = ?",
-            (row_count, data_bytes, now_ts(), app_id, table_key),
+            "UPDATE light_app_tables SET "
+            "row_count = CASE WHEN row_count + ? < 0 THEN 0 ELSE row_count + ? END, "
+            "data_bytes = CASE WHEN data_bytes + ? < 0 THEN 0 ELSE data_bytes + ? END, "
+            "data_version = data_version + 1, updated_at = ? "
+            "WHERE app_id = ? AND table_key = ?",
+            (
+                row_delta,
+                row_delta,
+                bytes_delta,
+                bytes_delta,
+                now_ts(),
+                app_id,
+                table_key,
+            ),
         )
         LightAppRepo._refresh_app_totals_conn(conn, app_id)
 
@@ -1212,6 +1674,7 @@ class LightAppRepo:
 
     def delete(self, app_id: str) -> None:
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
             # An outbound webhook owns an internal event source. Deleting the
             # app cascades its webhook rows, but the source would outlive them
             # and linger in the external-events UI; deleting the source also
@@ -1391,6 +1854,7 @@ class LightAppRepo:
     ) -> LightAppTableRow:
         ts = now_ts()
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
             conn.execute(
                 "INSERT INTO light_app_tables("
                 "app_id, table_key, label, row_count, public_visible, row_scope, "
@@ -1464,6 +1928,7 @@ class LightAppRepo:
         data_bytes: int,
     ) -> None:
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
             conn.execute(
                 "UPDATE light_app_tables SET row_count = ?, data_bytes = ?, updated_at = ? "
                 "WHERE app_id = ? AND table_key = ?",
@@ -1473,6 +1938,7 @@ class LightAppRepo:
     def refresh_app_totals(self, app_id: str) -> None:
         """Recompute the denormalized ``light_apps`` totals from the table registry."""
         with self._db.transaction() as conn:
+            lock_light_app(conn, self._db.dialect, app_id)
             conn.execute(
                 "UPDATE light_apps SET "
                 "row_count = (SELECT COALESCE(SUM(row_count), 0) "

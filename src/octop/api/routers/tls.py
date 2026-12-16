@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from octop.api.deps import get_server, require_permission
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.ha import ha_enabled
 from octop.infra.setup.tls.manager import get_tls_manager
 from octop.infra.setup.tls.modes import is_issue_eligible, validate_issue_domain
 from octop.infra.setup.tls.preflight import PreflightResult
@@ -52,6 +53,16 @@ def _preflight_response(result: PreflightResult) -> PreflightResponse:
     )
 
 
+def _reject_ha_tls() -> None:
+    if ha_enabled():
+        raise OctopError(
+            ErrorCode.TLS_NOT_ELIGIBLE,
+            "built-in ACME is disabled in HA mode; terminate TLS outside Octop "
+            "(Ingress or load balancer)",
+            status=409,
+        )
+
+
 @router.get("/status", summary="TLS and issuance task status")
 async def tls_status(
     _: Any = Depends(require_permission("tls")),
@@ -70,6 +81,7 @@ async def tls_preflight(
     _: Any = Depends(require_permission("tls")),
     server: Any = Depends(get_server),
 ) -> PreflightResponse:
+    _reject_ha_tls()
     assert server.services is not None
     locale = resolve_request_locale(request)
     mgr = get_tls_manager()
@@ -84,6 +96,7 @@ async def tls_issue(
     _: Any = Depends(require_permission("tls")),
     server: Any = Depends(get_server),
 ) -> PreflightResponse:
+    _reject_ha_tls()
     assert server.services is not None
     cfg = server.services.config
     locale = resolve_request_locale(request)

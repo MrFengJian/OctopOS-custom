@@ -35,16 +35,12 @@ class SecretRepo:
         if existing is not None:
             return existing
         value = factory()
-        with self._db.transaction() as conn:
-            # Check again inside transaction to avoid race
-            r = conn.execute("SELECT v FROM secrets WHERE k = ?", (k,)).fetchone()
-            if r is not None:
-                return bytes(r["v"])
-            conn.execute(
-                "INSERT INTO secrets(k, v, created_at) VALUES (?, ?, ?)",
-                (k, value, now_ts()),
-            )
-        return value
+        # A plain INSERT after SELECT loses the race between replicas starting at
+        # the same time (the second INSERT hits the primary key). Insert-if-absent
+        # and return the winner's value so every replica derives the same key.
+        self.put_if_absent(k, value)
+        stored = self.get(k)
+        return stored if stored is not None else value
 
     def put(self, k: str, value: bytes) -> None:
         with self._db.transaction() as conn:
