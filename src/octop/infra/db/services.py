@@ -50,6 +50,7 @@ from octop.infra.db.repos.external_events import ExternalEventRepo
 from octop.infra.db.repos.external_sources import ExternalSourceRepo
 from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
 from octop.infra.db.repos.goal_deliverables import GoalDeliverableRepo
+from octop.infra.db.repos.hitl import HitlPendingRepo as TeamHitlPendingRepo
 from octop.infra.db.repos.hitl_pending import HitlPendingRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
@@ -150,7 +151,7 @@ class RepoBundle:
     team_wait_repo: TeamWaitRepo
     team_task_deps_repo: TeamTaskDepsRepo
     team_task_review_repo: TeamTaskReviewRepo
-    hitl_repo: HitlPendingRepo
+    hitl_repo: TeamHitlPendingRepo
     external_source_repo: ExternalSourceRepo
     external_subscription_repo: ExternalSubscriptionRepo
     external_event_repo: ExternalEventRepo
@@ -228,7 +229,7 @@ class RepoBundle:
             team_wait_repo=TeamWaitRepo(db),
             team_task_deps_repo=TeamTaskDepsRepo(db),
             team_task_review_repo=TeamTaskReviewRepo(db),
-            hitl_repo=HitlPendingRepo(db),
+            hitl_repo=TeamHitlPendingRepo(db),
             external_source_repo=ExternalSourceRepo(db),
             external_subscription_repo=ExternalSubscriptionRepo(db),
             external_event_repo=ExternalEventRepo(db),
@@ -480,7 +481,7 @@ class SharedServices:
         return self.repos.team_task_review_repo
 
     @property
-    def hitl_repo(self) -> HitlPendingRepo:
+    def hitl_repo(self) -> TeamHitlPendingRepo:
         return self.repos.hitl_repo
 
     @property
