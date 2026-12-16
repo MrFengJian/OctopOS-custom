@@ -35,7 +35,12 @@ def _not_ready(reason: str) -> JSONResponse:
 
 @router.get("/ready", summary="Readiness probe")
 async def health_ready(request: Request) -> Any:
-    """200 only when the server booted, the DB is reachable and schemas match this build."""
+    """200 when the server booted, the DB is reachable and schemas are at least this build's.
+
+    A shared database may be newer than an old replica during a rolling upgrade;
+    migrations are additive/backward-compatible, so ``current >= expected`` is
+    ready while ``current < expected`` means this build still has migrations to run.
+    """
     server = getattr(request.app.state, "octop_server", None)
     if server is None or not getattr(server, "_started", False):
         return _not_ready("starting")
@@ -63,8 +68,8 @@ async def health_ready(request: Request) -> Any:
             max_discovered_version,
         )
 
-        core_ok = current_core_schema_version(db) == max_core_schema_version(db.dialect)
-        fork_ok = current_version(db) == max_discovered_version(db.dialect)
+        core_ok = current_core_schema_version(db) >= max_core_schema_version(db.dialect)
+        fork_ok = current_version(db) >= max_discovered_version(db.dialect)
     except Exception:
         return _not_ready("schema_unavailable")
     if not (core_ok and fork_ok):

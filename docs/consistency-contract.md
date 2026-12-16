@@ -20,7 +20,7 @@
 | 后台任务 | task/schedule/delivery/system job/cron/channel 租约到期后由其他副本接管（约 ≤90s，视租期）；同一槽位只执行一次 | DB 时钟租约 + 条件 UPDATE + 槽位去重 |
 | 并发槽位与分钟配额 | app LLM 并发槽/分钟预算、公开链接、外部服务调用、事件发送、CSP 上报按 key 全局合计不超限；被拒请求不占槽也不消耗分钟配额 | `quota_slots`（DB 时钟租约 90s，租期内 30s 续约，过期自动回收）+ `quota_hits`（60s 滑动窗口），同事务校验并在 PG 下按 key `pg_advisory_xact_lock` 串行 |
 | 外部事件限流 | webhook 入口与订阅 `max_per_minute` 多副本合计不超限 | `SlidingWindowLimiter` 落 `quota_hits`（按 scope/key 隔离） |
-| readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均等于本二进制期望版本时 200 | `health.py` |
+| readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均 `>=` 本二进制期望版本时 200（低于期望 503；滚动升级期间旧副本可继续 serving 领先 schema，依赖迁移只加列/加表） | `health.py` |
 
 ## 2. 不承诺 / 已知限制
 

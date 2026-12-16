@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from octop.infra.db import octopos_migrations
+from octop.infra.db import migrate, octopos_migrations
 from tests.support.app import octop_client
 
 
@@ -39,6 +39,38 @@ async def test_ready_503_when_schema_mismatches(
         ready = await client.get("/api/health/ready")
         assert ready.status_code == 503
         assert ready.json() == {"ok": False, "reason": "schema_mismatch"}
+
+
+async def test_ready_503_when_core_schema_is_behind(
+    tmp_octop_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with octop_client(tmp_octop_home) as (client, _srv):
+        monkeypatch.setattr(migrate, "current_core_schema_version", lambda db: 0)
+        ready = await client.get("/api/health/ready")
+        assert ready.status_code == 503
+        assert ready.json() == {"ok": False, "reason": "schema_mismatch"}
+
+
+async def test_ready_200_when_schema_is_ahead_during_rolling_upgrade(
+    tmp_octop_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Old replicas keep serving after a newer replica has run additive migrations."""
+    async with octop_client(tmp_octop_home) as (client, srv):
+        assert srv.services is not None
+        dialect = srv.services.db.dialect
+        monkeypatch.setattr(
+            octopos_migrations,
+            "current_version",
+            lambda db: octopos_migrations.max_discovered_version(db.dialect) + 1,
+        )
+        monkeypatch.setattr(
+            migrate,
+            "current_core_schema_version",
+            lambda db: migrate.max_core_schema_version(dialect) + 1,
+        )
+        ready = await client.get("/api/health/ready")
+        assert ready.status_code == 200
+        assert ready.json() == {"ok": True}
 
 
 async def test_ready_503_when_database_ping_fails(

@@ -596,7 +596,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
           <tr>
             <td>健康接口</td>
             <td><code>GET /api/health</code> 返回 <code>ok: true</code>、<code>started_at</code>、<code>db: server.database_bound</code>（<code>api/routers/health.py</code>）。Helm 的 <code>startupProbe</code>/<code>readinessProbe</code>/<code>livenessProbe</code> 共用它（<code>deployment.yaml:122-140</code>）</td>
-            <td><span class="status open">WP2-1</span>：拆 <code>/api/health/live</code>（无依赖恒 200）与 <code>/api/health/ready</code>（DB 已绑定 + schema 达 max_supported_version + 运行时已 boot + 存储可用；否则 503）；Helm startup/readiness → <code>/ready</code>，liveness → <code>/live</code></td>
+            <td><span class="status done">已实现</span>：拆 <code>/api/health/live</code>（无依赖恒 200）与 <code>/api/health/ready</code>（DB 已绑定 + core/fork schema <code>current &gt;= expected</code> + 运行时已 boot；否则 503）；Helm startup/readiness → <code>/ready</code>，liveness → <code>/live</code></td>
           </tr>
           <tr>
             <td>真实客户端 IP</td>

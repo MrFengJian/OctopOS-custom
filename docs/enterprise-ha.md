@@ -43,14 +43,15 @@
 - **副本存活**：每副本每 15s 写 `instance_presence`，TTL 60s；优雅退出删除。team `member_reply` wait 记录 `owner_instance_id`，只回收失联 owner 的 wait。
 - **MiniApp 并发**：同 app 短写事务用事务级 advisory lock 串行；长操作（source run）用会话级锁 `light_app_ops:{app_id}`（PG）；同 target delivery 单飞使用 `(target_type,target_id)` + 事务锁。
 - **全局配额与限流**：MiniApp LLM 并发槽、公开链接、外部服务调用、事件发送、CSP 上报及 webhook/订阅分钟限流使用 `quota_slots`（DB 时钟租约，90s TTL / 30s 续约）与 `quota_hits`（60s 滑动窗口），事务内按 key 串行；多副本合计不超过同一配额。
-- **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查 `_started`、`database_bound`、DB ping、core/fork schema 均等于期望版本。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
+- **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查 `_started`、`database_bound`、DB ping、core/fork schema 均不低于本二进制期望版本（`current >= expected`，允许滚动升级期间共享库领先旧副本）。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
 - **可信代理**：`launch.py` 关闭 uvicorn `proxy_headers`，由 `client_ip.py` 单一路径按 `OCTOP_TRUSTED_PROXIES`（逗号分隔 CIDR，默认 loopback）从右往左解析 XFF；`setup.py`、bridge WS 使用同一解析。
 - **部署清单**：Helm 与 `docker-compose.cluster.yml` 已设 `OCTOP_HA=1` 与探针；compose 自带本地 volume 仅用于控制面演练降级，真实 HA 需共享/可迁移 workspace backend。
 
 ## 5. 滚动升级
 
-- 新副本启动在 advisory lock 下运行迁移（只跑一次），就绪后 LB 放量；旧副本因 schema 版本不再等于期望版本而 `/ready` 503 退出流量。
-- 要求新旧副本共存时，迁移必须只加列/加表，并将 readiness 语义放宽为 `current >= expected`（需同步调整测试与本文档）。
+- 新副本启动在 advisory lock 下运行迁移（只跑一次），迁移完成前 `current < expected` 时 `/ready` 返回 503，不接流量；完成后 LB 放量。
+- readiness 语义为 `current >= expected`：迁移只加列/加表（向后兼容）时，旧副本在共享库已升级后仍保持 ready，可与新副本短暂共存。
+- 不兼容迁移（删列/改语义）必须拆成 expand/contract 多阶段发布或在发布说明中安排停机；不要依赖 readiness 阻止旧代码读取新 schema。
 - 升级前先备份；回滚需使用兼容旧版本的 schema（向后兼容迁移）。
 
 ## 6. 演练
