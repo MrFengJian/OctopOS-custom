@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Octop 多副本高可用（HA）实现架构详解：共享控制面、资源级 DB 租约、故障切换语义、一致性契约与边界。">
+<title>Octop HA（多副本高可用）实现架构详解</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --surface: #ffffff;
+    --surface-2: #eef3f8;
+    --surface-3: #e5edf5;
+    --ink: #122033;
+    --muted: #5b6b82;
+    --faint: #8a99ad;
+    --line: #d9e2ee;
+    --brand: #0f766e;
+    --brand-2: #0891b2;
+    --brand-soft: #e8f7f4;
+    --accent: #b45309;
+    --accent-soft: #fff7e6;
+    --danger: #b91c1c;
+    --danger-soft: #fef2f2;
+    --ok: #047857;
+    --ok-soft: #e9f9f1;
+    --plan: #6d28d9;
+    --plan-soft: #f3efff;
+    --shadow: 0 10px 28px rgba(15, 35, 60, .07);
+    --shadow-sm: 0 4px 12px rgba(15, 35, 60, .05);
+    --radius: 14px;
+    --radius-sm: 10px;
+    --font: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --mono: "SFMono-Regular", "Cascadia Code", "Consolas", "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 74px; }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--bg);
+    font-family: var(--font);
+    font-size: 15px;
+    line-height: 1.72;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--brand); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  p { margin: 0 0 12px; }
+  ul, ol { margin: 0 0 12px; padding-left: 22px; }
+  li { margin: 4px 0; }
+  strong { color: var(--ink); }
+  small { color: var(--muted); }
+  code {
+    font-family: var(--mono);
+    font-size: .92em;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1px 6px;
+    overflow-wrap: anywhere;
+  }
+  pre {
+    margin: 14px 0;
+    padding: 16px 18px;
+    background: #0d1b2a;
+    color: #dce9f5;
+    border-radius: 12px;
+    overflow: auto;
+    max-width: 100%;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  pre code { background: none; border: 0; padding: 0; color: inherit; white-space: pre; }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 60;
+    height: 60px;
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 24px;
+    background: rgba(255,255,255,.88);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(217,226,238,.9);
+  }
+  .brand-mark {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(135deg, var(--brand), var(--brand-2));
+    display: inline-grid; place-items: center; color: #fff; font-size: 12px; font-weight: 800;
+  }
+  .topbar .title { font-weight: 750; letter-spacing: .02em; }
+  .topbar .spacer { flex: 1; }
+  .topbar .meta { color: var(--muted); font-size: 12.5px; }
+
+  .layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); max-width: 1440px; margin: 0 auto; gap: 28px; padding: 24px; }
+  .sidebar { position: sticky; top: 78px; align-self: start; max-height: calc(100vh - 96px); overflow: auto; }
+  .sidebar nav { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 12px; box-shadow: var(--shadow-sm); }
+  .sidebar h2 { margin: 4px 8px 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
+  .sidebar a { display: block; padding: 6px 10px; border-radius: 8px; color: var(--muted); font-size: 13.5px; }
+  .sidebar a:hover { background: var(--brand-soft); color: var(--brand); text-decoration: none; }
+
+  main { min-width: 0; }
+  .hero {
+    background: linear-gradient(135deg, #ffffff 0%, #eef6f5 100%);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 26px 28px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 22px;
+  }
+  .hero h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.3; letter-spacing: -.01em; }
+  .hero .sub { color: var(--muted); margin: 0 0 14px; font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--line); background: var(--surface);
+    border-radius: 999px; padding: 4px 11px; font-size: 12.5px; color: var(--muted);
+  }
+  .chip.done { background: var(--ok-soft); border-color: #bfe8d6; color: var(--ok); }
+  .chip.open { background: var(--accent-soft); border-color: #f3ddb5; color: var(--accent); }
+  .chip.plan { background: var(--plan-soft); border-color: #ddd2fb; color: var(--plan); }
+
+  section.card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 20px;
+  }
+  section.card > h2 {
+    margin: 0 0 6px; font-size: 19px; letter-spacing: -.01em;
+    display: flex; align-items: center; gap: 10px;
+  }
+  section.card > h2 .num {
+    display: inline-grid; place-items: center;
+    width: 26px; height: 26px; border-radius: 8px;
+    background: var(--brand-soft); color: var(--brand);
+    font-size: 13px; font-weight: 800;
+  }
+  section.card > .lead { color: var(--muted); margin: 0 0 14px; }
+  h3 { font-size: 15.5px; margin: 18px 0 8px; }
+  h4 { font-size: 14px; margin: 14px 0 6px; color: var(--muted); }
+
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 14px; font-size: 13.6px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; vertical-align: top; text-align: left; }
+  th { background: var(--surface-2); font-weight: 650; color: var(--ink); }
+  tbody tr:nth-child(even) td { background: #fafcfe; }
+  td code, th code { white-space: nowrap; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .mini {
+    background: var(--surface-2); border: 1px solid var(--line);
+    border-radius: var(--radius-sm); padding: 12px 14px;
+  }
+  .mini h4 { margin: 0 0 4px; color: var(--ink); font-size: 13.5px; }
+  .mini p { margin: 0; color: var(--muted); font-size: 13px; }
+
+  .callout {
+    border-left: 4px solid var(--brand);
+    background: var(--brand-soft);
+    padding: 10px 14px; border-radius: 0 10px 10px 0; margin: 12px 0;
+    font-size: 13.6px;
+  }
+  .callout.warn { border-left-color: var(--accent); background: var(--accent-soft); }
+  .callout.danger { border-left-color: var(--danger); background: var(--danger-soft); }
+
+  .status {
+    display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11.5px; font-weight: 650; white-space: nowrap;
+  }
+  .status.done { background: var(--ok-soft); color: var(--ok); border: 1px solid #bfe8d6; }
+  .status.open { background: var(--accent-soft); color: var(--accent); border: 1px solid #f3ddb5; }
+  .status.plan { background: var(--plan-soft); color: var(--plan); border: 1px solid #ddd2fb; }
+  .status.out { background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+
+  .diagram { margin: 14px 0; overflow-x: auto; }
+  .diagram svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  .caption { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+
+  .flow { display: grid; gap: 8px; margin: 12px 0; }
+  .flow-step { display: flex; gap: 10px; align-items: flex-start; }
+  .flow-step .idx {
+    flex: none; width: 24px; height: 24px; border-radius: 999px;
+    background: var(--brand); color: #fff; font-size: 12px; font-weight: 700;
+    display: grid; place-items: center; margin-top: 2px;
+  }
+  .flow-step .body { flex: 1; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; font-size: 13.5px; }
+
+  .kv { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 6px 14px; font-size: 13.6px; margin: 10px 0; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+
+  footer { color: var(--faint); font-size: 12.5px; text-align: center; padding: 18px 0 30px; }
+
+  @media (max-width: 960px) {
+    .layout { grid-template-columns: 1fr; padding: 14px; }
+    .sidebar { display: none; }
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    .kv { grid-template-columns: 1fr; }
+    .topbar .meta { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <span class="brand-mark">HA</span>
+  <span class="title">Octop HA 实现架构</span>
+  <span class="spacer"></span>
+  <span class="meta">基线：<code>master @ 5d441637</code> · 2026-12-16 · 依据 ADR 004</span>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <nav>
+      <h2>目录</h2>
+      <a href="#overview">1. 一图看懂</a>
+      <a href="#decisions">2. 设计决策与原则</a>
+      <a href="#topology">3. 部署拓扑与入口</a>
+      <a href="#control-plane">4. 控制面数据库与迁移</a>
+      <a href="#leases">5. 资源级 DB 租约机制</a>
+      <a href="#runtime">6. 会话与 Agent 运行时</a>
+      <a href="#consistency">7. MiniApp 一致性契约</a>
+      <a href="#events">8. 事件与后台任务平面</a>
+      <a href="#ops">9. 健康、安全与运维基线</a>
+      <a href="#failover">10. 故障切换语义与 RTO/RPO</a>
+      <a href="#storage">11. 存储边界与 HA 前置</a>
+      <a href="#roadmap">12. 已实现 vs 待硬化</a>
+      <a href="#boundaries">13. 边界与非目标</a>
+      <a href="#index">14. 关键代码索引</a>
+    </nav>
+  </aside>
+
+  <main>
+    <div class="hero">
+      <h1>Octop HA（多副本高可用）实现架构详解</h1>
+      <p class="sub">形态：多副本共享控制面（active-active）+ 资源级 DB 租约 + 入口 cookie 亲和。本文同时标注「已实现」与「待硬化（Phase 1/2）」两类状态。</p>
+      <div class="chips">
+        <span class="chip done">已实现：共享 PG 控制面 / cron / IM 通道 / 凭据刷新 / app schedule / 迁移锁</span>
+        <span class="chip open">待硬化：MiniApp 并发、事件平面、live/ready、单例租约等（见 12 节）</span>
+        <span class="chip">仅依赖 PostgreSQL，不引入 Redis</span>
+      </div>
+    </div>
+
+    <!-- 1 -->
+    <section class="card" id="overview">
+      <h2><span class="num">1</span>一图看懂</h2>
+      <p class="lead">每个副本都是完整的单进程 Octop（HTTP / MiniApp / 公开页 / 后台循环），共享同一台 PostgreSQL；入口用 cookie 把同一浏览器固定在一个副本上；需要「全局只做一次」的资源在数据库里抢行级租约。</p>
+      <div class="diagram">
+        <svg viewBox="0 0 960 470" role="img" aria-label="HA 部署拓扑图">
+          <defs>
+            <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+              <path d="M0,0 L0,6 L9,3 z" fill="#5b6b82"/>
+            </marker>
+            <marker id="arrowTeal" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+              <path d="M0,0 L0,6 L9,3 z" fill="#0f766e"/>
+            </marker>
+          </defs>
+          <!-- Browser -->
+          <rect x="20" y="185" width="120" height="64" rx="12" fill="#ffffff" stroke="#d9e2ee"/>
+          <text x="80" y="213" text-anchor="middle" font-size="14" font-weight="700" fill="#122033">浏览器</text>
+          <text x="80" y="232" text-anchor="middle" font-size="11.5" fill="#5b6b82">Web / WebSocket</text>
+          <!-- LB -->
+          <rect x="185" y="170" width="150" height="94" rx="12" fill="#eef3f8" stroke="#d9e2ee"/>
+          <text x="260" y="198" text-anchor="middle" font-size="14" font-weight="700" fill="#122033">入口 / LB</text>
+          <text x="260" y="217" text-anchor="middle" font-size="11.5" fill="#5b6b82">cookie OCTOP_AFFINITY</text>
+          <text x="260" y="234" text-anchor="middle" font-size="11.5" fill="#5b6b82">长超时（WS/隧道 1h）</text>
+          <text x="260" y="251" text-anchor="middle" font-size="11.5" fill="#5b6b82">健康检查摘除故障副本</text>
+          <line x1="140" y1="217" x2="183" y2="217" stroke="#5b6b82" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <text x="162" y="208" text-anchor="middle" font-size="10.5" fill="#5b6b82">HTTPS</text>
+
+          <!-- Replica A -->
+          <rect x="420" y="40" width="210" height="150" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="525" y="66" text-anchor="middle" font-size="14" font-weight="700" fill="#0f766e">Octop 副本 A（单进程）</text>
+          <text x="436" y="90" font-size="11.5" fill="#122033">HTTP / MiniApp / 公开页</text>
+          <text x="436" y="109" font-size="11.5" fill="#122033">Agent 运行时（加载全部专家）</text>
+          <text x="436" y="128" font-size="11.5" fill="#122033">cron / IM 通道 / 凭据刷新租约</text>
+          <text x="436" y="147" font-size="11.5" fill="#122033">WS hub / 任务 / 事件 worker</text>
+          <text x="436" y="166" font-size="11.5" fill="#5b6b82">本地数据目录：缓存/去重/CLI 登录态</text>
+
+          <!-- Replica B -->
+          <rect x="420" y="225" width="210" height="150" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="525" y="251" text-anchor="middle" font-size="14" font-weight="700" fill="#0f766e">Octop 副本 B（单进程）</text>
+          <text x="436" y="275" font-size="11.5" fill="#122033">HTTP / MiniApp / 公开页</text>
+          <text x="436" y="294" font-size="11.5" fill="#122033">Agent 运行时（加载全部专家）</text>
+          <text x="436" y="313" font-size="11.5" fill="#122033">cron / IM 通道 / 凭据刷新租约</text>
+          <text x="436" y="332" font-size="11.5" fill="#122033">WS hub / 任务 / 事件 worker</text>
+          <text x="436" y="351" font-size="11.5" fill="#5b6b82">本地数据目录（独立卷，不共享）</text>
+
+          <line x1="300" y1="196" x2="418" y2="120" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arrowTeal)"/>
+          <line x1="300" y1="240" x2="418" y2="300" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arrowTeal)"/>
+          <text x="352" y="150" text-anchor="middle" font-size="10.5" fill="#0f766e">同一浏览器固定一台</text>
+
+          <!-- PG -->
+          <rect x="705" y="140" width="225" height="150" rx="12" fill="#e8f7f4" stroke="#0f766e" stroke-width="1.5"/>
+          <text x="817" y="168" text-anchor="middle" font-size="14" font-weight="700" fill="#0f766e">PostgreSQL 16 + pgvector</text>
+          <text x="720" y="192" font-size="11.5" fill="#122033">控制面：用户/模型/专家/通道/定时任务</text>
+          <text x="720" y="210" font-size="11.5" fill="#122033">技能包源 / 知识库原文与向量</text>
+          <text x="720" y="228" font-size="11.5" fill="#122033">专家记忆（agent_&lt;id&gt;）/ 线程历史 / checkpoint</text>
+          <text x="720" y="246" font-size="11.5" fill="#122033">租约列 / 事件 / 任务 / 通知 / 审计</text>
+          <text x="720" y="264" font-size="11.5" fill="#5b6b82">PG 的高可用与备份由部署方负责</text>
+          <line x1="630" y1="115" x2="703" y2="185" stroke="#5b6b82" stroke-width="1.4" marker-end="url(#arrow)"/>
+          <line x1="630" y1="300" x2="703" y2="245" stroke="#5b6b82" stroke-width="1.4" marker-end="url(#arrow)"/>
+
+          <!-- workspace -->
+          <rect x="420" y="405" width="510" height="48" rx="10" fill="#fff7e6" stroke="#f3ddb5"/>
+          <text x="675" y="425" text-anchor="middle" font-size="12.5" font-weight="650" fill="#b45309">专家 workspace 必须是可迁移 backend：PG / S3 / COS / OpenSandbox</text>
+          <text x="675" y="442" text-anchor="middle" font-size="11" fill="#5b6b82">本地盘与 Pod emptyDir 在 HA profile 下不可用；文件不随副本迁移</text>
+        </svg>
+        <div class="caption">图 1 · HA 形态：多副本共享控制面 + cookie 亲和入口 + 资源级租约</div>
+      </div>
+    </section>
+
+    <!-- 2 -->
+    <section class="card" id="decisions">
+      <h2><span class="num">2</span>设计决策与原则（ADR 004）</h2>
+      <div class="grid-2">
+        <div class="mini">
+          <h4>HA-1 · active-active + 资源级 DB 租约</h4>
+          <p>不做主备（standby 返回 503），不做全局 leader 门控。每个副本都提供 HTTP / MiniApp / 公开页服务；只有需要「全局单次」的资源才拿租约。入口按 cookie 固定浏览器（<code>OCTOP_AFFINITY</code>），不按来源 IP。</p>
+        </div>
+        <div class="mini">
+          <h4>HA-2 · 故障切换语义</h4>
+          <p>HTTP 断连后由 LB 路由到存活副本，<strong>刷新续聊</strong>；in-flight turn 中断不续接。Cron / IM 通道在 90s 租约到期后被其他副本接管。workspace 必须在可迁移 backend。PostgreSQL 的故障转移由客户/托管服务负责。</p>
+        </div>
+        <div class="mini">
+          <h4>HA-3 · 依赖底线只用 PostgreSQL</h4>
+          <p>不引入 Redis。跨副本通知/WS 广播（Phase 3）用 PG <code>LISTEN/NOTIFY</code> 仅作唤醒信号 + 轮询兜底；全局限额/限流用 DB 租约/计数行（事务内条件 UPDATE）。</p>
+        </div>
+        <div class="mini">
+          <h4>HA-4 · 迁移与代码边界</h4>
+          <p>新表/列一律走 <code>octopos_migrations/053+</code>（成对 <code>.sql</code>/<code>.pg.sql</code>），不改核心迁移编号；新能力优先走 <code>octop.extensions</code>，减少改 <code>server.py</code>/<code>launch.py</code>/<code>migrate.py</code> 等上游合并热点。复用 <code>lease.py</code> / <code>is_unique_violation</code>，不造第二套并发原语。</p>
+        </div>
+      </div>
+      <div class="callout">
+        <strong>默认形态不变：</strong>单机 SQLite + 本地存储仍是默认（ADR 001/002）；HA 是可选 profile，要求 PG 控制面 + 可迁移 workspace backend + 同版本副本 + 粘性 LB。
+      </div>
+    </section>
+
+    <!-- 3 -->
+    <section class="card" id="topology">
+      <h2><span class="num">3</span>部署拓扑与入口</h2>
+
+      <h3>3.1 两种交付形态</h3>
+      <table>
+        <thead><tr><th>形态</th><th>组成</th><th>位置</th></tr></thead>
+        <tbody>
+          <tr><td>Helm chart</td><td>默认 <code>replicaCount: 2</code> 的 Deployment（每 Pod 一个进程）+ 单副本 pgvector StatefulSet（20Gi）+ Ingress；Ingress NGINX 注解开启 cookie 亲和 <code>OCTOP_AFFINITY</code>（persistent，3h），代理读写超时 3600s，请求体上限 100m，关闭响应缓冲</td><td><code>deploy/helm/octop/</code>：<code>values.yaml</code>、<code>templates/deployment.yaml</code>、<code>templates/ingress.yaml</code></td></tr>
+          <tr><td>Compose 实验清单</td><td><code>octop-a</code>(8088) + <code>octop-b</code>(8089) + <code>postgres</code>(pgvector:pg16)，各副本独立数据卷 <code>octop_a</code>/<code>octop_b</code>；生产流量应经粘性代理而不是直连这两个端口</td><td><code>deploy/docker/docker-compose.cluster.yml</code></td></tr>
+        </tbody>
+      </table>
+
+      <h3>3.2 入口规则</h3>
+      <ul>
+        <li>对外一个地址（如 <code>https://octop.example.com</code>），浏览器、通道回调、CORS 都用它。</li>
+        <li><strong>按 cookie 固定浏览器</strong>，不按来源 IP：所有流量经同一代理后，来源地址会相同，按 IP 会把所有人分到一台。</li>
+        <li>WebSocket / 隧道超时设长（HAProxy <code>timeout tunnel 1h</code>；Ingress <code>proxy-read-timeout 3600</code>），否则对话流被断开。</li>
+        <li>LB 通过健康检查摘除故障副本（当前 Helm 三个 probe 仍共用 <code>/api/health</code>，见 WP2-1）。</li>
+      </ul>
+
+      <h3>3.3 每副本自己的数据目录（不共享）</h3>
+      <ul>
+        <li>容器内 <code>/data/.octop</code>，<strong>不要用 NFS 挂给多副本同时写</strong>。</li>
+        <li>本机文件：<code>feishu-dedup.sqlite</code>（飞书去重，持有通道的副本本地）、默认本地工作区、<code>connector-cli</code> 的登录态、sessions JSONL 兜底。</li>
+        <li>共享的是数据库；这些本机文件在故障切换后接受降级（例如飞书短窗口重复处理）。</li>
+      </ul>
+
+      <h3>3.4 启动流程（每个副本相同）</h3>
+      <div class="flow">
+        <div class="flow-step"><span class="idx">1</span><div class="body"><code>_open_control_plane</code>：打开数据库（PG 或 SQLite）→ <code>run_migrations(db)</code>（已带跨进程锁，见 4.3）</div></div>
+        <div class="flow-step"><span class="idx">2</span><div class="body"><code>build_shared_services</code> → 建立 repos / 配置 / JWT secret → <code>_boot_runtime</code></div></div>
+        <div class="flow-step"><span class="idx">3</span><div class="body">启动各后台循环：cron manager（含 reconcile）、gateway（通道 reconcile + WS hub）、proactive scheduler、app source scheduler、app task runner、external event worker、team sweeper 等</div></div>
+        <div class="flow-step"><span class="idx">4</span><div class="body">扩展启动钩子 <code>octop.extensions.on_startup</code>；退出时依次停扩展、停运行时（释放租约）、关 DB</div></div>
+      </div>
+      <p><small>代码：<code>src/octop/infra/server.py</code>（<code>_open_control_plane</code> / <code>_boot_runtime</code> / <code>teardown</code>）。启动失败会回滚已打开的资源后重试。</small></p>
+    </section>
+
+    <!-- 4 -->
+    <section class="card" id="control-plane">
+      <h2><span class="num">4</span>控制面数据库与迁移</h2>
+
+      <h3>4.1 PostgreSQL 里存什么</h3>
+      <div class="grid-2">
+        <div class="mini"><h4>共享数据（跨副本一致）</h4><p>用户、角色、模型供应商、连接器、IM 通道、定时任务、JWT 密钥；技能包源文件；知识库原文与向量（pgvector）；专家记忆（每专家独立 schema <code>agent_&lt;id&gt;</code>）；线程历史 / 会话 / checkpoint；租约列、事件、任务、通知、审计、用量。</p></div>
+        <div class="mini"><h4>本机数据（接受降级）</h4><p>数据目录内的去重库、本地工作区、connector-cli 登录态、<code>sessions/*.jsonl</code> 兜底文件。HA profile 下专家 workspace 必须换成可迁移 backend。</p></div>
+      </div>
+      <p>PG 控制面下会话状态默认可跨副本恢复：专家记忆默认走控制面 DSN（<code>infra/agents/memory/backend.py:29-34</code>，未显式配置 <code>memory.backend</code> 时返回 <code>{"type":"postgres","dsn": postgresql_conninfo()}</code>）；harness checkpoint 复用同一 memory 实例。</p>
+
+      <h3>4.2 迁移体系（两套命名空间）</h3>
+      <table>
+        <thead><tr><th>迁移集</th><th>目录与水位</th><th>跨副本串行机制</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>核心迁移（上游 001–027）</td>
+            <td><code>src/octop/infra/db/migrations/</code>，水位表 <code>_schema_version</code></td>
+            <td><span class="status done">已完成</span> <code>_postgres_migration_lock</code>（<code>migrate.py:4920-4944</code>）：用独立 autocommit 连接执行 <code>pg_advisory_lock</code>（会话级锁），包住 <code>_run_migrations_locked</code>；锁内循环每次重新判断 <code>version &lt;= _current_version(db)</code>。SQLite 由 <code>BEGIN IMMEDIATE</code> 保证。提交 <code>c9a87bb9</code>，测试 <code>tests/unit/db/test_migrate_lock.py</code></td>
+          </tr>
+          <tr>
+            <td>fork 扩展迁移（025–052）</td>
+            <td><code>src/octop/infra/db/octopos_migrations/</code>，水位在 <code>_extension_schema('octopos')</code></td>
+            <td><code>extension_migrations.py</code>：每个迁移事务内 <code>pg_advisory_xact_lock(_PG_LOCK_KEY)</code>，锁内重读水位再执行；<code>adopt_legacy_layout</code> 负责把旧库全局水位校准到命名空间</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <strong>规则：</strong>新表/新列一律 <code>octopos_migrations/053_*.sql</code> + <code>.pg.sql</code> 成对文件（最新截至 052）；不改核心迁移编号。fork 数据库与上游核心迁移并存时，靠旧布局校准让上游编号继续推进。
+      </div>
+    </section>
+
+    <!-- 5 -->
+    <section class="card" id="leases">
+      <h2><span class="num">5</span>资源级 DB 租约机制（HA 核心）</h2>
+      <p class="lead">约束只有一条：<strong>需要全局只做一次的事情</strong>，在执行前先在数据库里抢这一行的租约。抢不到就跳过/等待，不阻塞 HTTP。</p>
+
+      <h3>5.1 通用协议（<code>src/octop/infra/db/lease.py</code>）</h3>
+      <div class="grid-3">
+        <div class="mini"><h4>常量</h4><p><code>LEASE_SECONDS = 90</code>（崩溃围栏）<br><code>RENEW_SECONDS = 30</code>（持有者续约间隔）<br><code>RECONCILE_SECONDS = 25</code>（对账/抢过期租约周期，带 0–5s 抖动）</p></div>
+        <div class="mini"><h4>数据库时钟</h4><p><code>unix_now_sql(dialect)</code>：PG 用 <code>CAST(EXTRACT(EPOCH FROM clock_timestamp()) AS BIGINT)</code>，SQLite 用 <code>strftime('%s','now')</code>。时间判断永远在写 SQL 里求值，避免副本间时钟偏差。</p></div>
+        <div class="mini"><h4>令牌</h4><p>每次 claim 生成随机 <code>token</code>（uuid）。续约/释放/完成都要带同一个 token；<code>owner</code> 记录实例标识，仅作可观测。</p></div>
+      </div>
+      <pre><code>-- claim（抢空闲或已过期行）
+UPDATE t SET owner=?, token=?, until = &lt;db_now&gt; + ?
+WHERE id=? AND (until IS NULL OR until &lt; &lt;db_now&gt;)
+RETURNING *;
+
+-- renew（持有期间续期；可带业务 predicate，如 generation/ enabled）
+UPDATE t SET until = &lt;db_now&gt; + ?
+WHERE id=? AND token=? AND until &gt;= &lt;db_now&gt; [AND predicate];
+
+-- release / fenced finish（只有 token 仍匹配才生效）
+UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
+
+      <div class="diagram">
+        <svg viewBox="0 0 900 150" role="img" aria-label="租约状态机">
+          <defs>
+            <marker id="a2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="#5b6b82"/></marker>
+          </defs>
+          <rect x="20" y="45" width="150" height="56" rx="12" fill="#ffffff" stroke="#d9e2ee"/>
+          <text x="95" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#122033">空闲 / 租约过期</text>
+          <text x="95" y="86" text-anchor="middle" font-size="11" fill="#5b6b82">until IS NULL 或 &lt; now</text>
+          <rect x="360" y="45" width="180" height="56" rx="12" fill="#e8f7f4" stroke="#0f766e"/>
+          <text x="450" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#0f766e">持有中（owner, token）</text>
+          <text x="450" y="86" text-anchor="middle" font-size="11" fill="#5b6b82">until = now + 90s（或各自周期）</text>
+          <rect x="700" y="45" width="170" height="56" rx="12" fill="#eef3f8" stroke="#d9e2ee"/>
+          <text x="785" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#122033">已释放 / 已完成</text>
+          <text x="785" y="86" text-anchor="middle" font-size="11" fill="#5b6b82">until 清空或记为终态</text>
+          <line x1="170" y1="73" x2="358" y2="73" stroke="#5b6b82" stroke-width="1.5" marker-end="url(#a2)"/>
+          <text x="266" y="64" text-anchor="middle" font-size="11" fill="#5b6b82">claim（条件 UPDATE 原子抢占）</text>
+          <line x1="540" y1="73" x2="698" y2="73" stroke="#5b6b82" stroke-width="1.5" marker-end="url(#a2)"/>
+          <text x="620" y="64" text-anchor="middle" font-size="11" fill="#5b6b82">finish / release（校验 token）</text>
+          <path d="M450,101 C450,140 95,140 95,101" fill="none" stroke="#b45309" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a2)"/>
+          <text x="272" y="136" text-anchor="middle" font-size="11" fill="#b45309">持有者崩溃未续约 → until 到期，任意副本 25s 对账周期内可重抢</text>
+        </svg>
+        <div class="caption">图 2 · 租约状态：数据库时钟 + token 围栏，崩溃后 ≤90s 自动可被接管</div>
+      </div>
+
+      <h3>5.2 各资源租约一览</h3>
+      <table>
+        <thead><tr><th>资源</th><th>租约列 / 机制</th><th>周期与接管</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>Cron 运行</strong><br><code>cron_jobs</code></td>
+            <td><code>run_lease_owner/token/until</code>；<code>CronRepo.claim_run</code>（<code>repos/cron.py:281-306</code>，<code>force</code> 忽略 enabled）；<code>renew_run_lease</code>、<code>finish_run</code>（<code>WHERE run_lease_token=?</code> 围栏）、<code>release_run_lease</code>；one-shot 未跑用 <code>mark_missed</code> 条件更新</td>
+            <td>每个副本本地都挂 APScheduler（reconcile 25s+抖动）；触发时先 <code>claim_run</code>，只有一个副本拿到；执行期间 <code>RENEW_SECONDS</code> 续约，失租则停；退出释放。邮件事件路径同样先 claim（<code>cron/manager.py:704-716</code>）</td>
+            <td><span class="status done">已实现</span></td>
+          </tr>
+          <tr>
+            <td><strong>IM 通道连接</strong><br><code>channels</code></td>
+            <td><code>runtime_lease_owner/token/until</code> + <code>runtime_generation</code>；<code>claim_runtime_lease</code>（<code>predicate AND enabled=1</code>）；<code>renew_runtime_lease</code>（token + generation + enabled）；<code>release_runtime_lease</code>；更新通道配置/启停时 <code>runtime_generation + 1</code>（使任何副本已持有的连接失效）</td>
+            <td>Gateway <code>reconcile_channels</code> 每 25s+抖动：对账 held 连接（generation 变化或续约失败 → 断开并释放）→ 对未持有的 enabled 通道 claim → 注册连接。退出时先停通道再按 token 释放</td>
+            <td><span class="status done">已实现</span></td>
+          </tr>
+          <tr>
+            <td><strong>连接器凭据刷新</strong><br>（connector credentials）</td>
+            <td><code>claim_credential_lease</code> / <code>release_credential_lease</code>，复用 <code>lease.py</code> 的 <code>LEASE_SECONDS</code>（<code>infra/connectors/service.py:175-208</code>）</td>
+            <td>只在调用提供方刷新的一小段时间持有；写回 DB 后立即释放，不把 HTTP 请求包进 DB 事务；没抢到租约的副本直接读库里已有凭据，不重复刷新</td>
+            <td><span class="status done">已实现</span></td>
+          </tr>
+          <tr>
+            <td><strong>App schedule</strong><br><code>light_app_schedules</code></td>
+            <td><code>lease_until</code> 作租约令牌（返回给调用方，后续 heartbeat/finish 都要匹配该值）；<code>claim</code>/<code>heartbeat</code>/<code>release</code>/<code>finish</code>（<code>repos/app_schedules.py:306-386</code>）</td>
+            <td>app scheduler 每 tick 对到期项 claim（<code>lease_seconds=300</code>，<code>apps/scheduler.py:45</code>），执行中每 <code>RENEW_SECONDS</code> heartbeat，失租置 <code>lease_lost</code>；finish 按 lease_until 围栏</td>
+            <td><span class="status done">已实现</span></td>
+          </tr>
+          <tr>
+            <td><strong>App AI 任务</strong><br><code>light_app_tasks</code></td>
+            <td><code>status queued→running</code> 条件 UPDATE claim 返回 <code>lease_until</code>；<code>heartbeat</code>、<code>finish</code>（<code>WHERE status='running' AND lease_until=?</code>）、<code>recover_expired</code>（过期的 running 重新排队）</td>
+            <td>task runner 每 tick <code>recover_expired</code> → 对 queued 任务 claim（<code>lease_seconds=300</code>）；<strong>缺口</strong>：<code>task_runner</code> 目前不调用已有 <code>heartbeat</code>，AI 任务也未包 <code>app_llm_slot</code>（WP1-4）</td>
+            <td><span class="status open">部分：WP1-4</span></td>
+          </tr>
+          <tr>
+            <td><strong>外部事件投递</strong><br><code>external_deliveries</code></td>
+            <td><code>status pending/failed → delivering</code> 条件 UPDATE 写 <code>lease_until</code>；<code>list_due</code> + <code>claim</code>（<code>repos/external_deliveries.py:127-150</code>）；<code>requeue_expired</code> 把过期 delivering 置回 failed</td>
+            <td>worker tick：<code>requeue_expired</code> → <code>list_due(20)</code> → claim → 并发执行。<code>LEASE_SECONDS=60</code>（worker 自带常量），expert turn 取 900s / coalesce+grace；poll source 租约 300s。<strong>缺口</strong>：<code>finish</code> 无 lease fencing；同 app 无跨副本串行（全局 <code>_app_sem</code> 仅限进程内并发）（WP1-7a）</td>
+            <td><span class="status open">部分：WP1-7</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>5.3 为什么这样设计</h3>
+      <ul>
+        <li><strong>不用时钟假设</strong>：全部用数据库的 <code>clock_timestamp()</code>，副本间时钟漂移不影响租约正确性。</li>
+        <li><strong>不用锁对象</strong>：租约就是表里的几列 + 条件 UPDATE，单条语句原子；崩了不用等锁超时，等 <code>until</code> 到期即可。</li>
+        <li><strong>token 围栏</strong>：旧持有者（如 GC 停顿后醒来）的续约/完成都因 token 不匹配而失效，不会双写。</li>
+        <li><strong>无阻塞</strong>：抢不到就本轮跳过，HTTP 请求路径上不做全局门控。</li>
+      </ul>
+    </section>
+
+    <!-- 6 -->
+    <section class="card" id="runtime">
+      <h2><span class="num">6</span>会话与 Agent 运行时</h2>
+      <h3>6.1 每个副本都加载全部专家</h3>
+      <p>启动时把已启用的专家加载到各自进程内存。两个用户被分到不同副本时各自使用本机加载的专家；工作区若为共享对象存储，可能同时写同一批文件（入口 cookie 亲和让同一对话的请求落在同一副本）。<strong>Agent / thread 级归属与 thread 级 DB 锁属于 Phase 3（P3-1），当前不做。</strong></p>
+
+      <h3>6.2 一次交互请求的路径</h3>
+      <div class="flow">
+        <div class="flow-step"><span class="idx">1</span><div class="body">浏览器（带 <code>OCTOP_AFFINITY</code> cookie）→ 入口 → 被固定到副本 A。</div></div>
+        <div class="flow-step"><span class="idx">2</span><div class="body">副本 A 的 Agent 运行时处理请求；线程历史、专家记忆、checkpoint 都读写 PostgreSQL，因此其他副本看到同一份状态。</div></div>
+        <div class="flow-step"><span class="idx">3</span><div class="body">流式输出 / 轨迹 / 通知通过副本 A 进程内的 <code>WebSocketHub</code> 推给浏览器（<code>gateway/ws/ws_hub.py</code>，连接注册在进程内）。其他副本没有这条连接。</div></div>
+        <div class="flow-step"><span class="idx">4</span><div class="body">副本 A 崩溃：连接断开，in-flight turn 丢失；入口下一次把该浏览器路由到存活副本（cookie 指向的副本不健康时重新分配）；刷新页面后从 DB 的历史/记忆/checkpoint 继续对话。</div></div>
+        <div class="flow-step"><span class="idx">5</span><div class="body">跨副本推送（连 A 的客户端收到 B 产生的通知）当前不保证；Phase 3 用 <code>LISTEN/NOTIFY</code> 唤醒 + 轮询兜底补（P3-2）。</div></div>
+      </div>
+
+      <h3>6.3 进程内状态清单（多副本下的已知限制）</h3>
+      <table>
+        <thead><tr><th>进程内状态</th><th>多副本行为</th><th>规划</th></tr></thead>
+        <tbody>
+          <tr><td>对话流 / 轨迹推送（WS hub、notify_ws）</td><td>只从处理请求的副本推送；换副本输出中断，刷新续聊</td><td><span class="status plan">Phase 3 · P3-2</span></td></tr>
+          <tr><td>metrics / 事件限流 / LLM 并发槽 / 上传会话</td><td>每副本各自计数与预算（<code>apps/limits.py</code>、<code>events/rate_limit.py</code>、<code>apps/upload_sessions.py</code>）</td><td><span class="status plan">Phase 3 · P3-3/P3-5</span></td></tr>
+          <tr><td>proactive scheduler、team sweeper</td><td>每副本都会调度/扫描（无跨副本租约）</td><td><span class="status open">Phase 2 · WP2-5</span></td></tr>
+          <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td>内存态 / 进程内单例；多副本不等价</td><td><span class="status open">Phase 2 · WP2-4</span></td></tr>
+          <tr><td>飞书去重库、connector-cli 登录态、sessions JSONL 兜底</td><td>本机文件，故障切换后有短窗口降级</td><td><span class="status out">接受（HA-2）</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 7 -->
+    <section class="card" id="consistency">
+      <h2><span class="num">7</span>MiniApp 多实例一致性契约</h2>
+      <p class="lead">fork 的 MiniApp 数据面（<code>light_app_*</code>）在 PG 多副本下需要额外的并发正确性；下表中「已保证」可直接依赖，「待硬化」是 Phase 1 的工作。</p>
+
+      <table>
+        <thead><tr><th>场景</th><th>机制</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td>同一行并发更新/删除</td><td>事务内读版本 → <code>UPDATE/DELETE ... WHERE version=?</code>；失配返回 409 <code>APP_CONFLICT</code>；<code>data_version</code> 同行写入同事务 +1；行历史/审计同事务</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>行级权限 / PII</td><td><code>row_scope</code> / <code>member_visible</code> / 读时脱敏（授权层）</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>行变更历史 / 审计</td><td><code>light_app_row_history</code>、<code>audit_log</code> 同事务写</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>外部事件去重</td><td><code>external_events</code> <code>ON CONFLICT</code> + 同事务写 deliveries（<code>repos/external_events.py:86-96</code>）</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>Team 事件序号</td><td>per-team <code>pg_advisory_xact_lock</code> + 递增 seq（<code>repos/team_events.py:77-93</code>）</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>扩展写操作幂等</td><td>唯一冲突捕获回查（<code>repos/app_service_operations.py:155-176</code>，<code>is_unique_violation</code>）</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>追加幂等（<code>client_request_id</code> / <code>source_id+source_key</code> / app inbox 事件）</td><td>当前是 SELECT-then-INSERT；PG 并发同 key 触发未捕获的唯一冲突 → 500。需改 <code>ON CONFLICT DO NOTHING</code> + 回查（复用 <code>is_unique_violation</code> 先例）</td><td><span class="status open">WP1-2</span></td></tr>
+          <tr><td>统计与限额</td><td><code>_adjust_table_stats</code> 读-改-写；<code>MAX_ROWS</code>/<code>MAX_CSV_BYTES</code> 先查后插；char/UTF-8 字节口径混用。需条件增量 UPDATE + 事务内占位 + 统一字节口径</td><td><span class="status open">WP1-3</span></td></tr>
+          <tr><td>结构变更 / 整表 replace</td><td><code>_APP_LOCKS</code> 只是进程内锁；<code>alter_schema</code> 的 <code>set_table_schema</code> + <code>rewrite_data_rows</code> 是两个事务。需 app 级 <code>pg_advisory_xact_lock</code> + 合并单事务 + <code>schema_version</code> CAS</td><td><span class="status open">WP1-5</span></td></tr>
+          <tr><td>状态机转移</td><td><code>_check_transition</code> 事务外预读；不传 <code>expectedVersion</code> 时并发可基于过期状态落库。需校验与写入同事务 + CAS</td><td><span class="status open">WP1-6</span></td></tr>
+          <tr><td>事件平面（顺序 / 收件箱 / 触发事件）</td><td>触发器事件行提交后另事务写（可丢）；收件箱 <code>id &gt; since</code> 游标会漏；delivery <code>finish</code> 无 fencing；同 app 无跨副本串行（<code>_app_sem</code> 为全局信号量）</td><td><span class="status open">WP1-7</span></td></tr>
+          <tr><td>App schedule / task claim</td><td>条件 UPDATE + lease + 心跳 + fenced finish（任务心跳待接，见 5.2）</td><td><span class="status done">已保证</span> <span class="status open">WP1-4</span></td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <strong>对客户可承诺：</strong>行级一致性（并发更新一个成功其余 409）、追加幂等（WP1-2 后）、事件至少一次 + 同 app 有序（WP1-7 后）、跨表/跨应用最终一致。<strong>不要承诺：</strong>多实例整体强一致、exactly-once、跨表 ACID、全双活 Agent、in-flight turn 不中断、CRDT 实时协同。
+      </div>
+    </section>
+
+    <!-- 8 -->
+    <section class="card" id="events">
+      <h2><span class="num">8</span>事件与后台任务执行平面</h2>
+      <h3>8.1 各副本运行的后台循环</h3>
+      <table>
+        <thead><tr><th>循环</th><th>做什么</th><th>多副本协调</th></tr></thead>
+        <tbody>
+          <tr><td>Cron manager</td><td>本地 APScheduler 挂全部启用 job（25s+抖动 reconcile 增删）；触发前 claim run 租约；邮件监听事件也先 claim</td><td>行租约（90s / 30s 续 / 25s 对账）</td></tr>
+          <tr><td>Gateway 通道 reconcile</td><td>每 25s+抖动：对账已持有连接（token+generation 续约，失配断开）；未持有的 enabled 通道 claim 后注册</td><td>行租约 + generation</td></tr>
+          <tr><td>App source scheduler</td><td>到期数据源调度：claim（300s）→ 执行 → heartbeat → finish（按 lease_until 围栏）</td><td>行租约</td></tr>
+          <tr><td>App task runner</td><td><code>recover_expired</code> → claim queued 任务 → 调 <code>AppTaskService.execute</code> → fenced finish</td><td>行租约（心跳待接 WP1-4）</td></tr>
+          <tr><td>External event worker</td><td>tick：<code>requeue_expired</code> → <code>list_due</code> → claim → 并发投递（app/team/expert/webhook）；定时 poll 数据源（poll 租约 300s）</td><td>行租约（fencing/顺序待补 WP1-7）</td></tr>
+          <tr><td>Proactive care scheduler</td><td>启动时对全部启用 agent <code>start_all</code> 建随机调度循环</td><td><span class="status open">无租约 · WP2-5</span>（每副本都会触发）</td></tr>
+          <tr><td>Team sweeper</td><td>通过 cron system job 周期 <code>run_once</code>，仅本地 <code>_running</code> 防重入</td><td><span class="status open">无租约 · WP2-5</span></td></tr>
+        </tbody>
+      </table>
+
+      <h3>8.2 Worker 内部并发模型（现状）</h3>
+      <ul>
+        <li><code>EventWorker</code>：全局信号量 <code>_app_sem</code>（app 投递并发上限）、<code>_team_sem</code>、按 expert 的 <code>_expert_sems</code>（每 expert 1 并发）。<strong>这些只是进程内限流</strong>，不提供跨副本同 app 串行。</li>
+        <li>Phase 1 补法（WP1-7）：同 app 串行用行租约/条件 claim 实现（同 app 存在未过期 delivering 时不再领下一个）；<code>finish</code> 增加 lease 令牌围栏；手动 <code>run_source</code> 与调度共用 app 级锁。</li>
+      </ul>
+    </section>
+
+    <!-- 9 -->
+    <section class="card" id="ops">
+      <h2><span class="num">9</span>健康检查、安全与运维基线</h2>
+      <table>
+        <thead><tr><th>能力</th><th>现状</th><th>规划</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>健康接口</td>
+            <td><code>GET /api/health</code> 返回 <code>ok: true</code>、<code>started_at</code>、<code>db: server.database_bound</code>（<code>api/routers/health.py</code>）。Helm 的 <code>startupProbe</code>/<code>readinessProbe</code>/<code>livenessProbe</code> 共用它（<code>deployment.yaml:122-140</code>）</td>
+            <td><span class="status open">WP2-1</span>：拆 <code>/api/health/live</code>（无依赖恒 200）与 <code>/api/health/ready</code>（DB 已绑定 + schema 达 max_supported_version + 运行时已 boot + 存储可用；否则 503）；Helm startup/readiness → <code>/ready</code>，liveness → <code>/live</code></td>
+          </tr>
+          <tr>
+            <td>真实客户端 IP</td>
+            <td><code>client_ip.py</code>：仅当直连 peer 是 loopback 才信 <code>X-Forwarded-For</code>，取最右一项；LB 在后时拿到的是 LB IP</td>
+            <td><span class="status open">WP2-3</span>：<code>OCTOP_TRUSTED_PROXIES</code>（CIDR 列表），从右往左走可信链</td>
+          </tr>
+          <tr>
+            <td>TLS / ACME</td>
+            <td>内置 ACME challenge、TLS manager 为进程内状态（<code>infra/setup/tls/challenge.py</code>、<code>manager.py</code>）</td>
+            <td><span class="status open">WP2-4</span>：HA 优先 Ingress/外部终止 TLS；内置 ACME 需租约选唯一 challenge owner</td>
+          </tr>
+          <tr>
+            <td>Setup wizard</td>
+            <td>token / rebind 在进程内；多副本各自进入向导可能对不上</td>
+            <td><span class="status open">WP2-4</span>：token 落 DB 或 HA 模式下禁用并明确报错；管理员密码需 ≥8 位且含字母数字</td>
+          </tr>
+          <tr>
+            <td>HA 模式守卫</td>
+            <td>无 <code>OCTOP_HA</code> 处理；<code>--workers &gt; 1</code> 未做提示</td>
+            <td><span class="status open">WP2-7</span>：<code>OCTOP_HA=1</code> 拒绝 SQLite；启动日志打印实例 id/模式/DB 方言；显式声明 <code>--workers&gt;1</code> 不是 HA</td>
+          </tr>
+          <tr>
+            <td>核心迁移锁</td>
+            <td>已完成（<code>c9a87bb9</code>，<code>migrate.py:4920-4944</code> + <code>tests/unit/db/test_migrate_lock.py</code>）</td>
+            <td><span class="status done">已实现</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 10 -->
+    <section class="card" id="failover">
+      <h2><span class="num">10</span>故障切换语义与 RTO/RPO</h2>
+      <table>
+        <thead><tr><th>故障对象</th><th>行为</th><th>目标 / RTO</th></tr></thead>
+        <tbody>
+          <tr><td>副本崩溃（HTTP）</td><td>LB 健康检查摘除 → 新请求到存活副本；已固定浏览器的连接断开，刷新后重新粘到存活副本；线程历史/记忆/checkpoint 在 PG，可继续对话</td><td>LB 检查周期（10–30s 量级）</td></tr>
+          <tr><td>正在生成的回答（in-flight turn）</td><td>中断一次，不跨副本续接；用户重发或刷新后继续</td><td>不承诺</td></tr>
+          <tr><td>Cron / IM 通道</td><td>租约 90s 到期 → 其他副本约 25s 对账周期内接管；cron 至少一次；IM 重连一次；飞书去重库在旧副本本地，短窗口可能重复处理消息</td><td>≤90s</td></tr>
+          <tr><td>专家 workspace</td><td>必须放可迁移 backend（PG / S3 / COS / OpenSandbox）；本地盘/emptyDir 在 HA 下不可用</td><td>部署前置 + readiness</td></tr>
+          <tr><td>PostgreSQL</td><td>Octop 不负责故障转移；托管 PG 或流复制；同步复制 RPO=0，异步复制秒级；备份由部署方 <code>pg_dump</code> 并做恢复演练</td><td>客户/DBA 定义</td></tr>
+        </tbody>
+      </table>
+      <div class="diagram">
+        <svg viewBox="0 0 900 130" role="img" aria-label="故障切换时间线">
+          <defs><marker id="a3" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="#5b6b82"/></marker></defs>
+          <line x1="40" y1="70" x2="860" y2="70" stroke="#d9e2ee" stroke-width="3"/>
+          <circle cx="85" cy="70" r="8" fill="#b91c1c"/>
+          <text x="85" y="48" text-anchor="middle" font-size="12" font-weight="700" fill="#b91c1c">t=0 副本 A 崩溃</text>
+          <text x="85" y="96" text-anchor="middle" font-size="11" fill="#5b6b82">终止/失联，未释放租约</text>
+          <circle cx="380" cy="70" r="8" fill="#b45309"/>
+          <text x="380" y="48" text-anchor="middle" font-size="12" font-weight="700" fill="#b45309">t≈90s 租约到期</text>
+          <text x="380" y="96" text-anchor="middle" font-size="11" fill="#5b6b82">until &lt; 数据库当前时间</text>
+          <circle cx="620" cy="70" r="8" fill="#0f766e"/>
+          <text x="620" y="48" text-anchor="middle" font-size="12" font-weight="700" fill="#0f766e">下一对账周期（≤25s+抖动）</text>
+          <text x="620" y="96" text-anchor="middle" font-size="11" fill="#5b6b82">存活副本 claim 成功并接管</text>
+          <line x1="95" y1="70" x2="370" y2="70" stroke="#5b6b82" stroke-width="1.4" marker-end="url(#a3)"/>
+          <line x1="390" y1="70" x2="610" y2="70" stroke="#5b6b82" stroke-width="1.4" marker-end="url(#a3)"/>
+          <text x="810" y="48" text-anchor="middle" font-size="12" font-weight="700" fill="#122033">正常退出</text>
+          <text x="810" y="96" text-anchor="middle" font-size="11" fill="#5b6b82">退出时主动释放 → 立即接手</text>
+        </svg>
+        <div class="caption">图 3 · 崩溃接管时间线；正常滚动升级会主动释放租约，接管更快</div>
+      </div>
+      <p>滚动升级：先起新进程，确认连上库后停旧进程；旧进程退出时释放通道/任务租约，新进程下一轮检查接手；已打开页面断开一次，刷新后进入存活副本。</p>
+    </section>
+
+    <!-- 11 -->
+    <section class="card" id="storage">
+      <h2><span class="num">11</span>存储边界与 HA profile 前置条件</h2>
+      <div class="grid-2">
+        <div class="mini">
+          <h4>HA profile 必须满足</h4>
+          <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:13px">
+            <li>控制面 PostgreSQL（<code>OCTOP_HA=1</code> 将拒绝 SQLite，WP2-7）</li>
+            <li>副本数 ≥2，所有副本同版本</li>
+            <li>入口按健康检查摘除不可用副本，并按 cookie 固定浏览器</li>
+            <li>专家 workspace 使用可迁移 backend（PG / OpenSandbox / S3 / COS；可用 <code>allowed_backend_types</code> 限制不用本机文件系统）</li>
+            <li>PostgreSQL 已创建 <code>vector</code> 扩展（Octop 建表不执行 <code>CREATE EXTENSION</code>）</li>
+            <li>PG 高可用、复制与备份由部署方负责</li>
+          </ul>
+        </div>
+        <div class="mini">
+          <h4>明确不做</h4>
+          <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:13px">
+            <li>active-passive 主备 / 全局 leader 门控</li>
+            <li>全双活 Agent 运行时、会话级状态迁移、in-flight turn 跨节点恢复</li>
+            <li>多租户 SaaS、跨地域双活、CRDT 实时协同</li>
+            <li>跨表/跨应用 ACID、exactly-once 事件</li>
+            <li>Redis 等新增有状态依赖（HA-3 触发条件出现前只做 PG）</li>
+            <li>SQLite → PostgreSQL 迁移工具（多副本从新库开始）</li>
+            <li>Octop 服务端挂 docker.sock 或调 K8s API；HPA 自动扩缩</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 12 -->
+    <section class="card" id="roadmap">
+      <h2><span class="num">12</span>已实现 vs 待硬化（Phase 1 / 2）</h2>
+      <p class="lead">详细工作分解、依赖、验收口径见 <code>design/ha-implementation-breakdown.md</code>；决策依据见 <a href="adr/004-high-availability.md">ADR 004</a> 与 <code>design/enterprise-ha-and-solution-plan.md</code>。</p>
+      <table>
+        <thead><tr><th>ID</th><th>内容</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td>P1-1</td><td>两实例共享 PG 测试夹具（先跑红）</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P1-2</td><td>追加幂等 <code>ON CONFLICT</code> + 回查</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P1-3</td><td>原子计数 / 限额 / UTF-8 字节口径</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P1-4</td><td>Task heartbeat + <code>app_llm_slot</code></td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P1-5</td><td>结构变更 / replace 互斥 + 单事务</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P1-6</td><td>状态机 CAS</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P1-7</td><td>事件平面：per-app 串行 / fencing / 收件箱 / 触发事件同事务</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P2-1</td><td>health live/ready + Helm probe 切换</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P2-2</td><td>核心迁移 advisory lock</td><td><span class="status done">已完成 · c9a87bb9</span></td></tr>
+          <tr><td>P2-3</td><td>可信代理 CIDR（<code>OCTOP_TRUSTED_PROXIES</code>）</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P2-4</td><td>TLS/ACME 与 setup 多副本</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P2-5</td><td>proactive / team sweeper 单例租约</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P2-6</td><td>故障演练脚本 + 测试 + RTO/RPO 文档</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P2-7</td><td><code>OCTOP_HA</code> 守卫</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P3-1..5</td><td>Agent 归属 / 跨副本 WS 广播 / 全局限额 / 角色拆分 / 共享上传会话</td><td><span class="status plan">按需（触发条件见设计文档）</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 13 -->
+    <section class="card" id="boundaries">
+      <h2><span class="num">13</span>边界与非目标</h2>
+      <ul>
+        <li><strong>不是主备</strong>：不做 standby 只起 HTTP 返回 503，不做全局 leader 选举替代资源租约。</li>
+        <li><strong>不是全双活 Agent 运行时</strong>：每个副本加载全部 enabled 专家；每副本仍是单进程（<code>--workers&gt;1</code> 不是 HA）。</li>
+        <li><strong>不保证 in-flight turn 恢复</strong>：需要改依赖库 octop-harness，合同强制要求时另立项。</li>
+        <li><strong>不强推新依赖</strong>：只用 PostgreSQL 原生能力（行租约、条件 UPDATE、advisory lock、后续 LISTEN/NOTIFY）；Redis 仅在 ADR 004 HA-3 触发条件出现后评估。</li>
+        <li><strong>fork 边界</strong>：新能力优先走 <code>octop.extensions</code> 与扩展迁移，降低上游合并成本；核心默认仍是零依赖（SQLite + 本地存储）。</li>
+      </ul>
+    </section>
+
+    <!-- 14 -->
+    <section class="card" id="index">
+      <h2><span class="num">14</span>关键代码索引</h2>
+      <table>
+        <thead><tr><th>主题</th><th>位置</th></tr></thead>
+        <tbody>
+          <tr><td>租约协议与常量</td><td><code>src/octop/infra/db/lease.py:9-102</code>（90/30/25，DB 时钟，claim/renew/release SQL）</td></tr>
+          <tr><td>核心迁移锁</td><td><code>src/octop/infra/db/migrate.py:4920-4944</code>；测试 <code>tests/unit/db/test_migrate_lock.py</code></td></tr>
+          <tr><td>扩展迁移锁 / 水位</td><td><code>src/octop/infra/db/extension_migrations.py:80-175</code>（<code>pg_advisory_xact_lock</code> + 锁内重读）</td></tr>
+          <tr><td>启动 / 控制面绑定 / 运行时装配</td><td><code>src/octop/infra/server.py:530-600</code>（<code>_open_control_plane</code>）、<code>:600-870</code>（<code>_boot_runtime</code>）</td></tr>
+          <tr><td>Cron 租约</td><td><code>src/octop/infra/db/repos/cron.py:281-360</code>；<code>src/octop/infra/cron/manager.py:441-516</code></td></tr>
+          <tr><td>通道租约与 generation</td><td><code>src/octop/infra/db/repos/channels.py:120-200</code>；<code>src/octop/infra/gateway/gateway.py:1181-1260</code>、<code>:515-540</code>、<code>:1395-1425</code></td></tr>
+          <tr><td>连接器凭据租约</td><td><code>src/octop/infra/connectors/service.py:155-225</code></td></tr>
+          <tr><td>App schedule 租约</td><td><code>src/octop/infra/db/repos/app_schedules.py:306-386</code>；<code>src/octop/infra/apps/scheduler.py:120-190</code></td></tr>
+          <tr><td>App task 租约</td><td><code>src/octop/infra/db/repos/app_tasks.py:186-260</code>；<code>src/octop/infra/apps/task_runner.py:90-170</code></td></tr>
+          <tr><td>外部事件投递租约</td><td><code>src/octop/infra/db/repos/external_deliveries.py:110-200</code>；<code>src/octop/infra/events/worker.py:140-175,225-265,450-480</code></td></tr>
+          <tr><td>专家记忆后端选择</td><td><code>src/octop/infra/agents/memory/backend.py:29-55</code></td></tr>
+          <tr><td>健康接口</td><td><code>src/octop/api/routers/health.py</code>；<code>deploy/helm/octop/templates/deployment.yaml:122-140</code></td></tr>
+          <tr><td>客户端 IP 解析</td><td><code>src/octop/api/common/client_ip.py:44-56</code></td></tr>
+          <tr><td>WS hub / 通知推送</td><td><code>src/octop/infra/gateway/ws/ws_hub.py:90-150</code>；<code>src/octop/api/routers/chat/notify_ws.py:35-70</code></td></tr>
+          <tr><td>proactive / team sweeper</td><td><code>src/octop/infra/proactive/scheduler.py:318-430</code>；<code>src/octop/infra/agents/teams/sweeper.py:50-95,350-375</code></td></tr>
+          <tr><td>MiniApp 行写入 / 统计 / replace / schema</td><td><code>src/octop/infra/db/repos/apps.py:446-535,876-976,1059-1132</code>；<code>src/octop/infra/apps/service.py:224-239,2869-2925,5620-5700,9324-9366,10362-10485</code></td></tr>
+          <tr><td>Deployment / 文档</td><td><code>deploy/helm/octop/values.yaml</code>、<code>templates/ingress.yaml</code>、<code>deploy/docker/docker-compose.cluster.yml</code>、<code>docs/cluster_CN.md</code>、<code>docs/adr/004-high-availability.md</code></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer>Octop HA 实现架构 · 基线 master @ 5d441637 · 2026-12-16 · 与 design/enterprise-ha-and-solution-plan.md / design/ha-implementation-breakdown.md 配套</footer>
+  </main>
+</div>
+
+</body>
+</html>
