@@ -30,7 +30,7 @@ def test_skill_packages_table_exists(db: SqlitePool) -> None:
         ).fetchone()[0]
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(skill_packages)").fetchall()}
     assert "skill_packages" in names
-    assert v == 55
+    assert v == 56
     assert "skill_package_id" in cols
 
 

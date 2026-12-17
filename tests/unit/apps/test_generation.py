@@ -172,3 +172,31 @@ async def test_generate_truncates_long_output(world: World) -> None:  # noqa: F8
     model = _FakeModel(_final("x" * (MAX_OUTPUT_CHARS + 100)))
     generated = await _generator(world, model).generate(row, user_id=world.alice_id, prompt="hi")
     assert len(generated.text) == MAX_OUTPUT_CHARS
+
+
+async def test_generate_settles_token_quota_reservation(world: World) -> None:  # noqa: F811
+    from octop.infra.db.repos.token_quota import TokenQuotaRepo
+    from octop.infra.db.repos.usage import UsageRepo
+    from octop.infra.db.repos.user_policies import UserPolicyRepo
+
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    policies = UserPolicyRepo(world.db)
+    policies.set(world.alice_id, "token_quota", "5")
+    quota = TokenQuotaRepo(world.db)
+    usage = UsageRepo(world.db)
+    generator = AppGenerator(
+        agents=_Agents(_FakeModel(_final("ok"))),
+        usage_repo=usage,
+        policy_repo=policies,
+        token_quota_repo=quota,
+    )
+
+    generated = await generator.generate(row, user_id=world.alice_id, prompt="hi")
+    assert generated.text == "ok"
+    assert quota.reserved_tokens(world.alice_id) == 0
+    assert usage.total_tokens_for_user(world.alice_id) == 14
+
+    with pytest.raises(OctopError) as exc:
+        await generator.generate(row, user_id=world.alice_id, prompt="again")
+    assert exc.value.code is ErrorCode.TOKEN_QUOTA_EXCEEDED

@@ -39,8 +39,10 @@ from octop.infra.db.repos.apps import (
     ASSISTANT_ROLE_USER,
     LightAppRepo,
 )
+from octop.infra.db.repos.token_quota import TokenQuotaRepo
 from octop.infra.errors import OctopError
 from octop.infra.users.resource_policy import assert_token_quota_available
+from octop.infra.users.token_quota import release_token_quota, reserve_token_quota
 from octop.infra.utils.llm_text import llm_text_and_thinking
 from octop.infra.utils.locale import Locale
 
@@ -253,6 +255,7 @@ class AppAssistant:
         agents: AppModelSource,
         usage_repo: Any | None = None,
         policy_repo: Any | None = None,
+        token_quota_repo: TokenQuotaRepo | None = None,
         member_service: AppMemberService | None = None,
         task_service: AppTaskService | None = None,
     ) -> None:
@@ -261,6 +264,7 @@ class AppAssistant:
         self._agents = agents
         self._usage_repo = usage_repo
         self._policy_repo = policy_repo
+        self._token_quota_repo = token_quota_repo
         self._member_service = member_service
         self._task_service = task_service
 
@@ -319,8 +323,14 @@ class AppAssistant:
     async def stream(self, prepared: PreparedAsk) -> AsyncIterator[dict[str, Any]]:
         """Yield thinking / tool_start / tool_end / token / chart / done / error."""
         row, user_id, question = prepared.row, prepared.user_id, prepared.question
+        reservation = None
         try:
             self._check_owner_quota(row)
+            reservation = await reserve_token_quota(
+                self._token_quota_repo,
+                user_id=row.owner_user_id,
+                source="app_assistant",
+            )
             messages = await self._messages_for(row, user_id, question, prepared.locale)
             charts: list[dict[str, Any]] = []
             process: list[dict[str, Any]] = []
@@ -468,12 +478,15 @@ class AppAssistant:
                     charts=charts,
                     process=process,
                     citations=citations,
+                    reservation_id=reservation.reservation_id if reservation else None,
                 )
         except OctopError as exc:
             yield {"type": "error", "message": exc.localized_message(prepared.locale)}
         except Exception:
             logger.exception("app assistant failed app=%s", row.app_id)
             yield {"type": "error", "message": tr("light_apps.assistant_failed", prepared.locale)}
+        finally:
+            await release_token_quota(self._token_quota_repo, reservation)
 
     async def _finalize_answer(
         self,
@@ -866,6 +879,7 @@ class AppAssistant:
         charts: list[dict[str, Any]] | None = None,
         process: list[dict[str, Any]] | None = None,
         citations: list[dict[str, str]] | None = None,
+        reservation_id: str | None = None,
     ) -> None:
         self._app_repo.add_assistant_message(
             row.app_id, user_id, role=ASSISTANT_ROLE_USER, content=question
@@ -883,15 +897,18 @@ class AppAssistant:
         if self._usage_repo is None:
             return
         try:
-            self._usage_repo.record(
-                agent_id=row.agent_id,
+            kwargs: dict[str, Any] = {
+                "agent_id": row.agent_id,
                 # 归属创建者（对话历史仍按调用者分区）
-                user_id=row.owner_user_id,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                model=model_ref,
-                source="app_assistant",
-            )
+                "user_id": row.owner_user_id,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "model": model_ref,
+                "source": "app_assistant",
+            }
+            if reservation_id:
+                kwargs["reservation_id"] = reservation_id
+            self._usage_repo.record(**kwargs)
         except Exception:
             logger.warning("failed to record app assistant usage", exc_info=True)
 

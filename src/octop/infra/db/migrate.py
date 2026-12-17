@@ -3173,6 +3173,27 @@ def _ensure_ha_leases_schema(db: DatabasePool) -> None:
         _ensure_column(db, "team_waits", "owner_instance_id", "TEXT")
 
 
+def _ensure_usage_reservations_schema(db: DatabasePool) -> None:
+    """Create v56 short-lived token quota reservation table."""
+    with db.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS usage_reservations (
+              reservation_id TEXT PRIMARY KEY,
+              user_id        INTEGER NOT NULL,
+              tokens         INTEGER NOT NULL,
+              source         TEXT NOT NULL DEFAULT '',
+              created_at     INTEGER NOT NULL,
+              expires_at     INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_usage_reservations_user "
+            "ON usage_reservations(user_id, expires_at)"
+        )
+
+
 def _ensure_ha_realtime_schema(db: DatabasePool) -> None:
     """Create v55 short-lived cross-replica WebSocket frame relay table."""
     pk = _integer_pk_sql(db)
@@ -4785,6 +4806,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     53: _ensure_ha_leases_schema,
     54: _ensure_global_quotas_schema,
     55: _ensure_ha_realtime_schema,
+    56: _ensure_usage_reservations_schema,
 }
 
 

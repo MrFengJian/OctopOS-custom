@@ -28,8 +28,10 @@ from octop.infra.apps.service import AppRecord, AppService
 from octop.infra.apps.task_types import TaskType, build_prompt, get_task_type, parse_output
 from octop.infra.db.repos.app_tasks import AppTaskRepo, AppTaskRow
 from octop.infra.db.repos.quotas import QuotaRepo
+from octop.infra.db.repos.token_quota import TokenQuotaRepo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.resource_policy import assert_token_quota_available
+from octop.infra.users.token_quota import release_token_quota, reserve_token_quota
 from octop.infra.utils.llm_text import llm_text_and_thinking
 
 logger = logging.getLogger(__name__)
@@ -108,6 +110,7 @@ class AppTaskService:
         policy_repo: Any | None = None,
         audit_repo: Any | None = None,
         quota_repo: QuotaRepo | None = None,
+        token_quota_repo: TokenQuotaRepo | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._app_service = app_service
@@ -118,6 +121,7 @@ class AppTaskService:
         self._policy_repo = policy_repo
         self._audit_repo = audit_repo
         self._quota_repo = quota_repo
+        self._token_quota_repo = token_quota_repo
         self._clock = clock or time.time
 
     # ----- create / read / cancel ----------------------------------------
@@ -277,10 +281,32 @@ class AppTaskService:
         # Shared LLM slot: rejects immediately with APP_BUSY; the runner
         # releases the task without consuming an attempt and retries next tick.
         async with app_llm_slot(task.app_id, quota_repo=self._quota_repo):
-            return await self._execute(task, spec)
+            row = self._app_service.get(task.app_id)
+            reservation = await reserve_token_quota(
+                self._token_quota_repo,
+                user_id=row.owner_user_id,
+                tokens=spec.max_tokens,
+                source="app_task",
+            )
+            try:
+                return await self._execute(
+                    task,
+                    spec,
+                    row=row,
+                    reservation_id=reservation.reservation_id if reservation else None,
+                )
+            finally:
+                await release_token_quota(self._token_quota_repo, reservation)
 
-    async def _execute(self, task: AppTaskRow, spec: TaskType) -> AppTaskResult:
-        row = self._app_service.get(task.app_id)
+    async def _execute(
+        self,
+        task: AppTaskRow,
+        spec: TaskType,
+        *,
+        row: AppRecord | None = None,
+        reservation_id: str | None = None,
+    ) -> AppTaskResult:
+        row = row or self._app_service.get(task.app_id)
         row_record = self._app_repo.get_data_row(task.app_id, task.row_id)
         if row_record is None:
             raise ValueError("row no longer exists")
@@ -309,7 +335,13 @@ class AppTaskService:
         else:
             parsed, usage = await self._ask_json(llm, spec, base_messages)
 
-        self._record_usage(task, row, model_ref, usage)
+        self._record_usage(
+            task,
+            row,
+            model_ref,
+            usage,
+            reservation_id=reservation_id,
+        )
         if task.cancel_requested:
             raise AppTaskCancelled(task.task_id)
 
@@ -654,21 +686,26 @@ class AppTaskService:
         row: AppRecord,
         model_ref: str,
         usage: Mapping[str, Any],
+        *,
+        reservation_id: str | None = None,
     ) -> None:
         if self._usage_repo is None:
             return
         try:
-            self._usage_repo.record(
-                agent_id=row.agent_id,
+            kwargs: dict[str, Any] = {
+                "agent_id": row.agent_id,
                 # The app owner pays for app AI; the task actor is audited separately.
-                user_id=row.owner_user_id,
-                app_id=task.app_id,
-                task_id=task.task_id,
-                input_tokens=int(usage.get("input_tokens") or 0),
-                output_tokens=int(usage.get("output_tokens") or 0),
-                model=model_ref,
-                source="app_task",
-            )
+                "user_id": row.owner_user_id,
+                "app_id": task.app_id,
+                "task_id": task.task_id,
+                "input_tokens": int(usage.get("input_tokens") or 0),
+                "output_tokens": int(usage.get("output_tokens") or 0),
+                "model": model_ref,
+                "source": "app_task",
+            }
+            if reservation_id:
+                kwargs["reservation_id"] = reservation_id
+            self._usage_repo.record(**kwargs)
         except Exception:
             logger.warning("failed to record app task usage", exc_info=True)
 

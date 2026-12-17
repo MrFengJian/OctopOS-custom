@@ -330,6 +330,7 @@ def build_task_service(
         policy_repo=services.repos.user_policy_repo,
         audit_repo=services.repos.audit_repo,
         quota_repo=services.repos.quota_repo,
+        token_quota_repo=services.repos.token_quota_repo,
     )
 
 

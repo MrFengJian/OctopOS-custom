@@ -464,3 +464,38 @@ def test_thread_turn_lease_is_exclusive_across_replicas() -> None:
                 await lease_b.release()
 
         asyncio.run(scenario())
+
+
+def test_token_quota_reservation_is_atomic_across_replicas() -> None:
+    from octop.infra.db.repos.token_quota import TokenQuotaRepo
+    from octop.infra.db.repos.user_policies import UserPolicyRepo
+    from octop.infra.db.repos.users import UserRepo
+    from octop.infra.errors import ErrorCode, OctopError
+
+    with _two_replicas("token_quota") as (first, second, _url):
+        uid = UserRepo(first).create(
+            username=f"u_{uuid.uuid4().hex[:8]}", password_hash="h", role="admin"
+        )
+        UserPolicyRepo(first).set(uid, "token_quota", "100")
+        repo_a = TokenQuotaRepo(first)
+        repo_b = TokenQuotaRepo(second)
+        barrier = threading.Barrier(2)
+
+        def worker(repo: TokenQuotaRepo, *, barrier: threading.Barrier = barrier) -> str:
+            barrier.wait(timeout=10)
+            try:
+                reservation = repo.reserve(user_id=uid, tokens=60, source="test")
+                return "unlimited" if reservation is None else reservation.reservation_id
+            except OctopError as exc:
+                assert exc.code is ErrorCode.TOKEN_QUOTA_EXCEEDED
+                return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            fut_a = workers.submit(worker, repo_a)
+            fut_b = workers.submit(worker, repo_b)
+            results = [fut_a.result(timeout=30), fut_b.result(timeout=30)]
+        assert results.count("rejected") == 1
+        winner = next(item for item in results if item not in {"rejected", "unlimited"})
+        assert repo_a.reserved_tokens(uid) == 60
+        assert repo_b.release(winner) is True
+        assert repo_a.reserved_tokens(uid) == 0

@@ -123,6 +123,7 @@ from octop.infra.connectors.builder import (
 )
 from octop.infra.connectors.service import ConnectorService
 from octop.infra.db.repos.audit import ACTOR_SYSTEM
+from octop.infra.db.repos.token_quota import TokenQuotaRepo, TokenQuotaReservation
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.skills.presentation import apply_skill_presentation, localize_skill_summary
 from octop.infra.skills.skill_package_store import SkillPackageStore
@@ -130,6 +131,7 @@ from octop.infra.skills.workspace_catalog import (
     list_workspace_skill_summaries,
     repair_workspace_skill_manifests,
 )
+from octop.infra.users.token_quota import release_token_quota, reserve_token_quota
 from octop.infra.utils.locale import DEFAULT_LOCALE, Locale, resolve_user_locale
 from octop.infra.utils.stream_close import close_event_stream
 from octop.infra.utils.turn_failure import turn_model_scope
@@ -2462,38 +2464,91 @@ class AgentManager:
         finally:
             self._end_invocation(agent_id)
 
+    def _quota_user_from_request(self, request: dict[str, Any]) -> int | None:
+        candidates: list[Any] = [request.get("user")]
+        configurable = request.get("configurable")
+        if isinstance(configurable, dict):
+            candidates.append(configurable.get("user"))
+        for raw in candidates:
+            if isinstance(raw, bool):
+                continue
+            if isinstance(raw, int) and raw > 0:
+                return raw
+            if isinstance(raw, str) and raw.strip().isdigit():
+                uid = int(raw.strip())
+                if uid > 0:
+                    return uid
+        return None
+
+    def _thread_owner_user_id(self, thread_id: str) -> int | None:
+        thread_repo = getattr(self._repos, "thread_repo", None)
+        if thread_repo is None or not thread_id:
+            return None
+        try:
+            row = thread_repo.get(thread_id)
+        except Exception:
+            return None
+        raw = getattr(row, "user_id", None)
+        return int(raw) if isinstance(raw, int) and raw > 0 else None
+
+    def _token_quota_repo(self) -> TokenQuotaRepo | None:
+        repo = getattr(self._repos, "token_quota_repo", None)
+        return repo if isinstance(repo, TokenQuotaRepo) else None
+
+    async def _reserve_turn_quota(
+        self,
+        user_id: int | None,
+        source: str,
+    ) -> TokenQuotaReservation | None:
+        repo = self._token_quota_repo()
+        if repo is None or user_id is None or user_id <= 0:
+            return None
+        return await reserve_token_quota(repo, user_id=user_id, source=source)
+
+    async def _release_turn_quota(self, reservation: TokenQuotaReservation | None) -> None:
+        if reservation is None:
+            return
+        await release_token_quota(self._token_quota_repo(), reservation)
+
     async def stream(self, agent_id: str, request: dict[str, Any]) -> AsyncIterator[Any]:
         """Stream harness chunks (Langfuse tracing handled inside octop-harness)."""
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
 
-        thread_id = str(request.get("thread_id") or "")
-        async with (
-            self._thread_execution_lock(agent_id, thread_id),
-            self._track_invocation(agent_id),
-        ):
-            self._apply_pending_bootstrap_graph_refresh(agent_id)
-            req = self._prepare_stream_request(agent_id, request)
-            await attach_managed_turn(self, agent_id, req)
-            from octop.infra.agents.teams.file_target import (  # noqa: PLC0415
-                bind_turn_file_target,
-            )
-
-            with (
-                hitl_thread_scope(thread_id_from_request(req)),
-                turn_model_scope(self._stream_model_label(agent_id, req, thread_id)),
-                self._turn_model_access_from_request(req),
-                bind_turn_file_target(req),
+        quota_reservation = await self._reserve_turn_quota(
+            self._quota_user_from_request(request),
+            "agent_stream",
+        )
+        try:
+            thread_id = str(request.get("thread_id") or "")
+            async with (
+                self._thread_execution_lock(agent_id, thread_id),
+                self._track_invocation(agent_id),
             ):
-                chunk_stream = self._harness_manager.stream(agent_id, cast(Any, req))
-                try:
-                    async for chunk in chunk_stream:
-                        if is_state_replay_chunk(chunk):
-                            continue
-                        yield chunk
-                finally:
-                    await close_event_stream(chunk_stream)
-            self._apply_pending_bootstrap_graph_refresh(agent_id)
+                self._apply_pending_bootstrap_graph_refresh(agent_id)
+                req = self._prepare_stream_request(agent_id, request)
+                await attach_managed_turn(self, agent_id, req)
+                from octop.infra.agents.teams.file_target import (  # noqa: PLC0415
+                    bind_turn_file_target,
+                )
+
+                with (
+                    hitl_thread_scope(thread_id_from_request(req)),
+                    turn_model_scope(self._stream_model_label(agent_id, req, thread_id)),
+                    self._turn_model_access_from_request(req),
+                    bind_turn_file_target(req),
+                ):
+                    chunk_stream = self._harness_manager.stream(agent_id, cast(Any, req))
+                    try:
+                        async for chunk in chunk_stream:
+                            if is_state_replay_chunk(chunk):
+                                continue
+                            yield chunk
+                    finally:
+                        await close_event_stream(chunk_stream)
+                self._apply_pending_bootstrap_graph_refresh(agent_id)
+        finally:
+            await self._release_turn_quota(quota_reservation)
 
     def _turn_model_access_from_request(self, request: dict[str, Any]) -> Any:
         raw = request.get("user")
@@ -2531,23 +2586,30 @@ class AgentManager:
         """Non-streaming harness invocation (one-shot agent call)."""
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
-        async with self._track_invocation(agent_id):
-            self._apply_pending_bootstrap_graph_refresh(agent_id)
-            req = self._prepare_stream_request(agent_id, request)
-            thread_id = str(req.get("thread_id") or thread_id_from_request(req) or "")
-            await attach_managed_turn(self, agent_id, req)
-            from octop.infra.agents.teams.file_target import (  # noqa: PLC0415
-                bind_turn_file_target,
-            )
+        quota_reservation = await self._reserve_turn_quota(
+            self._quota_user_from_request(request),
+            "agent_call",
+        )
+        try:
+            async with self._track_invocation(agent_id):
+                self._apply_pending_bootstrap_graph_refresh(agent_id)
+                req = self._prepare_stream_request(agent_id, request)
+                thread_id = str(req.get("thread_id") or thread_id_from_request(req) or "")
+                await attach_managed_turn(self, agent_id, req)
+                from octop.infra.agents.teams.file_target import (  # noqa: PLC0415
+                    bind_turn_file_target,
+                )
 
-            with (
-                hitl_thread_scope(thread_id_from_request(req)),
-                turn_model_scope(self._stream_model_label(agent_id, req, thread_id)),
-                self._turn_model_access_from_request(req),
-                bind_turn_file_target(req),
-            ):
-                result = await self._harness_manager.call(agent_id, cast(Any, req))
-            self._apply_pending_bootstrap_graph_refresh(agent_id)
+                with (
+                    hitl_thread_scope(thread_id_from_request(req)),
+                    turn_model_scope(self._stream_model_label(agent_id, req, thread_id)),
+                    self._turn_model_access_from_request(req),
+                    bind_turn_file_target(req),
+                ):
+                    result = await self._harness_manager.call(agent_id, cast(Any, req))
+                self._apply_pending_bootstrap_graph_refresh(agent_id)
+        finally:
+            await self._release_turn_quota(quota_reservation)
         if not isinstance(result, dict):
             return {"result": result}
         return result
@@ -2631,27 +2693,36 @@ class AgentManager:
         """
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
-        context = self._hitl_resume_context(thread_id, acting_user_id=user_id)
-        async with (
-            self._thread_execution_lock(agent_id, thread_id),
-            self._track_invocation(agent_id),
-        ):
-            self._apply_pending_bootstrap_graph_refresh(agent_id)
-            with (
-                hitl_thread_scope(thread_id),
-                tool_scope(agent_id, user_id, **context),
-                turn_model_scope(self._stream_model_label(agent_id, {}, thread_id)),
-                self._turn_model_access_for_thread(thread_id),
+        quota_user = (
+            user_id
+            if isinstance(user_id, int) and user_id > 0
+            else self._thread_owner_user_id(thread_id)
+        )
+        quota_reservation = await self._reserve_turn_quota(quota_user, "agent_resume")
+        try:
+            context = self._hitl_resume_context(thread_id, acting_user_id=user_id)
+            async with (
+                self._thread_execution_lock(agent_id, thread_id),
+                self._track_invocation(agent_id),
             ):
-                chunk_stream = self._harness_manager.resume_hitl(agent_id, thread_id, decisions)
-                try:
-                    async for chunk in chunk_stream:
-                        if is_state_replay_chunk(chunk):
-                            continue
-                        yield chunk
-                finally:
-                    await close_event_stream(chunk_stream)
-            self._apply_pending_bootstrap_graph_refresh(agent_id)
+                self._apply_pending_bootstrap_graph_refresh(agent_id)
+                with (
+                    hitl_thread_scope(thread_id),
+                    tool_scope(agent_id, user_id, **context),
+                    turn_model_scope(self._stream_model_label(agent_id, {}, thread_id)),
+                    self._turn_model_access_for_thread(thread_id),
+                ):
+                    chunk_stream = self._harness_manager.resume_hitl(agent_id, thread_id, decisions)
+                    try:
+                        async for chunk in chunk_stream:
+                            if is_state_replay_chunk(chunk):
+                                continue
+                            yield chunk
+                    finally:
+                        await close_event_stream(chunk_stream)
+                self._apply_pending_bootstrap_graph_refresh(agent_id)
+        finally:
+            await self._release_turn_quota(quota_reservation)
 
     def cancel_stream(self, agent_id: str, thread_id: str) -> None:
         """Signal octop-harness to stop the active stream for *(agent_id, thread_id)*."""
@@ -5782,6 +5853,7 @@ class AgentManager:
                 policy_repo=self._repos.user_policy_repo,
                 audit_repo=self._repos.audit_repo,
                 quota_repo=self._repos.quota_repo,
+                token_quota_repo=self._repos.token_quota_repo,
             )
             app_tools = filter_app_tools(
                 build_app_tools(

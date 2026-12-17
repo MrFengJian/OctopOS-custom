@@ -78,6 +78,7 @@ from octop.infra.db.repos.team_waits import TeamWaitRepo
 from octop.infra.db.repos.thread_messages import ThreadMessageRepo
 from octop.infra.db.repos.thread_shares import ThreadShareRepo
 from octop.infra.db.repos.threads import ThreadRepo
+from octop.infra.db.repos.token_quota import TokenQuotaRepo
 from octop.infra.db.repos.trajectory_events import TrajectoryEventRepo
 from octop.infra.db.repos.usage import UsageRepo
 from octop.infra.db.repos.user_group_members import UserGroupMemberRepo
@@ -169,6 +170,7 @@ class RepoBundle:
     control_file_repo: ControlFileRepo
     quota_repo: QuotaRepo
     realtime_frame_repo: RealtimeFrameRepo
+    token_quota_repo: TokenQuotaRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -249,6 +251,7 @@ class RepoBundle:
             control_file_repo=ControlFileRepo(db),
             quota_repo=QuotaRepo(db),
             realtime_frame_repo=RealtimeFrameRepo(db),
+            token_quota_repo=TokenQuotaRepo(db),
         )
 
 
@@ -537,6 +540,10 @@ class SharedServices:
     @property
     def realtime_frame_repo(self) -> RealtimeFrameRepo:
         return self.repos.realtime_frame_repo
+
+    @property
+    def token_quota_repo(self) -> TokenQuotaRepo:
+        return self.repos.token_quota_repo
 
     def avatars(self, kind: str) -> Any:
         from octop.infra.users.profile_avatar import AvatarNamespace

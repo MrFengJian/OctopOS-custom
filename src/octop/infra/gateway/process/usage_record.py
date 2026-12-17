@@ -307,6 +307,7 @@ def record_turn_usage(
     username: str = "",
     team_id: str | None = None,
     runtime_repo: Any | None = None,
+    reservation_id: str | None = None,
 ) -> None:
     """Append one cache-aware turn row without allowing ledger errors to break chat.
 
@@ -336,6 +337,8 @@ def record_turn_usage(
         if agent_name or username:
             kwargs["agent_name"] = agent_name
             kwargs["username"] = username
+        if reservation_id:
+            kwargs["reservation_id"] = reservation_id
         usage_repo.record(**kwargs)
         if runtime_repo is not None and team_id:
             # Atomic increment: a read-modify-write loses turns whenever two

@@ -51,7 +51,7 @@ def test_v38_migrates_source_intervals(tmp_path: Path) -> None:
         _seed_source(db)
 
     migrate.run_migrations(db)
-    assert _version(db) == 55
+    assert _version(db) == 56
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM light_app_schedules").fetchall()
     assert len(rows) == 1

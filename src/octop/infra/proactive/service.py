@@ -35,6 +35,8 @@ from octop.infra.agents.providers.reasoning import (
 )
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfig
 from octop.infra.db.repos.threads import ThreadRow
+from octop.infra.db.repos.token_quota import TokenQuotaRepo
+from octop.infra.errors import OctopError
 from octop.infra.gateway.process.usage_record import record_turn_usage, turn_usage_from_messages
 from octop.infra.gateway.thread_turn_lease import (
     ThreadTurnBusy,
@@ -45,6 +47,7 @@ from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.history.projection import message_inputs
 from octop.infra.proactive.model import resolve_care_model_ref
 from octop.infra.proactive.picker import EpisodePicker
+from octop.infra.users.token_quota import release_token_quota, reserve_token_quota
 from octop.infra.utils.llm_text import ainvoke_text_with_message
 from octop.infra.utils.locale import normalize_locale
 from octop.infra.utils.ulid import new_ulid
@@ -136,6 +139,7 @@ class ProactiveCareService:
         agent_manager: AgentManager,
         thread_message_repo: ThreadMessageRepo | None = None,
         usage_repo: Any | None = None,
+        token_quota_repo: TokenQuotaRepo | None = None,
         timezone: str = "Asia/Shanghai",
     ) -> None:
         self._gateway = gateway
@@ -143,6 +147,7 @@ class ProactiveCareService:
         self._agent_manager = agent_manager
         self._thread_message_repo = thread_message_repo
         self._usage_repo = usage_repo
+        self._token_quota_repo = token_quota_repo
         self._timezone = timezone or "Asia/Shanghai"
         self._picker = EpisodePicker(
             top_k=3,
@@ -449,6 +454,19 @@ class ProactiveCareService:
             return
         care_raw_msg: Any = None
         try:
+            reservation = await reserve_token_quota(
+                self._token_quota_repo,
+                user_id=uid,
+                source="proactive_care",
+            )
+        except OctopError:
+            logger.info(
+                "ProactiveCareService: token quota exceeded agent=%s user=%s; skipping",
+                agent_id,
+                uid,
+            )
+            return
+        try:
             llm = self._generation_model(agent, cfg, model_ref)
             messages = [
                 SystemMessage(content=system_prompt),
@@ -490,6 +508,7 @@ class ProactiveCareService:
                         thread_id=str(getattr(session_row, "thread_id", "") or ""),
                         usage=usage_payload,
                         source="proactive_care",
+                        reservation_id=reservation.reservation_id if reservation else None,
                     )
             if not care_text:
                 logger.warning(
@@ -502,6 +521,8 @@ class ProactiveCareService:
                 "ProactiveCareService: LLM call failed agent=%s", agent_id, exc_info=True
             )
             return
+        finally:
+            await release_token_quota(self._token_quota_repo, reservation)
 
         # 7. Persist and push the message directly without invoking the agent.
         if can_send is not None and not can_send():

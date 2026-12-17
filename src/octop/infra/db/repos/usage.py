@@ -225,10 +225,11 @@ class UsageRepo:
         app_id: str = "",
         task_id: str = "",
         ts: int | None = None,
+        reservation_id: str | None = None,
     ) -> int:
-        """Append one usage row. Returns the new row id."""
-        with self._db.connect() as conn:
-            return insert_returning_id(
+        """Append one usage row, settling an optional quota reservation atomically."""
+        with self._db.transaction() as conn:
+            row_id = insert_returning_id(
                 conn,
                 """
                 INSERT INTO usage_log (
@@ -263,6 +264,12 @@ class UsageRepo:
                     task_id,
                 ),
             )
+            if reservation_id:
+                conn.execute(
+                    "DELETE FROM usage_reservations WHERE reservation_id = ? AND user_id = ?",
+                    (reservation_id, int(user_id)),
+                )
+        return row_id
 
     # --- read / aggregate ------------------------------------------------
 

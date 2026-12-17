@@ -1244,6 +1244,7 @@ def _assistant(server: OctopServer, service: AppService) -> AppAssistant:
         agents=server.app_runtime.agent_registry,
         usage_repo=server.services.usage_repo,
         policy_repo=server.services.user_policy_repo,
+        token_quota_repo=server.services.repos.token_quota_repo,
         member_service=AppMemberService(
             app_repo=server.services.light_app_repo,
             user_repo=server.services.user_repo,
@@ -1259,6 +1260,7 @@ def _generator(server: OctopServer) -> AppGenerator:
         agents=server.app_runtime.agent_registry,
         usage_repo=server.services.usage_repo,
         policy_repo=server.services.user_policy_repo,
+        token_quota_repo=server.services.repos.token_quota_repo,
     )
 
 
@@ -1274,6 +1276,7 @@ def _task_service(server: OctopServer) -> AppTaskService:
         policy_repo=server.services.user_policy_repo,
         audit_repo=server.services.audit_repo,
         quota_repo=server.services.repos.quota_repo,
+        token_quota_repo=server.services.repos.token_quota_repo,
     )
 
 
