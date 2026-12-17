@@ -638,7 +638,7 @@ def _relation_exists(db: DatabasePool, table: str, conn: Any | None = None) -> b
         if db.dialect == "postgresql":
             row = cursor.execute(
                 "SELECT 1 FROM information_schema.tables "
-                "WHERE table_schema = 'public' AND table_name = ?",
+                "WHERE table_schema = current_schema() AND table_name = ?",
                 (table,),
             ).fetchone()
         else:
@@ -659,7 +659,7 @@ def _relation_columns(db: DatabasePool, table: str) -> set[str]:
         if db.dialect == "postgresql":
             rows = conn.execute(
                 "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = 'public' AND table_name = ?",
+                "WHERE table_schema = current_schema() AND table_name = ?",
                 (table,),
             ).fetchall()
             return {str(row["column_name"] if isinstance(row, Mapping) else row[0]) for row in rows}
