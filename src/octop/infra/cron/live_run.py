@@ -22,6 +22,11 @@ from octop.infra.gateway.session_execution import (
     SessionBusyTimeout,
     SessionExecutionRegistry,
 )
+from octop.infra.gateway.thread_turn_lease import (
+    ThreadTurnBusy,
+    ThreadTurnLease,
+    ThreadTurnLeaseManager,
+)
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.utils.llm_text import strip_thinking
 from octop.infra.utils.locale import resolve_user_locale
@@ -80,6 +85,7 @@ async def deliver_tracked(
     thread_id = ""
     turn_started = False
     terminal_error: str | None = None
+    db_lease: ThreadTurnLease | None = None
     try:
         session = await _prepare_session(service, command)
         thread_id = session.thread_id
@@ -100,9 +106,29 @@ async def deliver_tracked(
                 cron_id=command.cron_id,
                 steer=steer,
             )
-        except SessionBusyTimeout as exc:
+            manager = getattr(service._gateway, "thread_turn_leases", None)
+            if isinstance(manager, ThreadTurnLeaseManager):
+
+                def _cancel_lost() -> None:
+                    cancel = getattr(service._agent_manager, "cancel_stream", None)
+                    if callable(cancel):
+                        try:
+                            cancel(command.agent_id, thread_id)
+                        except Exception:
+                            logger.warning(
+                                "failed cancelling cron stream after lease loss thread=%s",
+                                thread_id,
+                                exc_info=True,
+                            )
+
+                db_lease = await manager.acquire(thread_id, on_lost=_cancel_lost)
+        except (SessionBusyTimeout, ThreadTurnBusy) as exc:
             if repo is not None:
-                repo.finish(run_id, status="timed_out", error="session busy")
+                repo.finish(
+                    run_id,
+                    status="timed_out",
+                    error="thread busy" if isinstance(exc, ThreadTurnBusy) else "session busy",
+                )
             locale = resolve_user_locale(
                 user_repo=service._repos.user_repo, user_id=command.user_id
             )
@@ -149,6 +175,8 @@ async def deliver_tracked(
                 except Exception:
                     logger.exception("cron dashboard turn end failed for %s", thread_id)
             registry.release(thread_id, run_id)
+        if db_lease is not None:
+            await db_lease.release()
 
 
 async def _prepare_session(service: Any, command: CronDeliveryCommand) -> Any:

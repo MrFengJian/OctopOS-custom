@@ -27,9 +27,11 @@ def test_job_claim_is_exclusive_and_expires(tmp_path: Path) -> None:
             conn.execute("UPDATE job_claims SET lease_until = 0 WHERE job_key = 'k1'")
         assert ha.claim_job("k1", "b", lease_seconds=60) is True
         assert ha.job_owner("k1") == "b"
+        assert ha.job_live("k1") is True
         assert ha.release_job("k1", "a") is False
         assert ha.release_job("k1", "b") is True
         assert ha.job_owner("k1") is None
+        assert ha.job_live("k1") is False
     finally:
         pool.close()
 

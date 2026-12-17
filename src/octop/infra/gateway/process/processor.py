@@ -89,6 +89,11 @@ from octop.infra.gateway.slash.catalog import HITL_APPROVAL_COMMANDS, spec_for
 from octop.infra.gateway.slash.ctx import SlashCtx, build_slash_ctx
 from octop.infra.gateway.slash.parser import parse_slash
 from octop.infra.gateway.slash.runner import try_handle_slash
+from octop.infra.gateway.thread_turn_lease import (
+    ThreadTurnBusy,
+    ThreadTurnLease,
+    ThreadTurnLeaseManager,
+)
 from octop.infra.history.projection import (
     TurnHistoryTracker,
     message_input,
@@ -1649,6 +1654,14 @@ class GlobalProcessor:
         history_tracker = TurnHistoryTracker.from_request({})
         projection_state = StreamProjectionState()
         try:
+            turn_lease = await self._acquire_thread_turn_lease(thread_id, agent_id=agent_id)
+        except ThreadTurnBusy:
+            from octop.i18n import tr  # noqa: PLC0415
+
+            yield MessageEvent.text(tr("threads.busy", locale))
+            yield MessageEvent.completed()
+            return
+        try:
             model_route = self._resolve_harness_model_route(
                 agent_id,
                 thread_id,
@@ -1868,7 +1881,37 @@ class GlobalProcessor:
                 clear = getattr(self._gateway, "clear_im_bridge_cancel", None)
                 if callable(clear):
                     clear(bridge_turn_id)
+            if turn_lease is not None:
+                await turn_lease.release()
         yield MessageEvent.completed()
+
+    def _thread_turn_manager(self) -> ThreadTurnLeaseManager | None:
+        candidate = getattr(self._gateway, "thread_turn_leases", None)
+        return candidate if isinstance(candidate, ThreadTurnLeaseManager) else None
+
+    async def _acquire_thread_turn_lease(
+        self,
+        thread_id: str,
+        *,
+        agent_id: str,
+    ) -> ThreadTurnLease | None:
+        manager = self._thread_turn_manager()
+        if manager is None:
+            return None
+
+        def _cancel_on_lost() -> None:
+            cancel = getattr(self._agent_manager, "cancel_stream", None)
+            if callable(cancel):
+                try:
+                    cancel(agent_id, thread_id)
+                except Exception:
+                    logger.warning(
+                        "failed cancelling stream after losing thread turn lease thread=%s",
+                        thread_id,
+                        exc_info=True,
+                    )
+
+        return await manager.acquire(thread_id, on_lost=_cancel_on_lost)
 
     def _session_executions(self) -> Any:
         from octop.infra.gateway.session_execution import SessionExecutionRegistry  # noqa: PLC0415
@@ -2143,6 +2186,18 @@ class GlobalProcessor:
             )
             yield _maybe_stamp_team_host({"type": "done"}, agent_id, team_host)
             return
+        try:
+            turn_lease = await self._acquire_thread_turn_lease(thread_id, agent_id=agent_id)
+        except ThreadTurnBusy:
+            from octop.i18n import tr  # noqa: PLC0415
+
+            yield _maybe_stamp_team_host(
+                {"type": "token", "content": tr("threads.busy", locale)},
+                agent_id,
+                team_host,
+            )
+            yield _maybe_stamp_team_host({"type": "done"}, agent_id, team_host)
+            return
         turn_started = time.perf_counter()
         self._hitl.expire_pending_for_thread(thread_id, agent_id=agent_id, user_id=user_id)
         self.teams.cancel_member_hitl(thread_id)
@@ -2292,6 +2347,8 @@ class GlobalProcessor:
                 await self._persist_incomplete_turn(
                     thread_id, history_tracker, title_source=msg.text
                 )
+            if turn_lease is not None:
+                await turn_lease.release()
         if stream_ok:
             await self._atouch_thread_after_turn(thread_id, msg.text)
             await self._arecord_turn_usage(
@@ -2329,6 +2386,23 @@ class GlobalProcessor:
         saw_tool_call = False
         emitted_tool_error_ids: set[str] = set()
         from octop.infra.agents.octop_api import octop_api_turn_scope  # noqa: PLC0415
+
+        try:
+            turn_lease = await self._acquire_thread_turn_lease(thread_id, agent_id=agent_id)
+        except ThreadTurnBusy:
+            from octop.i18n import tr  # noqa: PLC0415
+
+            locale = resolve_user_locale(
+                user_repo=self._user_repo,
+                user_id=user_id,
+                channel_type="dashboard",
+            )
+            yield _maybe_stamp_team_host(
+                {"type": "error", "message": tr("threads.busy", locale)},
+                agent_id,
+                team_host,
+            )
+            return
 
         try:
             with octop_api_turn_scope(user_id=user_id, agent_id=agent_id):
@@ -2412,6 +2486,8 @@ class GlobalProcessor:
                     usage=usage_tracker.usage,
                 )
                 await self._record_turn_history(thread_id, history_tracker, agent_id)
+            if turn_lease is not None:
+                await turn_lease.release()
 
     async def _build_dashboard_request(
         self,

@@ -511,7 +511,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
     <section class="card" id="runtime">
       <h2><span class="num">6</span>会话与 Agent 运行时</h2>
       <h3>6.1 每个副本都加载全部专家</h3>
-      <p>启动时把已启用的专家加载到各自进程内存。两个用户被分到不同副本时各自使用本机加载的专家；工作区若为共享对象存储，可能同时写同一批文件（入口 cookie 亲和让同一对话的请求落在同一副本）。<strong>Agent / thread 级归属与 thread 级 DB 锁属于 Phase 3（P3-1），当前不做。</strong></p>
+      <p>启动时把已启用的专家加载到各自进程内存。两个用户被分到不同副本时各自使用本机加载的专家；工作区若为共享对象存储，可能同时写同一批文件（入口 cookie 亲和让同一对话的请求落在同一副本）。<strong>thread 级 DB 租约（turn 单飞）已实现；Agent / thread 归属与分片仍属 Phase 3（P3-1）。</strong></p>
 
       <h3>6.2 一次交互请求的路径</h3>
       <div class="flow">

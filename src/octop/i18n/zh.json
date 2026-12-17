@@ -999,6 +999,7 @@
   "threads": {
     "fork_title_suffix": "（分叉）",
     "fork_default_title": "分叉对话",
+    "busy": "该对话正在处理中，请等待完成或先停止当前回复。",
     "gc_kept_postgres": "保留了 {agent} 的 {threads} 个孤儿检查点会话（{bytes} 字节）：PostgreSQL 上的检查点只报告、不删除。",
     "gc_kept_external": "没有扫描 {agent}：它的记忆在外部 PostgreSQL 库里。",
     "gc_none": "没有可删除的孤儿检查点。",

@@ -48,6 +48,7 @@ from octop.infra.utils.locale import DEFAULT_LOCALE, Locale, resolve_user_locale
 if TYPE_CHECKING:
     from octop.infra.agents.manager import AgentManager
     from octop.infra.db.services import RepoBundle
+    from octop.infra.gateway.thread_turn_lease import ThreadTurnLeaseManager
     from octop.infra.gateway.ws.realtime_relay import RealtimeRelay
 
 logger = logging.getLogger(__name__)
@@ -156,10 +157,28 @@ class Gateway:
         self._team_autopilot: Any | None = None
         self._team_dispatcher: Any | None = None
         self._realtime_relay: RealtimeRelay | None = None
+        self._thread_turn_leases: ThreadTurnLeaseManager | None = None
+
+    @property
+    def thread_turn_leases(self) -> ThreadTurnLeaseManager | None:
+        """Shared per-thread turn lease manager (None for placeholder test repos)."""
+        if self._thread_turn_leases is not None:
+            return self._thread_turn_leases
+        db = getattr(self._repos, "db", None)
+        if getattr(db, "dialect", None) not in {"sqlite", "postgresql"}:
+            return None
+        from octop.infra.gateway.thread_turn_lease import ThreadTurnLeaseManager  # noqa: PLC0415
+
+        self._thread_turn_leases = ThreadTurnLeaseManager(
+            db=db,
+            instance_id=self._instance_id,
+        )
+        return self._thread_turn_leases
 
     def replace_repos(self, repos: RepoBundle) -> None:
         """Point channel/thread persistence at a rebound control-plane pool."""
         self._repos = repos
+        self._thread_turn_leases = None
         if self._realtime_relay is not None:
             self._realtime_relay.replace_repo(repos.realtime_frame_repo)
         self._thread_registry.replace_repos(

@@ -36,6 +36,11 @@ from octop.infra.agents.providers.reasoning import (
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfig
 from octop.infra.db.repos.threads import ThreadRow
 from octop.infra.gateway.process.usage_record import record_turn_usage, turn_usage_from_messages
+from octop.infra.gateway.thread_turn_lease import (
+    ThreadTurnBusy,
+    ThreadTurnLease,
+    ThreadTurnLeaseManager,
+)
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.history.projection import message_inputs
 from octop.infra.proactive.model import resolve_care_model_ref
@@ -232,20 +237,49 @@ class ProactiveCareService:
                 return
             await self._bind_latest_thread(session_key)
             session = self._gateway.require_session(agent_id, session_key)
-            message_id = f"care:{new_ulid()}:assistant"
-            harness = self._agent_manager.get_agent(agent_id)
-            appended = await harness.aappend_messages(
-                session.thread_id,
-                [AIMessage(content=care_text, id=message_id)],
-            )
-            self._project_best_effort(session.thread_id, appended)
-            await self._gateway.push_session_text(
-                session,
-                care_text,
-                title_source=care_text,
-            )
-            await self._notify_best_effort(session, agent_id, care_text)
-            delivered = _DeliveredCare(thread_id=session.thread_id, message_id=message_id)
+            lease: ThreadTurnLease | None = None
+            manager = getattr(self._gateway, "thread_turn_leases", None)
+            if isinstance(manager, ThreadTurnLeaseManager):
+
+                def _cancel_lost() -> None:
+                    cancel = getattr(self._agent_manager, "cancel_stream", None)
+                    if callable(cancel):
+                        try:
+                            cancel(agent_id, session.thread_id)
+                        except Exception:
+                            logger.warning(
+                                "ProactiveCareService: cancel after lease loss failed thread=%s",
+                                session.thread_id,
+                                exc_info=True,
+                            )
+
+                try:
+                    lease = await manager.acquire(session.thread_id, on_lost=_cancel_lost)
+                except ThreadTurnBusy:
+                    logger.info(
+                        "ProactiveCareService: thread busy, skipping delivery agent=%s thread=%s",
+                        agent_id,
+                        session.thread_id,
+                    )
+                    return
+            try:
+                message_id = f"care:{new_ulid()}:assistant"
+                harness = self._agent_manager.get_agent(agent_id)
+                appended = await harness.aappend_messages(
+                    session.thread_id,
+                    [AIMessage(content=care_text, id=message_id)],
+                )
+                self._project_best_effort(session.thread_id, appended)
+                await self._gateway.push_session_text(
+                    session,
+                    care_text,
+                    title_source=care_text,
+                )
+                await self._notify_best_effort(session, agent_id, care_text)
+                delivered = _DeliveredCare(thread_id=session.thread_id, message_id=message_id)
+            finally:
+                if lease is not None:
+                    await lease.release()
 
         await self._gateway.run_in_session(agent_id, session_key, _locked)
         return delivered

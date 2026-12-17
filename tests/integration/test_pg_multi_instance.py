@@ -433,3 +433,34 @@ def test_global_quota_hits_respect_limit_across_replicas() -> None:
             futures = [workers.submit(worker, index) for index in range(n_threads)]
             results = [fut.result(timeout=30) for fut in futures]
         assert sum(1 for allowed in results if allowed) == 3
+
+
+def test_thread_turn_lease_is_exclusive_across_replicas() -> None:
+    import asyncio
+
+    from octop.infra.gateway.thread_turn_lease import ThreadTurnBusy, ThreadTurnLeaseManager
+
+    with _two_replicas("thread_turn_lease") as (first, second, _url):
+        manager_a = ThreadTurnLeaseManager(db=first, instance_id="replica-a")
+        manager_b = ThreadTurnLeaseManager(db=second, instance_id="replica-b")
+
+        async def scenario() -> None:
+            lease = await manager_a.acquire("thr_pg")
+            try:
+                assert await manager_b.is_busy("thr_pg")
+                try:
+                    await manager_b.acquire("thr_pg")
+                except ThreadTurnBusy:
+                    pass
+                else:
+                    raise AssertionError("second replica acquired a live thread lease")
+            finally:
+                await lease.release()
+            assert not await manager_b.is_busy("thr_pg")
+            lease_b = await manager_b.acquire("thr_pg")
+            try:
+                assert await manager_a.is_busy("thr_pg")
+            finally:
+                await lease_b.release()
+
+        asyncio.run(scenario())

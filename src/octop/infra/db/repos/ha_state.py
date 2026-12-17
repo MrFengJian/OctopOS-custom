@@ -141,6 +141,15 @@ class HaStateRepo:
             ).fetchone()
         return str(row["owner_instance_id"]) if row is not None else None
 
+    def job_live(self, job_key: str) -> bool:
+        now = self._now()
+        with self._db.connect() as conn:
+            row = conn.execute(
+                f"SELECT 1 FROM job_claims WHERE job_key = ? AND lease_until > {now}",
+                (job_key,),
+            ).fetchone()
+        return row is not None
+
 
 def ha_state_for_services(services: Any) -> HaStateRepo | None:
     """Resolve a HaStateRepo from a SharedServices-like object (or test namespace)."""

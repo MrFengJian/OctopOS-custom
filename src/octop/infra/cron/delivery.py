@@ -23,6 +23,11 @@ from octop.infra.errors import OctopError
 from octop.infra.gateway.process import build_harness_request
 from octop.infra.gateway.process.message_keys import COMPOSER_CTX_KEY, build_composer_context
 from octop.infra.gateway.process.usage_record import UsageTracker, record_turn_usage
+from octop.infra.gateway.thread_turn_lease import (
+    ThreadTurnBusy,
+    ThreadTurnLease,
+    ThreadTurnLeaseManager,
+)
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.history.projection import TurnHistoryTracker, message_inputs
 from octop.infra.users.preferences import get_preferred_model_from_json
@@ -167,14 +172,44 @@ class CronDeliveryService:
                 command.fresh_thread
                 or (recovered_thread_id is not None and session.thread_id == recovered_thread_id)
             )
-            if not internal:
-                self._record_run_thread(command, session.thread_id, cron_owned=cron_owned)
-            if command.task_type == "text":
-                await self._publish_fixed(command, session, command.prompt, cron_owned=cron_owned)
-            elif command.task_type == "script":
-                await self._deliver_script(command, session, cron_owned=cron_owned)
-            else:
-                await self._deliver_agent(command, session, cron_owned=cron_owned)
+            lease: ThreadTurnLease | None = None
+            manager = getattr(self._gateway, "thread_turn_leases", None)
+            if isinstance(manager, ThreadTurnLeaseManager):
+
+                def _cancel_lost() -> None:
+                    cancel = getattr(self._agent_manager, "cancel_stream", None)
+                    if callable(cancel):
+                        try:
+                            cancel(command.agent_id, session.thread_id)
+                        except Exception:
+                            logger.warning(
+                                "failed cancelling cron stream after lease loss thread=%s",
+                                session.thread_id,
+                                exc_info=True,
+                            )
+
+                try:
+                    lease = await manager.acquire(session.thread_id, on_lost=_cancel_lost)
+                except ThreadTurnBusy:
+                    locale = resolve_user_locale(
+                        user_repo=self._repos.user_repo,
+                        user_id=command.user_id,
+                    )
+                    raise RuntimeError(tr("threads.busy", locale)) from None
+            try:
+                if not internal:
+                    self._record_run_thread(command, session.thread_id, cron_owned=cron_owned)
+                if command.task_type == "text":
+                    await self._publish_fixed(
+                        command, session, command.prompt, cron_owned=cron_owned
+                    )
+                elif command.task_type == "script":
+                    await self._deliver_script(command, session, cron_owned=cron_owned)
+                else:
+                    await self._deliver_agent(command, session, cron_owned=cron_owned)
+            finally:
+                if lease is not None:
+                    await lease.release()
 
         await self._gateway.run_in_session(
             command.agent_id,
@@ -781,12 +816,24 @@ class CronDeliveryService:
             acting_user_id=session.user_id,
         )
 
-    def _is_turn_active(self, thread_id: object) -> bool:
+    async def _is_turn_active(self, thread_id: object) -> bool:
         if not isinstance(thread_id, str) or not thread_id:
             return False
         hub = getattr(self._gateway, "ws_hub", None)
         check_turn = getattr(hub, "is_turn_active", None)
-        return callable(check_turn) and check_turn(thread_id) is True
+        if callable(check_turn) and check_turn(thread_id) is True:
+            return True
+        manager = getattr(self._gateway, "thread_turn_leases", None)
+        if isinstance(manager, ThreadTurnLeaseManager):
+            try:
+                return await manager.is_busy(thread_id)
+            except Exception:
+                logger.debug(
+                    "cron thread lease probe failed thread=%s",
+                    thread_id,
+                    exc_info=True,
+                )
+        return False
 
     async def _bind_latest_thread(self, session_key: str) -> str | None:
         """Point this channel at its latest conversation before the run.
@@ -803,7 +850,7 @@ class CronDeliveryService:
         latest = registry.latest_active_thread(session_key=session_key)
         if not isinstance(latest, ThreadRow):
             bound = registry.get_bound_thread_id(session_key)
-            if self._is_turn_active(bound):
+            if await self._is_turn_active(bound):
                 logger.info(
                     "Cron delivery isolating from active bound thread=%s session_key=%s",
                     bound,
@@ -811,7 +858,7 @@ class CronDeliveryService:
                 )
                 return self._create_isolated_thread(session, session_key)
             return None
-        if self._is_turn_active(latest.thread_id):
+        if await self._is_turn_active(latest.thread_id):
             logger.info(
                 "Cron delivery isolating from active latest thread=%s session_key=%s",
                 latest.thread_id,

@@ -999,6 +999,7 @@
   "threads": {
     "fork_title_suffix": " (fork)",
     "fork_default_title": "Forked chat",
+    "busy": "This conversation is already running a reply. Please wait for it to finish or stop it first.",
     "gc_kept_postgres": "Kept {threads} orphan checkpoint threads of {agent} ({bytes} bytes): PostgreSQL checkpoints are reported only, not deleted.",
     "gc_kept_external": "Did not scan {agent}: its memory is in an external PostgreSQL database.",
     "gc_none": "No deletable orphan checkpoints.",
