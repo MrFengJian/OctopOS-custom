@@ -23,6 +23,7 @@
 | 跨副本用户级 WS 广播 | 连在任一副本的浏览器可收到其他副本通过 `ws_hub.push_to_user` 发出的用户级帧（通知、toast、任务/团队更新、HITL 提示、跨标签已读同步） | PG 下写入短时 `realtime_frames` 表并 `NOTIFY` 仅携带行 id 唤醒；各副本读表后转发本地 `WebSocketHub`；监听不可用时每 3s 轮询兜底；行保留 120s 后清理 |
 | Thread turn 单飞 | 同一 thread 同时只允许一个活跃 turn（聊天 / Scheduled / Proactive / 外部事件）；其他副本返回 busy，不并发执行 | `job_claims` 行租约 `thread_turn:{thread_id}`，owner 含 `instance:turn-token`，DB 时钟 90s TTL / 30s 续约；失租取消本地流（best-effort fencing）；SQLite/PG 通用 |
 | Token 配额原子预扣 | 用户 lifetime `token_quota` 在模型调用前原子预留，多副本并发不超卖；调用结束按实际 usage 结算/释放 | `usage_reservations` 表 + 单事务校验 `used + reserved`（PG 按用户 advisory lock）；AgentManager 全部 harness 调用、MiniApp generate/assistant/task、Proactive 均预扣；`usage_log` 写入同事务删除预留，失败/取消释放，崩溃预留最多 600s 过期 |
+| 分片上传会话 | 同一 `upload_id` 的元数据与分片跨副本共享，任一副本可追加下一分片或完成上传；并发追加同一 index 仅一个成功 | `light_app_upload_sessions` / `light_app_upload_chunks`；追加与完成在单事务内校验 `next_index` / `received` / `size`，PG 按 `upload:{upload_id}` advisory lock 串行，SQLite 由 `BEGIN IMMEDIATE` 串行；完成/丢弃删除会话与分片，过期 1h 由 `cleanup_stale` 回收 |
 | readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均 `>=` 本二进制期望版本时 200（低于期望 503；滚动升级期间旧副本可继续 serving 领先 schema，依赖迁移只加列/加表） | `health.py` |
 
 ## 2. 不承诺 / 已知限制
@@ -40,7 +41,7 @@
 - **Token 预扣为估算值**：默认预留 `min(剩余额度, 8192)`，MiniApp task 使用类型 `max_tokens`；实际 usage 可超过预留（结算后按实际入账），一个 turn 内后续并发仍可能受剩余额度限制；崩溃预留最多 600s 后自动回收。
 - **线程级流式帧**：`push_to_thread` 的对话 token/轨迹流式帧仍为副本本地；turn 中断后刷新续聊。跨副本广播仅覆盖用户级帧（`push_to_user` / `notify_ws`）。`realtime_frames` 仅保留 120s，离线超过窗口的副本会漏掉广播帧，持久化通知/历史接口负责恢复。
 - **配额槽位释放时延**：并发槽位采用 90s 租约、30s 续约；持有进程崩溃后槽位最多约 90s 自动释放。单机/测试未注入 DB 配额仓时仍使用进程内窗口。
-- **仍按副本统计的指标**：`METRICS` 计数器、上传会话等非 MiniApp 配额门控仍为进程内状态；跨副本告警/指标聚合不在本契约内。
+- **仍按副本统计的指标**：`METRICS` 计数器、其余非 MiniApp 配额门控仍为进程内状态；跨副本告警/指标聚合不在本契约内。
 - **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/OpenSandbox/TOS 等）；本地盘/emptyDir 不共享；本机 `connector-cli`、飞书去重文件、本地 sessions JSONL 仍为单机文件。
 - **bridge 出站连接**：同连接在集群中由 DB 租约单 owner 持有并续约；其他副本周期尝试接管，失租后的旧连接可能短时间并存（依赖对端容忍重连）。
 - **HA 下内置 ACME 与 setup wizard**：`OCTOP_HA=1` 明确禁用（报错）；使用外部 Ingress/终止 TLS，首次初始化用 `octop init` 或 `OCTOP_DEFAULT_PASSWORD`。

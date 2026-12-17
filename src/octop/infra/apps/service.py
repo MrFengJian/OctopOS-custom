@@ -162,6 +162,7 @@ from octop.infra.db.repos.external_sources import ExternalSourceRepo
 from octop.infra.db.repos.external_subscriptions import ExternalSubscriptionRepo
 from octop.infra.db.repos.quotas import QuotaRepo
 from octop.infra.db.repos.secrets import SecretRepo
+from octop.infra.db.repos.upload_sessions import UploadSessionRepo
 from octop.infra.db.repos.users import UserRepo, UserRow
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.principals import Principal, principal_from_user_row
@@ -1225,6 +1226,7 @@ class AppService:
         external_subscription_repo: ExternalSubscriptionRepo | None = None,
         setup_plan_repo: AppSetupPlanRepo | None = None,
         quota_repo: QuotaRepo | None = None,
+        upload_session_repo: UploadSessionRepo | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._app_repo = app_repo
@@ -1249,6 +1251,7 @@ class AppService:
         self._external_subscription_repo = external_subscription_repo
         self._setup_plan_repo = setup_plan_repo
         self._quota_repo = quota_repo
+        self._upload_sessions_repo = upload_session_repo
         self._clock = clock or time.time
 
     # ----- lookup / ACL -----
@@ -8795,6 +8798,11 @@ class AppService:
                     return data.decode("utf-8", errors="replace")
             return data.decode("utf-8", errors="replace")
 
+    def _require_upload_session_repo(self) -> UploadSessionRepo:
+        if self._upload_sessions_repo is None:
+            self._upload_sessions_repo = UploadSessionRepo(self._app_repo.db)
+        return self._upload_sessions_repo
+
     def start_upload_session(
         self,
         row: AppRecord,
@@ -8822,6 +8830,7 @@ class AppService:
                 "service does not declare an assets.upload write tool",
             )
         session = upload_sessions.start_session(
+            self._require_upload_session_repo(),
             app_id=row.app_id,
             service_id=declaration.service_id,
             name=declaration.name,
@@ -8850,7 +8859,8 @@ class AppService:
     ) -> dict[str, Any]:
         self.require_capability(row, "external.write")
         declaration = self._extension_write_declaration(row, name)
-        session = upload_sessions.get_session(upload_id)
+        repo = self._require_upload_session_repo()
+        session = upload_sessions.get_session(repo, upload_id)
         if session.app_id != row.app_id or session.service_id != declaration.service_id:
             raise OctopError(
                 ErrorCode.APP_FORBIDDEN, "upload session does not match this app/service"
@@ -8858,6 +8868,7 @@ class AppService:
         if session.actor_user_id != actor_user_id:
             raise OctopError(ErrorCode.APP_FORBIDDEN, "upload session belongs to another user")
         updated = upload_sessions.append_chunk(
+            repo,
             upload_id,
             index=index,
             data=data,
@@ -8880,22 +8891,25 @@ class AppService:
     ) -> Any:
         self.require_capability(row, "external.write")
         declaration = self._extension_write_declaration(row, name)
-        session = upload_sessions.get_session(upload_id)
+        repo = self._require_upload_session_repo()
+        session = upload_sessions.get_session(repo, upload_id)
         if session.app_id != row.app_id or session.service_id != declaration.service_id:
             raise OctopError(
                 ErrorCode.APP_FORBIDDEN, "upload session does not match this app/service"
             )
         if session.actor_user_id != actor_user_id:
             raise OctopError(ErrorCode.APP_FORBIDDEN, "upload session belongs to another user")
-        session = upload_sessions.finish_session(upload_id)
+        session = upload_sessions.finish_session(repo, upload_id)
 
         async def content() -> Any:
-            with session.path.open("rb") as handle:
-                while True:
-                    chunk = await asyncio.to_thread(handle.read, 1024 * 1024)
-                    if not chunk:
-                        break
+            index = 0
+            while True:
+                chunk = await asyncio.to_thread(upload_sessions.read_chunk, repo, upload_id, index)
+                if chunk is None:
+                    break
+                if chunk:
                     yield chunk
+                index += 1
 
         result = await self.upload_service_asset(
             row,
@@ -8907,7 +8921,7 @@ class AppService:
             purpose=session.purpose,
             actor_user_id=actor_user_id,
         )
-        upload_sessions.discard_session(upload_id)
+        upload_sessions.discard_session(repo, upload_id)
         return result
 
     def issue_media_token(

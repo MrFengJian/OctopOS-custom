@@ -3173,6 +3173,46 @@ def _ensure_ha_leases_schema(db: DatabasePool) -> None:
         _ensure_column(db, "team_waits", "owner_instance_id", "TEXT")
 
 
+def _ensure_light_app_upload_sessions_schema(db: DatabasePool) -> None:
+    """Create v57 DB-backed chunked upload session tables."""
+    blob = "BYTEA" if db.dialect == "postgresql" else "BLOB"
+    with db.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS light_app_upload_sessions (
+              upload_id      TEXT PRIMARY KEY,
+              app_id         TEXT NOT NULL,
+              service_id     TEXT NOT NULL,
+              name           TEXT NOT NULL,
+              filename       TEXT NOT NULL,
+              content_type   TEXT NOT NULL,
+              purpose        TEXT NOT NULL,
+              size           INTEGER NOT NULL,
+              actor_user_id  INTEGER NOT NULL,
+              next_index     INTEGER NOT NULL DEFAULT 0,
+              received       INTEGER NOT NULL DEFAULT 0,
+              created_at     INTEGER NOT NULL,
+              expires_at     INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_light_app_upload_sessions_created "
+            "ON light_app_upload_sessions(created_at)"
+        )
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS light_app_upload_chunks (
+              upload_id    TEXT NOT NULL
+                REFERENCES light_app_upload_sessions(upload_id) ON DELETE CASCADE,
+              chunk_index  INTEGER NOT NULL,
+              data         {blob} NOT NULL,
+              PRIMARY KEY (upload_id, chunk_index)
+            )
+            """
+        )
+
+
 def _ensure_usage_reservations_schema(db: DatabasePool) -> None:
     """Create v56 short-lived token quota reservation table."""
     with db.connect() as conn:
@@ -4807,6 +4847,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     54: _ensure_global_quotas_schema,
     55: _ensure_ha_realtime_schema,
     56: _ensure_usage_reservations_schema,
+    57: _ensure_light_app_upload_sessions_schema,
 }
 
 

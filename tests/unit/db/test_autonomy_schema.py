@@ -127,7 +127,7 @@ def test_columns_survive_version_rewind(tmp_path: Path) -> None:
         version = conn.execute(
             "SELECT version FROM _extension_schema WHERE namespace = 'octopos'"
         ).fetchone()[0]
-    assert version == 56
+    assert version == 57
 
 
 def test_agent_repo_reads_autonomy_enabled(db: SqlitePool) -> None:

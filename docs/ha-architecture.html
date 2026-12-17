@@ -528,7 +528,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <tbody>
           <tr><td>用户级 WS 帧（notify_ws、dashboard_push、team.task.*、HITL 提示）</td><td>经 <code>realtime_frames</code> + PG <code>LISTEN/NOTIFY</code>（仅 id 唤醒）+ 3s 轮询兜底跨副本转发；120s 后过期</td><td><span class="status done">已实现</span></td></tr>
           <tr><td>对话流 token / 轨迹推送（chat ws）</td><td>只从处理请求的副本推送；换副本输出中断，刷新续聊（线程级帧不跨副本）</td><td><span class="status out">接受（HA-2）</span></td></tr>
-          <tr><td>metrics / 上传会话</td><td>每副本各自计数与预算（<code>apps/upload_sessions.py</code>、<code>METRICS</code>）；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额已实现</span> <span class="status plan">metrics / 上传会话 Phase 3</span></td></tr>
+          <tr><td>metrics / 上传会话</td><td>分片上传会话已共享（<code>light_app_upload_sessions</code> / <code>light_app_upload_chunks</code>，<code>apps/upload_sessions.py</code>）；<code>METRICS</code> 计数器仍为每副本各自统计；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额 / 上传会话已实现</span> <span class="status plan">metrics Phase 3</span></td></tr>
           <tr><td>proactive scheduler、team sweeper</td><td>每副本都会调度/扫描（无跨副本租约）</td><td><span class="status open">Phase 2 · WP2-5</span></td></tr>
           <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td>内存态 / 进程内单例；多副本不等价</td><td><span class="status open">Phase 2 · WP2-4</span></td></tr>
           <tr><td>飞书去重库、connector-cli 登录态、sessions JSONL 兜底</td><td>本机文件，故障切换后有短窗口降级</td><td><span class="status out">接受（HA-2）</span></td></tr>

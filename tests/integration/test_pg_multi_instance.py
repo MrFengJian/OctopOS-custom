@@ -499,3 +499,61 @@ def test_token_quota_reservation_is_atomic_across_replicas() -> None:
         assert repo_a.reserved_tokens(uid) == 60
         assert repo_b.release(winner) is True
         assert repo_a.reserved_tokens(uid) == 0
+
+
+def test_upload_session_chunks_are_serialized_across_replicas() -> None:
+    from octop.infra.apps import upload_sessions
+    from octop.infra.db.repos.upload_sessions import UploadSessionRepo
+    from octop.infra.errors import ErrorCode, OctopError
+
+    with _two_replicas("upload_session") as (first, second, _url):
+        repo_a = UploadSessionRepo(first)
+        repo_b = UploadSessionRepo(second)
+        session = upload_sessions.start_session(
+            repo_a,
+            app_id="app_pg",
+            service_id="video",
+            name="video",
+            filename="clip.mp4",
+            content_type="video/mp4",
+            purpose="reference_video",
+            size=6,
+            actor_user_id=1,
+            max_bytes=1024,
+        )
+        barrier = threading.Barrier(2)
+
+        def worker(repo: UploadSessionRepo, data: bytes) -> str:
+            barrier.wait(timeout=10)
+            try:
+                upload_sessions.append_chunk(
+                    repo,
+                    session.upload_id,
+                    index=0,
+                    data=data,
+                    max_bytes=1024,
+                )
+                return "ok"
+            except OctopError as exc:
+                assert exc.code is ErrorCode.APP_CONFLICT
+                return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            fut_a = workers.submit(worker, repo_a, b"aaa")
+            fut_b = workers.submit(worker, repo_b, b"bbb")
+            results = [fut_a.result(timeout=30), fut_b.result(timeout=30)]
+        assert sorted(results) == ["conflict", "ok"]
+
+        upload_sessions.append_chunk(
+            repo_b,
+            session.upload_id,
+            index=1,
+            data=b"ccc",
+            max_bytes=1024,
+        )
+        finished = upload_sessions.finish_session(repo_a, session.upload_id)
+        assert finished.received == 6
+        assert upload_sessions.read_chunk(repo_a, session.upload_id, 0) in {b"aaa", b"bbb"}
+        assert upload_sessions.read_chunk(repo_b, session.upload_id, 1) == b"ccc"
+        upload_sessions.discard_session(repo_b, session.upload_id)
+        assert repo_a.get(session.upload_id) is None

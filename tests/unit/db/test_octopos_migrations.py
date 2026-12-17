@@ -36,17 +36,17 @@ def _fresh(tmp_path: Path) -> SqlitePool:
 
 def test_fresh_install_uses_both_streams(tmp_path: Path) -> None:
     db = _fresh(tmp_path)
-    assert current_version(db) == 56
+    assert current_version(db) == 57
     assert _has_table(db, "light_apps")
     # Core stays at upstream's max; the fork's 025-053 are namespace-owned.
     assert _core_version(db) == _max_discovered_version("sqlite")
-    assert _core_version(db) < 56
+    assert _core_version(db) < 57
 
 
 def test_second_run_is_idempotent(tmp_path: Path) -> None:
     db = _fresh(tmp_path)
     run_migrations(db)
-    assert current_version(db) == 56
+    assert current_version(db) == 57
     assert _core_version(db) == _max_discovered_version("sqlite")
 
 
@@ -63,7 +63,7 @@ def test_adopts_legacy_fork_watermark(tmp_path: Path) -> None:
     assert _core_version(db) == 21
 
     run_migrations(db)
-    assert current_version(db) == 56
+    assert current_version(db) == 57
     assert _core_version(db) == _max_discovered_version("sqlite")
 
 
@@ -79,8 +79,8 @@ def test_adoption_is_noop_without_fork_tables(tmp_path: Path) -> None:
 
 def test_apply_is_idempotent(tmp_path: Path) -> None:
     db = _fresh(tmp_path)
-    assert apply_octopos_migrations(db) == 56
-    assert apply_octopos_migrations(db) == 56
+    assert apply_octopos_migrations(db) == 57
+    assert apply_octopos_migrations(db) == 57
     assert NAMESPACE == "octopos"
 
 
@@ -109,7 +109,7 @@ def test_core_version_above_split_runs_its_sql(tmp_path: Path, monkeypatch) -> N
 
     assert _has_table(db, "collision_probe")
     assert _core_version(db) == 30
-    assert current_version(db) == 56
+    assert current_version(db) == 57
 
 
 def test_pinned_postgres_helpers_share_one_connection() -> None:

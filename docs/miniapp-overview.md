@@ -454,7 +454,7 @@ MiniApp 从「只读消费外部系统」走到「以声明式契约调用外部
 
 **媒体与上传**：
 
-- **分片上传**：页面 `service(name).upload(file, {purpose})` 走「开始会话 → 逐块 PUT → 完成」三段式，单块 4 MB，上限 50 MB；分片临时落 `{tempdir}/octop-service-uploads/{upload_id}/`，宿主流式转给扩展，不整文件进内存。
+- **分片上传**：页面 `service(name).upload(file, {purpose})` 走「开始会话 → 逐块 PUT → 完成」三段式，单块 4 MB，上限 50 MB；会话与分片存控制面 DB（`light_app_upload_sessions` / `light_app_upload_chunks`，PG 按 `upload_id` advisory lock 串行追加），任一副本可续传/完成，宿主流式转给扩展，不整文件进内存。
 - **媒体代理**：`POST .../media-token` 换 30 分钟短时同源 URL，`GET`/`HEAD .../media/{asset_id}` 代理扩展的媒体流，保留 `Range` / `206` / `Content-Range`；该路径 **JWT 豁免**（凭短时 token，`src/octop/api/deps.py` 的媒体正则），避免把平台 JWT 交给页面。
 - **动态 CSP**：`media_paths` 声明的同源 media 前缀才会被 `media-src` 放行；未声明的媒体路径被 CSP 拦截。
 
@@ -660,7 +660,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `infra/apps/templates.py` | 系统模板注册表 + Agent 模板信息 |
 | `infra/apps/preview.py` | 封面 SVG 校验 |
 | `infra/apps/sources.py` | 连接器只读工具调用 |
-| `infra/apps/upload_sessions.py` | 扩展服务分片上传会话（临时落盘、4 MB 分片） |
+| `infra/apps/upload_sessions.py` | 扩展服务分片上传会话（DB 存储、4 MB 分片、跨副本续传） |
 | `infra/apps/tasks.py` / `task_runner.py` / `task_types.py` | AI 任务：创建与授权、后台执行器（单车道 + 租约）、任务类型注册表 |
 | `infra/apps/members.py` | 成员、邀请、加入码、guest 生命周期 |
 | `infra/apps/access.py` | 授权内核（`Action` / `Decision` / `authorize()`） |
@@ -748,7 +748,7 @@ apps/<app_id>/
 
 行数据在 DB；工作区文件是 `app.html`、`assets/`、`preview.svg` 和 schema/manifest 镜像。v2 应用不再写空的 `data.csv`；只有 `storage_version=1` 的旧应用还保留 CSV，首次读写时懒迁移到 DB，迁移后的旧 CSV 不再列出（保留为回滚副本）。**备份/恢复归档的目录形状与工作区不同**：归档里是 `tables/<key>/schema.json` + `row_ids.json` + `data.csv`（嵌套目录）。远程后端（COS/S3/OSS/OBS/docker）通过 `BackendWorkspace` 读写，Octop 不直接拼路径。
 
-扩展服务的分片上传临时文件不进工作区：`{tempdir}/octop-service-uploads/{upload_id}/{meta.json,part.bin}`（`src/octop/infra/apps/upload_sessions.py`），单实例、临时落盘。
+扩展服务的分片上传数据不进工作区：会话元数据与分片存控制面 DB 的 `light_app_upload_sessions` / `light_app_upload_chunks`（`src/octop/infra/apps/upload_sessions.py`、`src/octop/infra/db/repos/upload_sessions.py`），TTL 1 小时、按 `upload_id` 事务锁串行追加，任一副本可续传或完成；完成后分片删除。
 
 ### 3.5 关键链路
 
@@ -1520,7 +1520,7 @@ uv run pytest tests/unit/backup/test_system_archive.py -q  # 22 passed
 | 导入解析 | `src/octop/infra/apps/importer.py` |
 | 快速模式渲染 | `src/octop/infra/apps/viewgen.py` |
 | 模板 | `src/octop/infra/apps/templates.py`、`src/octop/infra/apps/system_templates/`（7 个系统模板） |
-| 扩展上传会话 | `src/octop/infra/apps/upload_sessions.py`（分片落盘 `{tempdir}/octop-service-uploads/`） |
+| 扩展上传会话 | `src/octop/infra/apps/upload_sessions.py`、`src/octop/infra/db/repos/upload_sessions.py`（DB 存储 `light_app_upload_sessions` / `light_app_upload_chunks`） |
 | AI 任务 | `src/octop/infra/apps/tasks.py`、`task_runner.py`、`task_types.py` |
 | 成员 / 邀请 / 加入码 | `src/octop/infra/apps/members.py` |
 | 封面 | `src/octop/infra/apps/preview.py` |
