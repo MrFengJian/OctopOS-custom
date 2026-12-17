@@ -48,6 +48,7 @@ from octop.infra.utils.locale import DEFAULT_LOCALE, Locale, resolve_user_locale
 if TYPE_CHECKING:
     from octop.infra.agents.manager import AgentManager
     from octop.infra.db.services import RepoBundle
+    from octop.infra.gateway.ws.realtime_relay import RealtimeRelay
 
 logger = logging.getLogger(__name__)
 
@@ -154,10 +155,13 @@ class Gateway:
         self._team_coordinator: Any | None = None
         self._team_autopilot: Any | None = None
         self._team_dispatcher: Any | None = None
+        self._realtime_relay: RealtimeRelay | None = None
 
     def replace_repos(self, repos: RepoBundle) -> None:
         """Point channel/thread persistence at a rebound control-plane pool."""
         self._repos = repos
+        if self._realtime_relay is not None:
+            self._realtime_relay.replace_repo(repos.realtime_frame_repo)
         self._thread_registry.replace_repos(
             session_repo=repos.session_repo,
             thread_repo=repos.thread_repo,
@@ -447,8 +451,29 @@ class Gateway:
                 self._reconcile_loop(),
                 name="channel-reconcile",
             )
+        if getattr(self._repos.db, "dialect", "") == "postgresql":
+            await self._start_realtime_relay()
 
         logger.info("Gateway booted; instance %s", self._instance_id)
+
+    async def _start_realtime_relay(self) -> None:
+        """Enable cross-replica user-frame fan-out on PostgreSQL control planes."""
+        if self._realtime_relay is not None:
+            return
+        db = self._repos.db
+        if getattr(db, "dialect", "") != "postgresql":
+            return
+        from octop.infra.gateway.ws.realtime_relay import RealtimeRelay  # noqa: PLC0415
+
+        relay = RealtimeRelay(
+            repo=self._repos.realtime_frame_repo,
+            hub=self._ws_hub,
+            instance_id=self._instance_id,
+            conninfo=getattr(db, "conninfo", None),
+        )
+        self._realtime_relay = relay
+        self._ws_hub.set_relay(relay.publish)
+        await relay.start()
 
     async def refresh_media_backends(self) -> None:
         """Re-set media backends on all registered channels.
@@ -516,6 +541,12 @@ class Gateway:
                 await welcome
         self._welcome_tasks.clear()
         await self._history_backfill.close()
+        relay = self._realtime_relay
+        self._realtime_relay = None
+        if relay is not None:
+            self._ws_hub.set_relay(None)
+            with suppress(Exception):
+                await relay.stop()
         task = self._reconcile_task
         self._reconcile_task = None
         if task is not None:

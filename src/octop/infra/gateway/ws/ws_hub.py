@@ -11,6 +11,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 SendFn = Callable[[dict[str, Any]], Awaitable[None]]
+RelayFn = Callable[[str, str, dict[str, Any]], Awaitable[None]]
 
 
 def stamp_thread_id(frame: dict[str, Any], thread_id: str) -> dict[str, Any]:
@@ -32,13 +33,18 @@ class WebSocketHub:
     thread at a time.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, relay: RelayFn | None = None) -> None:
         self._connections: dict[str, SendFn] = {}
         self._thread_subscribers: dict[str, set[str]] = {}
         self._conn_thread: dict[str, str] = {}
         self._user_conns: dict[int, set[str]] = {}
         self._conn_user: dict[str, int] = {}
         self._active_turns: set[str] = set()
+        self._relay: RelayFn | None = relay
+
+    def set_relay(self, relay: RelayFn | None) -> None:
+        """Install (or clear) the cross-replica user-frame relay."""
+        self._relay = relay
 
     def register(
         self,
@@ -127,6 +133,9 @@ class WebSocketHub:
             logger.exception("ws hub: push failed for %s", connection_id)
 
     async def push_to_thread(self, thread_id: str, frame: dict[str, Any]) -> None:
+        await self.push_to_thread_local(thread_id, frame)
+
+    async def push_to_thread_local(self, thread_id: str, frame: dict[str, Any]) -> None:
         tid = thread_id.strip()
         conns = self._thread_subscribers.get(tid)
         if not conns:
@@ -140,6 +149,19 @@ class WebSocketHub:
         await asyncio.gather(*(self.push(conn_id, outbound) for conn_id in targets))
 
     async def push_to_user(self, user_id: int, frame: dict[str, Any]) -> None:
+        """Deliver to local user sockets and fan the frame out to other replicas."""
+        await self.push_to_user_local(user_id, frame)
+        relay = self._relay
+        if relay is None:
+            return
+        try:
+            await relay("user", str(user_id), frame)
+        except Exception:
+            # Local delivery already happened; a relay failure must not fail
+            # the request or the WebSocket send.
+            logger.warning("ws hub: relay failed for user %s", user_id, exc_info=True)
+
+    async def push_to_user_local(self, user_id: int, frame: dict[str, Any]) -> None:
         conns = self._user_conns.get(user_id)
         if not conns:
             logger.debug("ws hub: no subscriber for user %s", user_id)
@@ -164,4 +186,4 @@ class WebSocketHub:
         return len(self._connections)
 
 
-__all__ = ["SendFn", "WebSocketHub", "stamp_thread_id"]
+__all__ = ["RelayFn", "SendFn", "WebSocketHub", "stamp_thread_id"]

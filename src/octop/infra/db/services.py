@@ -60,6 +60,7 @@ from octop.infra.db.repos.profile_avatars import ProfileAvatarRepo
 from octop.infra.db.repos.providers import ProviderRepo
 from octop.infra.db.repos.published_experts import PublishedExpertRepo
 from octop.infra.db.repos.quotas import QuotaRepo
+from octop.infra.db.repos.realtime import RealtimeFrameRepo
 from octop.infra.db.repos.resource_group_grants import ResourceGroupGrantRepo
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.sessions import SessionRepo
@@ -167,6 +168,7 @@ class RepoBundle:
     profile_avatar_repo: ProfileAvatarRepo
     control_file_repo: ControlFileRepo
     quota_repo: QuotaRepo
+    realtime_frame_repo: RealtimeFrameRepo
 
     @classmethod
     def from_pool(cls, db: DatabasePool) -> RepoBundle:
@@ -246,6 +248,7 @@ class RepoBundle:
             profile_avatar_repo=ProfileAvatarRepo(db),
             control_file_repo=ControlFileRepo(db),
             quota_repo=QuotaRepo(db),
+            realtime_frame_repo=RealtimeFrameRepo(db),
         )
 
 
@@ -530,6 +533,10 @@ class SharedServices:
     @property
     def quota_repo(self) -> QuotaRepo:
         return self.repos.quota_repo
+
+    @property
+    def realtime_frame_repo(self) -> RealtimeFrameRepo:
+        return self.repos.realtime_frame_repo
 
     def avatars(self, kind: str) -> Any:
         from octop.infra.users.profile_avatar import AvatarNamespace

@@ -3173,6 +3173,27 @@ def _ensure_ha_leases_schema(db: DatabasePool) -> None:
         _ensure_column(db, "team_waits", "owner_instance_id", "TEXT")
 
 
+def _ensure_ha_realtime_schema(db: DatabasePool) -> None:
+    """Create v55 short-lived cross-replica WebSocket frame relay table."""
+    pk = _integer_pk_sql(db)
+    with db.connect() as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS realtime_frames (
+              id                 {pk},
+              origin_instance_id TEXT NOT NULL,
+              target_kind        TEXT NOT NULL,
+              target_key         TEXT NOT NULL,
+              frame_json         TEXT NOT NULL,
+              created_at         INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_realtime_frames_created ON realtime_frames(created_at)"
+        )
+
+
 def _ensure_global_quotas_schema(db: DatabasePool) -> None:
     """Create v54 cross-replica rate-limit hits and leased concurrency slots."""
     with db.connect() as conn:
@@ -4763,6 +4784,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     52: _ensure_light_app_external_write_schema,
     53: _ensure_ha_leases_schema,
     54: _ensure_global_quotas_schema,
+    55: _ensure_ha_realtime_schema,
 }
 
 

@@ -20,6 +20,7 @@
 | 后台任务 | task/schedule/delivery/system job/cron/channel 租约到期后由其他副本接管（约 ≤90s，视租期）；同一槽位只执行一次 | DB 时钟租约 + 条件 UPDATE + 槽位去重 |
 | 并发槽位与分钟配额 | app LLM 并发槽/分钟预算、公开链接、外部服务调用、事件发送、CSP 上报按 key 全局合计不超限；被拒请求不占槽也不消耗分钟配额 | `quota_slots`（DB 时钟租约 90s，租期内 30s 续约，过期自动回收）+ `quota_hits`（60s 滑动窗口），同事务校验并在 PG 下按 key `pg_advisory_xact_lock` 串行 |
 | 外部事件限流 | webhook 入口与订阅 `max_per_minute` 多副本合计不超限 | `SlidingWindowLimiter` 落 `quota_hits`（按 scope/key 隔离） |
+| 跨副本用户级 WS 广播 | 连在任一副本的浏览器可收到其他副本通过 `ws_hub.push_to_user` 发出的用户级帧（通知、toast、任务/团队更新、HITL 提示、跨标签已读同步） | PG 下写入短时 `realtime_frames` 表并 `NOTIFY` 仅携带行 id 唤醒；各副本读表后转发本地 `WebSocketHub`；监听不可用时每 3s 轮询兜底；行保留 120s 后清理 |
 | readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均 `>=` 本二进制期望版本时 200（低于期望 503；滚动升级期间旧副本可继续 serving 领先 schema，依赖迁移只加列/加表） | `health.py` |
 
 ## 2. 不承诺 / 已知限制
@@ -33,6 +34,7 @@
 - **app 并发单飞范围**：`external_deliveries` 同 target 单飞仅针对 app/expert（非 coalesce）/team；`webhook` 可并发。target 序列化使用现有 `(target_type,target_id)`，不新增 `app_id` 列。
 - **计数尝试口径**：delivery 在 `claim` 时 `attempt+1`；租约过期回收不额外递增；达到 `MAX_ATTEMPTS` 置 `dead`。
 - **每副本全量专家**：每个副本仍加载全部已启用专家（Agent/thread 归属属 Phase 3）。
+- **线程级流式帧**：`push_to_thread` 的对话 token/轨迹流式帧仍为副本本地；turn 中断后刷新续聊。跨副本广播仅覆盖用户级帧（`push_to_user` / `notify_ws`）。`realtime_frames` 仅保留 120s，离线超过窗口的副本会漏掉广播帧，持久化通知/历史接口负责恢复。
 - **配额槽位释放时延**：并发槽位采用 90s 租约、30s 续约；持有进程崩溃后槽位最多约 90s 自动释放。单机/测试未注入 DB 配额仓时仍使用进程内窗口。
 - **仍按副本统计的指标**：`METRICS` 计数器、上传会话等非 MiniApp 配额门控仍为进程内状态；跨副本告警/指标聚合不在本契约内。
 - **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/OpenSandbox/TOS 等）；本地盘/emptyDir 不共享；本机 `connector-cli`、飞书去重文件、本地 sessions JSONL 仍为单机文件。

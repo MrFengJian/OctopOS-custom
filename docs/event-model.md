@@ -191,5 +191,6 @@ app inbox 目前把它编码进 `event_id`（`ext_{external_event_id}`），没�
   `webhook.post` 订阅，复用 `ExternalEventService.ingest` 与同一 worker；
   app inbox 作为投影，不做独立事件总线。页面只发事件，不能选 target。
   详细取舍见 [miniapp-event-api-design.md](./miniapp-event-api-design.md)。
-- **多进程**：限流、coalesce、`WebSocketHub` 都是进程内状态；在未迁移到 DB/外部分发前，
-  明确声明单进程边界。
+- **多进程**：MiniApp/事件限流已落 DB（`quota_hits`/`quota_slots`），PG 下用户级 WS 帧经
+  `realtime_frames` + `LISTEN/NOTIFY` 唤醒 + 3s 轮询跨副本转发；线程级流式帧、coalesce
+  与 `WebSocketHub` 连接注册仍是进程内状态，明确声明相应边界。

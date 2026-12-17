@@ -326,7 +326,7 @@
         </div>
         <div class="mini">
           <h4>HA-3 · 依赖底线只用 PostgreSQL</h4>
-          <p>不引入 Redis。跨副本通知/WS 广播（Phase 3）用 PG <code>LISTEN/NOTIFY</code> 仅作唤醒信号 + 轮询兜底；全局限额/限流用 DB 租约/计数行（事务内条件 UPDATE）。</p>
+          <p>不引入 Redis。跨副本用户级 WS 帧用 PG <code>LISTEN/NOTIFY</code> 仅作唤醒信号 + 3s 轮询兜底（<code>realtime_frames</code> 短时中转）；全局限额/限流用 DB 租约/计数行（事务内条件 UPDATE）。</p>
         </div>
         <div class="mini">
           <h4>HA-4 · 迁移与代码边界</h4>
@@ -519,14 +519,15 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <div class="flow-step"><span class="idx">2</span><div class="body">副本 A 的 Agent 运行时处理请求；线程历史、专家记忆、checkpoint 都读写 PostgreSQL，因此其他副本看到同一份状态。</div></div>
         <div class="flow-step"><span class="idx">3</span><div class="body">流式输出 / 轨迹 / 通知通过副本 A 进程内的 <code>WebSocketHub</code> 推给浏览器（<code>gateway/ws/ws_hub.py</code>，连接注册在进程内）。其他副本没有这条连接。</div></div>
         <div class="flow-step"><span class="idx">4</span><div class="body">副本 A 崩溃：连接断开，in-flight turn 丢失；入口下一次把该浏览器路由到存活副本（cookie 指向的副本不健康时重新分配）；刷新页面后从 DB 的历史/记忆/checkpoint 继续对话。</div></div>
-        <div class="flow-step"><span class="idx">5</span><div class="body">跨副本推送（连 A 的客户端收到 B 产生的通知）当前不保证；Phase 3 用 <code>LISTEN/NOTIFY</code> 唤醒 + 轮询兜底补（P3-2）。</div></div>
+        <div class="flow-step"><span class="idx">5</span><div class="body">跨副本用户级推送（连 A 的客户端收到 B 产生的通知/任务/团队/HITL 帧）通过 <code>realtime_frames</code> + PG <code>LISTEN/NOTIFY</code> 仅带 id 唤醒 + 3s 轮询兜底转发本地 <code>WebSocketHub</code>；线程级流式 token 帧仍为副本本地，刷新续聊。</div></div>
       </div>
 
       <h3>6.3 进程内状态清单（多副本下的已知限制）</h3>
       <table>
         <thead><tr><th>进程内状态</th><th>多副本行为</th><th>规划</th></tr></thead>
         <tbody>
-          <tr><td>对话流 / 轨迹推送（WS hub、notify_ws）</td><td>只从处理请求的副本推送；换副本输出中断，刷新续聊</td><td><span class="status plan">Phase 3 · P3-2</span></td></tr>
+          <tr><td>用户级 WS 帧（notify_ws、dashboard_push、team.task.*、HITL 提示）</td><td>经 <code>realtime_frames</code> + PG <code>LISTEN/NOTIFY</code>（仅 id 唤醒）+ 3s 轮询兜底跨副本转发；120s 后过期</td><td><span class="status done">已实现</span></td></tr>
+          <tr><td>对话流 token / 轨迹推送（chat ws）</td><td>只从处理请求的副本推送；换副本输出中断，刷新续聊（线程级帧不跨副本）</td><td><span class="status out">接受（HA-2）</span></td></tr>
           <tr><td>metrics / 上传会话</td><td>每副本各自计数与预算（<code>apps/upload_sessions.py</code>、<code>METRICS</code>）；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额已实现</span> <span class="status plan">metrics / 上传会话 Phase 3</span></td></tr>
           <tr><td>proactive scheduler、team sweeper</td><td>每副本都会调度/扫描（无跨副本租约）</td><td><span class="status open">Phase 2 · WP2-5</span></td></tr>
           <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td>内存态 / 进程内单例；多副本不等价</td><td><span class="status open">Phase 2 · WP2-4</span></td></tr>
