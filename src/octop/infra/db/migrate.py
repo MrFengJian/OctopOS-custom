@@ -3144,6 +3144,66 @@ def _ensure_light_app_external_write_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_oauth_server_schema(db: DatabasePool) -> None:
+    """Create v54 OAuth 2.1 authorization server tables (clients/codes/refresh)."""
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oauth_clients ("
+            "client_id TEXT PRIMARY KEY, "
+            "client_name TEXT NOT NULL DEFAULT '', "
+            "client_secret_hash TEXT, "
+            "redirect_uris_json TEXT NOT NULL DEFAULT '[]', "
+            "grant_types_json TEXT NOT NULL DEFAULT "
+            '\'["authorization_code","refresh_token"]\', '
+            "response_types_json TEXT NOT NULL DEFAULT '[\"code\"]', "
+            "token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none', "
+            "scope TEXT NOT NULL DEFAULT '', "
+            "created_at INTEGER NOT NULL, "
+            "created_ip TEXT NOT NULL DEFAULT '', "
+            "disabled_at INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oauth_authorization_codes ("
+            "code_hash TEXT PRIMARY KEY, "
+            "client_id TEXT NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "redirect_uri TEXT NOT NULL, "
+            "scope TEXT NOT NULL DEFAULT '', "
+            "code_challenge TEXT NOT NULL, "
+            "code_challenge_method TEXT NOT NULL DEFAULT 'S256', "
+            "resource TEXT NOT NULL DEFAULT '', "
+            "expires_at INTEGER NOT NULL, "
+            "consumed_at INTEGER, "
+            "created_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires "
+            "ON oauth_authorization_codes(expires_at)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oauth_refresh_tokens ("
+            "token_hash TEXT PRIMARY KEY, "
+            "family_id TEXT NOT NULL, "
+            "client_id TEXT NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "scope TEXT NOT NULL DEFAULT '', "
+            "resource TEXT NOT NULL DEFAULT '', "
+            "password_version INTEGER NOT NULL DEFAULT 0, "
+            "mfa_version INTEGER NOT NULL DEFAULT 0, "
+            "expires_at INTEGER NOT NULL, "
+            "created_at INTEGER NOT NULL, "
+            "rotated_at INTEGER, "
+            "revoked_at INTEGER, "
+            "revoked_reason TEXT NOT NULL DEFAULT '')"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_refresh_family ON oauth_refresh_tokens(family_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_refresh_client ON oauth_refresh_tokens(client_id)"
+        )
+
+
 def _ensure_ha_leases_schema(db: DatabasePool) -> None:
     """Create v53 HA lease/state tables, team wait owner and delivery single-flight index."""
     with db.connect() as conn:
@@ -4737,6 +4797,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     51: _ensure_usage_attribution_schema,
     52: _ensure_light_app_external_write_schema,
     53: _ensure_ha_leases_schema,
+    54: _ensure_oauth_server_schema,
 }
 
 

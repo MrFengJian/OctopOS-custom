@@ -7497,7 +7497,7 @@ class AppService:
         now = int(self._clock())
         expires_at = now + max(60, min(int(ttl_seconds), self._ACCESS_LINK_CLEANUP_SECONDS))
         origin_value = origin.strip() or "unknown"
-        if origin_value not in {"app_share_link", "app_open"}:
+        if origin_value not in {"app_share_link", "app_open", "miniapp_mcp"}:
             logger.warning(
                 "access link created outside MiniApp tools app=%s user=%s origin=%s",
                 row.app_id,

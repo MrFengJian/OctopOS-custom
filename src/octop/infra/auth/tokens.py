@@ -11,7 +11,7 @@ import jwt
 
 _IDENTITY_CLAIMS = frozenset({"sub", "uname", "role", "iat", "exp", "purpose"})
 
-TokenPurpose = Literal["access", "mfa", "reauth", "agent"]
+TokenPurpose = Literal["access", "mfa", "reauth", "agent", "oauth"]
 
 PURPOSE_ACCESS: TokenPurpose = "access"
 PURPOSE_MFA: TokenPurpose = "mfa"
@@ -19,8 +19,11 @@ PURPOSE_REAUTH: TokenPurpose = "reauth"
 # Minted per tool call so an agent can call the API as the conversation's user,
 # inside the boundary in ``octop.infra.auth.agent_access``.
 PURPOSE_AGENT: TokenPurpose = "agent"
+# OAuth 2.1 access token from the built-in authorization server; only valid on
+# the MCP resource paths (see ``octop.infra.auth.oauth_access``).
+PURPOSE_OAUTH: TokenPurpose = "oauth"
 
-_VALID_PURPOSES = frozenset({"access", "mfa", "reauth", "agent"})
+_VALID_PURPOSES = frozenset({"access", "mfa", "reauth", "agent", "oauth"})
 
 # Short-lived challenge tokens (MFA verify / reauth grant).
 MFA_TOKEN_TTL_SECONDS = 300
@@ -86,6 +89,12 @@ def sign_token(
         if amr is None:
             raise ValueError("mfa tokens require amr")
         payload["amr"] = amr
+        payload["jti"] = jti or secrets.token_urlsafe(16)
+    elif purpose == PURPOSE_OAUTH:
+        payload["mfa_version"] = int(mfa_version)
+        payload["password_version"] = int(password_version)
+        if not payload.get("client_id"):
+            raise ValueError("oauth tokens require client_id")
         payload["jti"] = jti or secrets.token_urlsafe(16)
     elif purpose == PURPOSE_REAUTH:
         payload["jti"] = jti or secrets.token_urlsafe(16)

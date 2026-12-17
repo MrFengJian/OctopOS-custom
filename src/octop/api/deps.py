@@ -11,9 +11,11 @@ from fastapi import Depends, Header, Query, Request
 
 from octop.infra.auth.agent_access import agent_request_allowed
 from octop.infra.auth.guest_sessions import AppSessionService
+from octop.infra.auth.oauth_access import oauth_request_allowed
 from octop.infra.auth.tokens import (
     PURPOSE_ACCESS,
     PURPOSE_AGENT,
+    PURPOSE_OAUTH,
     signed_token_purpose,
     token_mfa_version,
     token_password_version,
@@ -96,6 +98,8 @@ _JWT_EXEMPT_EXACT = (
     "/api/apps/invites/preview",
     "/api/apps/invites/redeem",
     "/api/guest/session/refresh",
+    # OAuth 2.1 resource endpoint: returns its own 401 + WWW-Authenticate.
+    "/api/mcp/miniapps",
     "/api/auth/oauth/status",
     "/api/auth/oauth/start",
     "/api/auth/oauth/callback",
@@ -321,6 +325,8 @@ def resolve_user_from_token(
         method is None or path is None or not agent_request_allowed(method, path)
     ):
         raise OctopError(ErrorCode.FORBIDDEN, "not available to agents")
+    if purpose == PURPOSE_OAUTH and not oauth_request_allowed(path):
+        raise OctopError(ErrorCode.FORBIDDEN, "not available to oauth tokens")
     # Fail closed: only access tokens are accepted on normal API paths.
     # Missing purpose ≡ access only while the user's mfa_version is still 0.
     assert server.services is not None
@@ -339,7 +345,7 @@ def resolve_user_from_token(
     if purpose is None:
         if current_version != 0:
             raise OctopError(ErrorCode.AUTH_FAILED, "invalid token")
-    elif purpose not in (PURPOSE_ACCESS, PURPOSE_AGENT):
+    elif purpose not in (PURPOSE_ACCESS, PURPOSE_AGENT, PURPOSE_OAUTH):
         raise OctopError(ErrorCode.AUTH_FAILED, "invalid token")
     try:
         claim_version = token_mfa_version(payload)
