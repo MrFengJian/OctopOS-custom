@@ -18,6 +18,12 @@ from octop.infra.apps.access import Action
 from octop.infra.apps.service import AppService
 from octop.infra.apps.tools import build_app_tools
 from octop.infra.apps.wiring import build_app_service
+from octop.infra.auth.portal_links import (
+    PORTAL_REDIRECT,
+    clamp_portal_ttl,
+    create_portal_link,
+)
+from octop.infra.errors import OctopError
 
 from .protocol import TOOL_SCOPES, TOOL_SPECS
 
@@ -131,6 +137,8 @@ class MiniappMcpService:
             return await self._get_html(user, arguments)
         if name == "miniapp_access_link":
             return await self._access_link(user, arguments)
+        if name == "miniapp_apps_link":
+            return self._apps_link(user, arguments)
         if name == "miniapp_create":
             return await self._create(user, arguments)
         internal = REUSED_TOOLS.get(name)
@@ -248,6 +256,34 @@ class MiniappMcpService:
                 "note": (
                     "Open this link once in a browser to sign in as the current "
                     "OctopOS user and land on the MiniApp; do not forward it."
+                ),
+            },
+            False,
+        )
+
+    def _apps_link(self, user: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """One-time login link that signs the current user in and opens /apps/all."""
+        self._service()
+        if not self._public_base_url:
+            return {"error": "public_base_url is not configured on this OctopOS instance"}, True
+        ttl = clamp_portal_ttl(arguments.get("ttl_seconds"))
+        try:
+            code, expires_at = create_portal_link(
+                self._server.services, user_id=user.id, ttl_seconds=ttl
+            )
+        except OctopError as exc:
+            return {"error": str(exc)}, True
+        url = f"{self._public_base_url}/login/app-access?code={code}&target=apps"
+        return (
+            {
+                "url": url,
+                "redirect": PORTAL_REDIRECT,
+                "expires_at": expires_at,
+                "expires_in": ttl,
+                "single_use": True,
+                "note": (
+                    "Open this link once in a browser to sign in as the current "
+                    "OctopOS user and land on the MiniApp list; do not forward it."
                 ),
             },
             False,

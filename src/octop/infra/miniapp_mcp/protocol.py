@@ -280,6 +280,31 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "miniapp_apps_link",
+        "description": (
+            "Create a one-time passwordless login link that signs the current "
+            "OctopOS user in and opens the MiniApp list page (/apps/all). Use this "
+            "when the user wants to browse all their MiniApps in the dashboard. The "
+            "link is single-use and short-lived (default 600s, max 3600s); it grants "
+            "a full OctopOS session for that user — never share it."
+        ),
+        "scope": SCOPE_WRITE,
+        "annotations": _annotations("Create passwordless apps-list link"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ttl_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 3600,
+                    "default": 600,
+                    "description": "Link lifetime in seconds (default 600 = 10 minutes).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "miniapp_delete",
         "description": (
             "Permanently delete a MiniApp and all of its data (destructive; owner/admin "

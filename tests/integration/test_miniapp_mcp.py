@@ -301,3 +301,51 @@ async def test_read_only_scope_cannot_write(
     assert denied.status_code == 403
     assert denied.json()["error"] == "insufficient_scope"
     assert "insufficient_scope" in denied.headers["www-authenticate"]
+
+
+@pytest.mark.asyncio
+async def test_miniapp_apps_link_signs_in_and_opens_app_list(
+    env_with_main_agent: tuple[httpx.AsyncClient, Any, dict[str, str], str],
+) -> None:
+    client, _server, auth, _agent_id = env_with_main_agent
+    token = await _oauth_token(client, auth)
+    oauth = {"Authorization": f"Bearer {token}"}
+
+    issued = await client.post(
+        "/api/mcp/miniapps", headers=oauth, json=_call("miniapp_apps_link", {})
+    )
+    result = issued.json()["result"]
+    assert result["isError"] is False, issued.text
+    link = result["structuredContent"]
+    assert link["redirect"] == "/apps/all"
+    assert link["single_use"] is True
+    assert "/login/app-access?code=" in link["url"]
+    assert "target=apps" in link["url"]
+    code = parse_qs(urlparse(link["url"]).query)["code"][0]
+
+    # Preview does not consume the code.
+    for _ in range(2):
+        preview = await client.post("/api/auth/app-access/portal/preview", json={"code": code})
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["username"] == "admin"
+        assert preview.json()["app_id"] == "apps"
+
+    exchange = await client.post("/api/auth/app-access/portal/exchange", json={"code": code})
+    assert exchange.status_code == 200, exchange.text
+    exchanged = exchange.json()
+    assert exchanged["scope"] == "apps"
+    assert exchanged["redirect"] == "/apps/all"
+    assert exchanged["user"]["username"] == "admin"
+    session = {"Authorization": f"Bearer {exchanged['access_token']}"}
+
+    # Apps-scoped session: MiniApp list + read-only bootstrap work, the rest of
+    # the dashboard (sidebar features, providers, …) stays blocked.
+    listed = await client.get("/api/apps", headers=session)
+    assert listed.status_code == 200
+    agents = await client.get("/api/agents", headers=session)
+    assert agents.status_code == 200
+    blocked = await client.get("/api/providers", headers=session)
+    assert blocked.status_code == 403
+
+    replay = await client.post("/api/auth/app-access/portal/exchange", json={"code": code})
+    assert replay.status_code in (400, 401, 403, 410)
