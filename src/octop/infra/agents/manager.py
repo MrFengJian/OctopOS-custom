@@ -131,7 +131,12 @@ from octop.infra.skills.workspace_catalog import (
     list_workspace_skill_summaries,
     repair_workspace_skill_manifests,
 )
-from octop.infra.users.token_quota import release_token_quota, reserve_token_quota
+from octop.infra.users.token_quota import (
+    release_pending_turn_quota,
+    release_token_quota,
+    reserve_token_quota,
+    set_pending_turn_quota,
+)
 from octop.infra.utils.locale import DEFAULT_LOCALE, Locale, resolve_user_locale
 from octop.infra.utils.stream_close import close_event_stream
 from octop.infra.utils.turn_failure import turn_model_scope
@@ -2500,6 +2505,9 @@ class AgentManager:
         user_id: int | None,
         source: str,
     ) -> TokenQuotaReservation | None:
+        # A prior completed turn in this task context may not have recorded usage;
+        # release its hold before reserving for the new turn.
+        await release_pending_turn_quota()
         repo = self._token_quota_repo()
         if repo is None or user_id is None or user_id <= 0:
             return None
@@ -2510,6 +2518,25 @@ class AgentManager:
             return
         await release_token_quota(self._token_quota_repo(), reservation)
 
+    def _hand_off_turn_quota(
+        self,
+        reservation: TokenQuotaReservation | None,
+        usage_tracker: Any,
+        *,
+        completed: bool,
+    ) -> TokenQuotaReservation | None:
+        """Leave a completed turn's hold for its usage row to settle atomically."""
+        repo = self._token_quota_repo()
+        if (
+            completed
+            and reservation is not None
+            and usage_tracker.usage is not None
+            and repo is not None
+        ):
+            set_pending_turn_quota(repo, reservation.reservation_id)
+            return None
+        return reservation
+
     async def stream(self, agent_id: str, request: dict[str, Any]) -> AsyncIterator[Any]:
         """Stream harness chunks (Langfuse tracing handled inside octop-harness)."""
         if self._harness_manager is None:
@@ -2519,6 +2546,10 @@ class AgentManager:
             self._quota_user_from_request(request),
             "agent_stream",
         )
+        from octop.infra.gateway.process.usage_record import UsageTracker  # noqa: PLC0415
+
+        usage_tracker = UsageTracker()
+        completed = False
         try:
             thread_id = str(request.get("thread_id") or "")
             async with (
@@ -2543,11 +2574,18 @@ class AgentManager:
                         async for chunk in chunk_stream:
                             if is_state_replay_chunk(chunk):
                                 continue
+                            usage_tracker.observe(chunk)
                             yield chunk
                     finally:
                         await close_event_stream(chunk_stream)
                 self._apply_pending_bootstrap_graph_refresh(agent_id)
+            completed = True
         finally:
+            quota_reservation = self._hand_off_turn_quota(
+                quota_reservation,
+                usage_tracker,
+                completed=completed,
+            )
             await self._release_turn_quota(quota_reservation)
 
     def _turn_model_access_from_request(self, request: dict[str, Any]) -> Any:
@@ -2699,6 +2737,10 @@ class AgentManager:
             else self._thread_owner_user_id(thread_id)
         )
         quota_reservation = await self._reserve_turn_quota(quota_user, "agent_resume")
+        from octop.infra.gateway.process.usage_record import UsageTracker  # noqa: PLC0415
+
+        usage_tracker = UsageTracker()
+        completed = False
         try:
             context = self._hitl_resume_context(thread_id, acting_user_id=user_id)
             async with (
@@ -2717,11 +2759,18 @@ class AgentManager:
                         async for chunk in chunk_stream:
                             if is_state_replay_chunk(chunk):
                                 continue
+                            usage_tracker.observe(chunk)
                             yield chunk
                     finally:
                         await close_event_stream(chunk_stream)
                 self._apply_pending_bootstrap_graph_refresh(agent_id)
+            completed = True
         finally:
+            quota_reservation = self._hand_off_turn_quota(
+                quota_reservation,
+                usage_tracker,
+                completed=completed,
+            )
             await self._release_turn_quota(quota_reservation)
 
     def cancel_stream(self, agent_id: str, thread_id: str) -> None:

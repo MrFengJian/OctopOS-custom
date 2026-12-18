@@ -104,6 +104,7 @@ from octop.infra.users.preferences import (
     get_model_reasoning_from_json,
     get_preferred_model_from_json,
 )
+from octop.infra.users.token_quota import release_pending_turn_quota
 from octop.infra.utils.llm_text import format_channel_text, strip_internal_payloads
 from octop.infra.utils.locale import resolve_user_locale
 from octop.infra.utils.stream_close import close_event_stream
@@ -729,6 +730,18 @@ class GlobalProcessor:
         await self._offloop(self._touch_thread_after_turn, thread_id, title_source)
 
     async def _arecord_turn_usage(self, **kwargs: Any) -> None:
+        from octop.infra.users.token_quota import take_pending_turn_quota  # noqa: PLC0415
+
+        pending = take_pending_turn_quota()
+        if pending is not None:
+            if (
+                kwargs.get("reservation_id") is None
+                and kwargs.get("usage")
+                and self._usage_repo is not None
+            ):
+                kwargs["reservation_id"] = pending.reservation_id
+            else:
+                await release_pending_turn_quota(pending)
         await self._offloop(self._record_turn_usage, **kwargs)
 
     async def _observe_turn_start_context(
@@ -1437,6 +1450,13 @@ class GlobalProcessor:
             yield event
 
     async def __call__(self, msg: InboundMessage) -> AsyncIterator[MessageEvent]:
+        try:
+            async for event in self._iter_call_events(msg):
+                yield event
+        finally:
+            await release_pending_turn_quota()
+
+    async def _iter_call_events(self, msg: InboundMessage) -> AsyncIterator[MessageEvent]:
         from octop.infra.metrics import METRICS  # noqa: PLC0415
 
         METRICS.inc("messages_total")
@@ -1948,6 +1968,13 @@ class GlobalProcessor:
     # IM channels (DingTalk, Feishu, …) stream via __call__ → MessageEvent instead.
 
     async def iter_turn_chunks(self, msg: InboundMessage) -> AsyncIterator[dict[str, Any]]:
+        try:
+            async for chunk in self._iter_turn_chunks(msg):
+                yield chunk
+        finally:
+            await release_pending_turn_quota()
+
+    async def _iter_turn_chunks(self, msg: InboundMessage) -> AsyncIterator[dict[str, Any]]:
         """Run one agent turn and yield harness-native stream chunks.
 
         For transports that consume the dashboard chunk protocol (``token``,
@@ -2368,6 +2395,25 @@ class GlobalProcessor:
         )
 
     async def iter_hitl_resume_chunks(
+        self,
+        *,
+        agent_id: str,
+        thread_id: str,
+        user_id: int,
+        decisions: list[dict[str, Any]],
+    ) -> AsyncIterator[dict[str, Any]]:
+        try:
+            async for chunk in self._iter_hitl_resume_chunks(
+                agent_id=agent_id,
+                thread_id=thread_id,
+                user_id=user_id,
+                decisions=decisions,
+            ):
+                yield chunk
+        finally:
+            await release_pending_turn_quota()
+
+    async def _iter_hitl_resume_chunks(
         self,
         *,
         agent_id: str,
@@ -3101,6 +3147,7 @@ class GlobalProcessor:
         thread_id: str,
         usage: dict[str, Any] | None,
         model_ref: str | None = None,
+        reservation_id: str | None = None,
     ) -> None:
         if self._usage_repo is None or not usage:
             return
@@ -3130,6 +3177,7 @@ class GlobalProcessor:
             username=str(getattr(user_row, "username", "") or ""),
             team_id=owner,
             runtime_repo=(self._runtime_repo if owner else None),
+            reservation_id=reservation_id,
         )
 
     async def record_hitl_decision(

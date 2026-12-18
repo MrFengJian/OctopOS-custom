@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from typing import Any
 
@@ -86,6 +87,57 @@ async def test_listen_notify_wakes_other_replica_for_user_frame() -> None:
         finally:
             second.close()
             first.close()
+
+
+def test_publish_serializes_so_id_order_matches_commit_order() -> None:
+    import psycopg
+
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import PostgresPool
+    from octop.infra.db.repos.realtime import (
+        REALTIME_PUBLISH_LOCK_KEY,
+        RealtimeFrameRepo,
+    )
+
+    with postgres_test_schema("realtime_publish_lock") as url:
+        pool = PostgresPool(url)
+        holder = psycopg.connect(url, autocommit=False)
+        thread: threading.Thread | None = None
+        try:
+            run_migrations(pool)
+            repo = RealtimeFrameRepo(pool)
+            holder.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                (REALTIME_PUBLISH_LOCK_KEY,),
+            )
+            started = threading.Event()
+            finished = threading.Event()
+            results: list[int] = []
+
+            def publish() -> None:
+                started.set()
+                results.append(
+                    repo.publish(
+                        origin_instance_id="replica-a",
+                        target_kind="user",
+                        target_key="1",
+                        frame_json='{"type":"x"}',
+                    )
+                )
+                finished.set()
+
+            thread = threading.Thread(target=publish)
+            thread.start()
+            assert started.wait(timeout=5)
+            assert not finished.wait(timeout=0.3)
+            holder.commit()
+            assert finished.wait(timeout=10)
+            assert len(results) == 1
+        finally:
+            holder.close()
+            if thread is not None:
+                thread.join(timeout=10)
+            pool.close()
 
 
 async def test_polling_fallback_delivers_without_notify_connection() -> None:

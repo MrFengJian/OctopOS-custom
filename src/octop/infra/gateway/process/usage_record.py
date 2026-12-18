@@ -318,6 +318,13 @@ def record_turn_usage(
     normalized = normalize_usage(usage)
     raw_model = str(usage.get("model") or normalized.get("model") or "")
     model = resolve_ledger_model_name(raw_model, model_ref=model_ref)
+    pending = None
+    if reservation_id is None:
+        from octop.infra.users.token_quota import take_pending_turn_quota  # noqa: PLC0415
+
+        pending = take_pending_turn_quota()
+        if pending is not None:
+            reservation_id = pending.reservation_id
     try:
         kwargs: dict[str, Any] = {
             "agent_id": agent_id,
@@ -355,6 +362,15 @@ def record_turn_usage(
             source,
             model,
         )
+        if pending is not None:
+            try:
+                pending.repo.release(pending.reservation_id)
+            except Exception:
+                logger.warning(
+                    "failed releasing pending turn quota reservation=%s",
+                    pending.reservation_id,
+                    exc_info=True,
+                )
         from octop.infra.metrics import METRICS
 
         METRICS.inc("usage_record_failed")

@@ -16,6 +16,7 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import DbRow, map_rows
 
 REALTIME_CHANNEL = "octop_realtime_frames"
+REALTIME_PUBLISH_LOCK_KEY = "realtime_frames:publish"
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,14 @@ class RealtimeFrameRepo:
     ) -> int:
         now = unix_now_sql(self._db.dialect)
         with self._db.transaction() as conn:
+            if self._db.dialect == "postgresql":
+                # Serialize publishes so identity id order matches commit order;
+                # pollers advance a max-id cursor and would otherwise skip a
+                # lower id that commits after a higher one.
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(?::text))",
+                    (REALTIME_PUBLISH_LOCK_KEY,),
+                )
             row = conn.execute(
                 "INSERT INTO realtime_frames("
                 "origin_instance_id, target_kind, target_key, frame_json, created_at"
@@ -104,4 +113,9 @@ class RealtimeFrameRepo:
         return int(cursor.rowcount or 0)
 
 
-__all__ = ["REALTIME_CHANNEL", "RealtimeFrameRepo", "RealtimeFrameRow"]
+__all__ = [
+    "REALTIME_CHANNEL",
+    "REALTIME_PUBLISH_LOCK_KEY",
+    "RealtimeFrameRepo",
+    "RealtimeFrameRow",
+]

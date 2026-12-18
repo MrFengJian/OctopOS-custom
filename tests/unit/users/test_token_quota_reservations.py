@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -133,4 +134,158 @@ async def test_agent_manager_helpers_reserve_and_release(world: Any) -> None:
     assert quota.reserved_tokens(uid) == reservation.tokens
     await manager._release_turn_quota(reservation)
     assert quota.reserved_tokens(uid) == 0
+    pool.close()
+
+
+def _stream_manager(
+    quota: TokenQuotaRepo, chunks: list[dict[str, Any]], monkeypatch: Any
+) -> AgentManager:
+    async def fake_stream(agent_id: str, request: dict[str, Any]) -> Any:
+        for chunk in chunks:
+            yield chunk
+
+    async def noop_attach(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def noop_begin(agent_id: str) -> None:
+        return None
+
+    monkeypatch.setattr("octop.infra.agents.manager.attach_managed_turn", noop_attach)
+    manager = AgentManager.__new__(AgentManager)
+    manager._repos = SimpleNamespace(token_quota_repo=quota, thread_repo=None)
+    manager._harness_manager = SimpleNamespace(stream=fake_stream)
+    manager._thread_execution_locks = {}
+    manager._bootstrap_graph_refresh_pending = set()
+    manager._apply_pending_bootstrap_graph_refresh = lambda agent_id: None
+    manager._prepare_stream_request = lambda agent_id, request: dict(request)
+    manager._begin_invocation = noop_begin
+    manager._end_invocation = lambda agent_id: None
+    manager._stream_model_label = lambda agent_id, request, thread_id: "m"
+    manager._turn_model_access_from_request = lambda request: nullcontext()
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_stream_usage_settles_token_quota_reservation(world: Any, monkeypatch: Any) -> None:
+    pool, uid, policies, usage, quota = world
+    policies.set(uid, "token_quota", "100")
+    manager = _stream_manager(
+        quota,
+        [
+            {"type": "token", "content": "hello"},
+            {"type": "usage", "usage": {"input_tokens": 30, "output_tokens": 10, "model": "m"}},
+        ],
+        monkeypatch,
+    )
+    chunks = [
+        chunk async for chunk in manager.stream("agt", {"thread_id": "thr_1", "user": str(uid)})
+    ]
+    assert len(chunks) == 2
+    # Reservation is held pending usage so callers cannot release before the row lands.
+    assert quota.reserved_tokens(uid) == 100
+
+    from octop.infra.gateway.process.usage_record import record_turn_usage
+
+    record_turn_usage(
+        usage,
+        agent_id="agt",
+        user_id=uid,
+        thread_id="thr_1",
+        usage={"input_tokens": 30, "output_tokens": 10},
+        source="chat",
+    )
+    assert quota.reserved_tokens(uid) == 0
+    assert usage.total_tokens_for_user(uid) == 40
+    pool.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_without_usage_releases_reservation(world: Any, monkeypatch: Any) -> None:
+    pool, uid, policies, _usage, quota = world
+    policies.set(uid, "token_quota", "100")
+    manager = _stream_manager(quota, [{"type": "token", "content": "hello"}], monkeypatch)
+    chunks = [
+        chunk async for chunk in manager.stream("agt", {"thread_id": "thr_1", "user": str(uid)})
+    ]
+    assert len(chunks) == 1
+    assert quota.reserved_tokens(uid) == 0
+    pool.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_error_releases_reservation(world: Any, monkeypatch: Any) -> None:
+    pool, uid, policies, _usage, quota = world
+    policies.set(uid, "token_quota", "100")
+    manager = _stream_manager(quota, [], monkeypatch)
+
+    async def failing_stream(agent_id: str, request: dict[str, Any]) -> Any:
+        yield {"type": "token", "content": "partial"}
+        raise RuntimeError("stream failed")
+
+    manager._harness_manager = SimpleNamespace(stream=failing_stream)
+    with pytest.raises(RuntimeError):
+        async for _chunk in manager.stream("agt", {"thread_id": "thr_1", "user": str(uid)}):
+            pass
+    assert quota.reserved_tokens(uid) == 0
+    pool.close()
+
+
+@pytest.mark.asyncio
+async def test_next_stream_releases_unsettled_previous_reservation(
+    world: Any, monkeypatch: Any
+) -> None:
+    pool, uid, policies, _usage, quota = world
+    policies.set(uid, "token_quota", "100")
+    manager = _stream_manager(
+        quota,
+        [{"type": "usage", "usage": {"input_tokens": 10, "output_tokens": 5, "model": "m"}}],
+        monkeypatch,
+    )
+    _chunks = [
+        chunk async for chunk in manager.stream("agt", {"thread_id": "thr_1", "user": str(uid)})
+    ]
+    assert quota.reserved_tokens(uid) == 100
+
+    # The usage row never landed; the next turn must not be blocked by the stale hold.
+    manager._harness_manager = SimpleNamespace(stream=lambda agent_id, request: _no_usage_stream())
+    _second = [
+        chunk async for chunk in manager.stream("agt", {"thread_id": "thr_1", "user": str(uid)})
+    ]
+    assert quota.reserved_tokens(uid) == 0
+    pool.close()
+
+
+async def _no_usage_stream() -> Any:
+    yield {"type": "token", "content": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_resume_hitl_hands_off_reservation_to_usage(world: Any, monkeypatch: Any) -> None:
+    pool, uid, policies, usage, quota = world
+    policies.set(uid, "token_quota", "100")
+    manager = _stream_manager(quota, [], monkeypatch)
+
+    async def fake_resume(agent_id: str, thread_id: str, decisions: list[dict[str, Any]]) -> Any:
+        yield {"type": "usage", "usage": {"input_tokens": 20, "output_tokens": 5, "model": "m"}}
+
+    manager._harness_manager = SimpleNamespace(resume_hitl=fake_resume)
+    chunks = [
+        chunk
+        async for chunk in manager.resume_hitl("agt", "thr_1", [{"type": "approve"}], user_id=uid)
+    ]
+    assert len(chunks) == 1
+    assert quota.reserved_tokens(uid) == 100
+
+    from octop.infra.gateway.process.usage_record import record_turn_usage
+
+    record_turn_usage(
+        usage,
+        agent_id="agt",
+        user_id=uid,
+        thread_id="thr_1",
+        usage={"input_tokens": 20, "output_tokens": 5},
+        source="chat",
+    )
+    assert quota.reserved_tokens(uid) == 0
+    assert usage.total_tokens_for_user(uid) == 25
     pool.close()
