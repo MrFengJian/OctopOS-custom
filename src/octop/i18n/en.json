@@ -675,6 +675,7 @@
     "TOKEN_QUOTA_EXCEEDED": "This account has reached its token quota. Please contact an administrator to raise the limit ({used}/{quota}).",
     "AGENT_QUOTA_EXCEEDED": "This account has reached its expert limit. Please contact an administrator to raise the limit ({used}/{quota}).",
     "BACKEND_TYPE_NOT_ALLOWED": "This account cannot use backend type {types}.",
+    "WORKSPACE_BACKEND_NOT_MIGRATABLE": "HA mode requires a migratable workspace backend (PostgreSQL, S3/COS/TOS, OpenSandbox, etc.); this expert uses {detail}.",
     "CRON_SCRIPT_BACKEND_UNSUPPORTED": "This expert's storage backend cannot run script scheduled tasks. Switch to a local shell or sandbox backend that supports command execution.",
     "CAPTCHA_REQUIRED": "This server requires a captcha token to sign in.",
     "CAPTCHA_FAILED": "Captcha verification failed. Try again.",

@@ -7,10 +7,19 @@ skewed clocks cannot steal each other's claims. Table shapes live in migration
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from octop.infra.db.lease import unix_now_sql
 from octop.infra.db.pool import DatabasePool
+
+
+@dataclass(frozen=True)
+class InstancePresenceRow:
+    instance_id: str
+    last_seen_at: int
+    version: str = ""
+    timezone: str = ""
 
 
 class HaStateRepo:
@@ -61,14 +70,23 @@ class HaStateRepo:
 
     # ----- instance presence ------------------------------------------------
 
-    def touch_presence(self, instance_id: str) -> None:
+    def touch_presence(
+        self,
+        instance_id: str,
+        *,
+        version: str = "",
+        timezone: str = "",
+    ) -> None:
         now = self._now()
         with self._db.transaction() as conn:
             conn.execute(
-                "INSERT INTO instance_presence(instance_id, last_seen_at) "
-                f"VALUES (?, {now}) "
-                "ON CONFLICT(instance_id) DO UPDATE SET last_seen_at = excluded.last_seen_at",
-                (instance_id,),
+                "INSERT INTO instance_presence(instance_id, last_seen_at, version, timezone) "
+                f"VALUES (?, {now}, ?, ?) "
+                "ON CONFLICT(instance_id) DO UPDATE SET "
+                "last_seen_at = excluded.last_seen_at, "
+                "version = excluded.version, "
+                "timezone = excluded.timezone",
+                (instance_id, str(version or ""), str(timezone or "")),
             )
 
     def remove_presence(self, instance_id: str) -> None:
@@ -84,6 +102,25 @@ class HaStateRepo:
                 (instance_id, max(1, int(ttl_seconds))),
             ).fetchone()
         return row is not None
+
+    def list_presence(self, *, ttl_seconds: int = 60) -> list[InstancePresenceRow]:
+        now = self._now()
+        ttl = max(1, int(ttl_seconds))
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT instance_id, last_seen_at, version, timezone FROM instance_presence "
+                f"WHERE last_seen_at >= {now} - ? ORDER BY instance_id",
+                (ttl,),
+            ).fetchall()
+        return [
+            InstancePresenceRow(
+                instance_id=str(row["instance_id"]),
+                last_seen_at=int(row["last_seen_at"] or 0),
+                version=str(row["version"] or ""),
+                timezone=str(row["timezone"] or ""),
+            )
+            for row in rows
+        ]
 
     # ----- generic job claims -----------------------------------------------
 

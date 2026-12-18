@@ -3213,6 +3213,12 @@ def _ensure_light_app_upload_sessions_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_ha_instance_config_schema(db: DatabasePool) -> None:
+    """Add v60 version/timezone metadata to instance presence rows."""
+    _ensure_column(db, "instance_presence", "version", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(db, "instance_presence", "timezone", "TEXT NOT NULL DEFAULT ''")
+
+
 def _ensure_cluster_metrics_schema(db: DatabasePool) -> None:
     """Create v59 cross-replica metric counters and instance snapshots."""
     value_type = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
@@ -4904,6 +4910,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     57: _ensure_light_app_upload_sessions_schema,
     58: _ensure_app_budget_reservations_schema,
     59: _ensure_cluster_metrics_schema,
+    60: _ensure_ha_instance_config_schema,
 }
 
 

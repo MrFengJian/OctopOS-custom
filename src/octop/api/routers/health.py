@@ -29,8 +29,11 @@ async def health_live() -> dict[str, Any]:
     return {"ok": True}
 
 
-def _not_ready(reason: str) -> JSONResponse:
-    return JSONResponse(status_code=503, content={"ok": False, "reason": reason})
+def _not_ready(reason: str, detail: str = "") -> JSONResponse:
+    body: dict[str, Any] = {"ok": False, "reason": reason}
+    if detail:
+        body["detail"] = detail
+    return JSONResponse(status_code=503, content=body)
 
 
 @router.get("/ready", summary="Readiness probe")
@@ -74,4 +77,18 @@ async def health_ready(request: Request) -> Any:
         return _not_ready("schema_unavailable")
     if not (core_ok and fork_ok):
         return _not_ready("schema_mismatch")
+
+    checker = getattr(server, "ha_checker", None)
+    if checker is not None:
+        try:
+            report = await asyncio.wait_for(
+                asyncio.to_thread(checker.validate, probe=True),
+                timeout=6.0,
+            )
+        except Exception:
+            return _not_ready("ha_config_unavailable")
+        if not report.ok:
+            return _not_ready(report.reason, report.detail)
+        if report.warnings:
+            return {"ok": True, "warnings": list(report.warnings)}
     return {"ok": True}

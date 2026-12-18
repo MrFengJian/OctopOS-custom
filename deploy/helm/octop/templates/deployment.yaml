@@ -91,6 +91,10 @@ spec:
               value: {{ .Values.config.timezone | quote }}
             - name: OCTOP_CORS_ORIGINS
               value: {{ include "octop.corsOrigins" . | quote }}
+            - name: OCTOP_TRUSTED_PROXIES
+              value: {{ .Values.config.trustedProxies | quote }}
+            - name: OCTOP_HA_STRICT_WORKSPACE
+              value: {{ .Values.config.strictWorkspace | quote }}
             {{- if .Values.cubeSandbox.enabled }}
             {{- $secret := required "cubeSandbox.existingSecret is required when CubeSandbox is enabled" .Values.cubeSandbox.existingSecret }}
             - name: CUBE_API_URL

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -83,3 +84,259 @@ async def test_ha_disables_setup_wizard_tls_and_auto_renewal(
     cron = Mock()
     install_auto_renewal_job(cron, paths=None)
     cron.schedule_system_job.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# HA runtime configuration checks (WP1.1)
+# ---------------------------------------------------------------------------
+
+
+def _agent_row(agent_id: str = "a1", name: str = "bot", backend: Any = None) -> Any:
+    import json
+
+    return SimpleNamespace(
+        agent_id=agent_id,
+        name=name,
+        config_json=json.dumps({"backend": backend} if backend is not None else {}),
+    )
+
+
+def _services(
+    *,
+    dialect: str = "postgresql",
+    agents: list[Any] | None = None,
+    db: Any = None,
+) -> Any:
+    return SimpleNamespace(
+        db=db if db is not None else SimpleNamespace(dialect=dialect),
+        agent_repo=SimpleNamespace(list_all=lambda include_disabled=False: list(agents or [])),
+        storage_backend_repo=None,
+    )
+
+
+def _checker(services: Any, **kwargs: Any) -> Any:
+    from octop.infra.ha import HAConfigChecker
+
+    return HAConfigChecker(
+        config=OctopConfig(),
+        services=services,
+        instance_id="replica-a",
+        version="1.0.3b9",
+        **kwargs,
+    )
+
+
+def test_ha_checker_disabled_returns_empty_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OCTOP_HA", raising=False)
+    report = _checker(_services(dialect="sqlite")).validate(probe=True)
+    assert report.ok
+    assert report.warnings == ()
+    assert report.detail == ""
+
+
+def test_ha_checker_rejects_sqlite_dialect(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OCTOP_HA", "1")
+    report = _checker(_services(dialect="sqlite")).validate()
+    assert not report.ok
+    assert report.reason == "ha_requires_postgresql"
+    assert "PostgreSQL" in report.detail
+
+
+def test_ha_checker_validates_trusted_proxies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.delenv("OCTOP_TRUSTED_PROXIES", raising=False)
+    report = _checker(_services()).validate()
+    assert report.ok
+    assert any("OCTOP_TRUSTED_PROXIES" in warning for warning in report.warnings)
+
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8, not-an-ip")
+    report = _checker(_services()).validate()
+    assert not report.ok
+    assert report.reason == "invalid_trusted_proxies"
+    assert "not-an-ip" in report.detail
+
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "127.0.0.0/8, ::1")
+    report = _checker(_services()).validate()
+    assert report.ok
+    assert any("loopback" in warning for warning in report.warnings)
+
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8, 192.168.0.0/16")
+    report = _checker(_services()).validate()
+    assert report.ok
+    assert not any("OCTOP_TRUSTED_PROXIES" in warning for warning in report.warnings)
+
+
+def test_ha_checker_local_backend_warns_then_strict_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.delenv("OCTOP_HA_STRICT_WORKSPACE", raising=False)
+    local_agent = _agent_row(backend={"type": "local_shell", "root_dir": "/data"})
+    report = _checker(_services(agents=[local_agent])).validate()
+    assert report.ok
+    assert any("local_shell" in warning for warning in report.warnings)
+
+    monkeypatch.setenv("OCTOP_HA_STRICT_WORKSPACE", "1")
+    report = _checker(_services(agents=[local_agent])).validate()
+    assert not report.ok
+    assert report.reason == "workspace_backend_not_migratable"
+    assert "local_shell" in report.detail
+    assert "a1" in report.detail
+
+
+def test_ha_checker_accepts_migratable_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("OCTOP_HA_STRICT_WORKSPACE", "1")
+    agents = [
+        _agent_row("a1", "s3-bot", {"type": "s3", "bucket": "b"}),
+        _agent_row("a2", "pg-bot", {"type": "postgres", "host": "db"}),
+        _agent_row("a3", "sandbox-bot", {"type": "opensandbox"}),
+    ]
+    report = _checker(_services(agents=agents)).validate()
+    assert report.ok
+    assert report.warnings == ()
+
+
+def test_ha_checker_reports_invalid_and_composite_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.ha import inspect_workspace_backend
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.delenv("OCTOP_HA_STRICT_WORKSPACE", raising=False)
+    composite = {
+        "type": "composite",
+        "default": {"type": "postgres", "host": "db"},
+        "routes": {"/tmp": {"type": "filesystem", "root_dir": "/tmp"}},
+    }
+    report = _checker(_services(agents=[_agent_row(backend=composite)])).validate()
+    assert report.ok  # warn mode
+    assert any("filesystem" in warning for warning in report.warnings)
+
+    named_agent = _agent_row(backend={"type": "named", "name": "missing"})
+    report = _checker(_services(agents=[named_agent])).validate()
+    assert not report.ok
+    assert report.reason == "workspace_backend_invalid"
+    assert inspect_workspace_backend({"type": "docker"}) is not None
+
+
+def test_ha_checker_probes_and_caches_workspace_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("OCTOP_HA_STRICT_WORKSPACE", "1")
+    calls: list[dict[str, Any]] = []
+
+    def ok_probe(spec: dict[str, Any]) -> dict[str, Any]:
+        calls.append(spec)
+        return {"ok": True}
+
+    agent = _agent_row(backend={"type": "s3", "bucket": "b", "region": "r"})
+    checker = _checker(_services(agents=[agent]), probe_fn=ok_probe, probe_cache_seconds=60)
+    report = checker.validate(probe=True)
+    assert report.ok
+    assert len(calls) == 1
+    checker.validate(probe=True)
+    assert len(calls) == 1
+
+    def fail_probe(_spec: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": False, "message": "connection refused"}
+
+    bad_checker = _checker(_services(agents=[agent]), probe_fn=fail_probe)
+    report = bad_checker.validate(probe=True)
+    assert not report.ok
+    assert report.reason == "workspace_backend_unreachable"
+    assert "connection refused" in report.detail
+    assert "a1" in report.detail
+
+
+def test_ha_checker_probe_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    agent = _agent_row(backend={"type": "postgres", "host": "db"})
+
+    def slow_probe(_spec: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.2)
+        return {"ok": True}
+
+    checker = _checker(
+        _services(agents=[agent]),
+        probe_fn=slow_probe,
+        probe_timeout=0.05,
+    )
+    report = checker.validate(probe=True)
+    assert not report.ok
+    assert report.reason == "workspace_backend_unreachable"
+    assert "timed out" in report.detail
+
+
+def test_ha_checker_warns_on_peer_version_and_timezone_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.db.repos.ha_state import InstancePresenceRow
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setattr(
+        "octop.infra.db.repos.ha_state.HaStateRepo.list_presence",
+        lambda self, ttl_seconds=60: [
+            InstancePresenceRow(
+                instance_id="replica-b",
+                last_seen_at=1,
+                version="9.9.9",
+                timezone="UTC",
+            )
+        ],
+    )
+    checker = _checker(_services())
+    report = checker.validate()
+    assert report.ok
+    assert any("9.9.9" in warning for warning in report.warnings)
+    assert any("UTC" in warning for warning in report.warnings)
+
+
+def test_ha_startup_check_warn_and_strict(monkeypatch: pytest.MonkeyPatch) -> None:
+    from octop.infra.ha import validate_ha_startup
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.delenv("OCTOP_HA_STRICT_WORKSPACE", raising=False)
+    agent = _agent_row(backend={"type": "local_shell"})
+    checker = _checker(_services(agents=[agent]))
+    report = validate_ha_startup(checker)
+    assert report.ok
+    assert report.warnings
+
+    monkeypatch.setenv("OCTOP_HA_STRICT_WORKSPACE", "1")
+    with pytest.raises(OctopError) as exc:
+        validate_ha_startup(_checker(_services(agents=[agent])))
+    assert exc.value.code is ErrorCode.INTERNAL_ERROR
+    assert "workspace_backend_not_migratable" in str(exc.value.details)
+    assert "local_shell" in exc.value.message
+
+
+def test_agent_workspace_backend_guard_respects_strict_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.ha import assert_agent_workspace_backend_allowed
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.delenv("OCTOP_HA_STRICT_WORKSPACE", raising=False)
+    assert_agent_workspace_backend_allowed(None, label="agent test")
+    assert_agent_workspace_backend_allowed({"type": "s3", "bucket": "b"})
+
+    monkeypatch.setenv("OCTOP_HA_STRICT_WORKSPACE", "1")
+    with pytest.raises(OctopError) as exc:
+        assert_agent_workspace_backend_allowed(None, label="agent test")
+    assert exc.value.code is ErrorCode.WORKSPACE_BACKEND_NOT_MIGRATABLE
+    assert "local_shell" in exc.value.message

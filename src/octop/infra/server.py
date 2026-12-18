@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from octop.infra.auth.ldap.throttle import LdapBindThrottle
     from octop.infra.auth.sso.service import SsoService
     from octop.infra.db.services import SharedServices
+    from octop.infra.ha import HAConfigChecker
     from octop.infra.history.trajectory.service import TrajectoryService
     from octop.infra.metrics_cluster import MetricsReporter
 
@@ -418,6 +419,7 @@ class OctopServer:
         self._proactive_reconcile_task: asyncio.Task[None] | None = None
         self._bridge_resume_task: asyncio.Task[None] | None = None
         self.metrics_reporter: MetricsReporter | None = None
+        self.ha_checker: HAConfigChecker | None = None
         self._serve_background = True
         self._started_extensions: tuple[str, ...] = ()
         self._sso_service: SsoService | None = None
@@ -600,6 +602,24 @@ class OctopServer:
             boot_from_services(self.services.settings_repo, self.services.secret_repo)
             sync_search_settings_env(self.services.settings_repo)
             self._ensure_jwt_secret()
+            from octop import __version__  # noqa: PLC0415
+            from octop.infra.ha import (  # noqa: PLC0415
+                HAConfigChecker,
+                ha_enabled,
+                validate_ha_startup,
+            )
+
+            self.ha_checker = None
+            if ha_enabled():
+                checker = HAConfigChecker(
+                    config=config,
+                    services=self.services,
+                    paths=self.paths,
+                    instance_id=self.instance_id,
+                    version=__version__,
+                )
+                validate_ha_startup(checker)
+                self.ha_checker = checker
             self._touch_presence()
             await self._boot_runtime(config)
             self._start_ha_loops()
@@ -1004,9 +1024,15 @@ class OctopServer:
         if self.services is None:
             return
         try:
+            from octop import __version__  # noqa: PLC0415
             from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
 
-            HaStateRepo(self.services.db).touch_presence(self.instance_id)
+            timezone = str(getattr(self.config, "default_timezone", "") or "")
+            HaStateRepo(self.services.db).touch_presence(
+                self.instance_id,
+                version=__version__,
+                timezone=timezone,
+            )
         except Exception:
             logger.warning("instance presence touch failed", exc_info=True)
 
@@ -1075,6 +1101,7 @@ class OctopServer:
         reporter, self.metrics_reporter = self.metrics_reporter, None
         if reporter is not None:
             await reporter.stop()
+        self.ha_checker = None
         if self.services is not None:
             try:
                 from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
@@ -1091,13 +1118,8 @@ class OctopServer:
             try:
                 if self.metrics_reporter is not None:
                     await asyncio.to_thread(self._refresh_agent_active_gauge)
-                services = self.services
-                if services is not None:
-                    from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
-
-                    await asyncio.to_thread(
-                        HaStateRepo(services.db).touch_presence, self.instance_id
-                    )
+                if self.services is not None:
+                    await asyncio.to_thread(self._touch_presence)
             except asyncio.CancelledError:
                 raise
             except Exception:

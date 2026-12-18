@@ -29,6 +29,11 @@ config:
   # Empty becomes https://<ingress.host>. For several origins, use a
   # comma-separated list of full URLs.
   corsOrigins: ""
+  # CIDRs of the Ingress controller / reverse proxies that append X-Forwarded-For.
+  # Narrow these to the actual proxy subnet in production.
+  trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1"
+  # true rejects node-local expert workspace backends at startup/readiness.
+  strictWorkspace: false
 
 # Secret names. Create them with kubectl first. The chart does not render passwords.
 secrets:

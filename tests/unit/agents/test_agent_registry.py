@@ -1314,3 +1314,32 @@ def test_workspace_for_agent_falls_back_when_not_running(tmp_path: Path, monkeyp
 
     assert workspace is not None
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_create_rejects_local_workspace_when_ha_strict(tmp_path: Path, monkeypatch) -> None:
+    services = _make_services(tmp_path)
+    registry = _make_registry(services)
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_HA_STRICT_WORKSPACE", "1")
+    with pytest.raises(OctopError) as exc:
+        await registry.create(AgentCreateSpec(name="strict-bot"))
+    assert exc.value.code is ErrorCode.WORKSPACE_BACKEND_NOT_MIGRATABLE
+    assert services.repos.agent_repo.list_all() == []
+
+
+@pytest.mark.asyncio
+async def test_start_rejects_local_workspace_when_ha_strict(tmp_path: Path, monkeypatch) -> None:
+    services = _make_services(tmp_path)
+    registry = _make_registry(services)
+    services.repos.agent_repo.create(
+        agent_id="legacy-local",
+        user_id=None,
+        name="legacy",
+        config_json=json.dumps({"backend": {"type": "local_shell"}}),
+    )
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_HA_STRICT_WORKSPACE", "1")
+    with pytest.raises(OctopError) as exc:
+        await registry.start("legacy-local")
+    assert exc.value.code is ErrorCode.WORKSPACE_BACKEND_NOT_MIGRATABLE

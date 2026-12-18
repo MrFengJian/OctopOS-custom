@@ -85,3 +85,24 @@ def test_presence_alive_respects_ttl(tmp_path: Path) -> None:
         assert ha.presence_alive("a", ttl_seconds=60) is False
     finally:
         pool.close()
+
+
+def test_presence_records_version_and_timezone(tmp_path: Path) -> None:
+    pool, ha = _repo(tmp_path)
+    try:
+        ha.touch_presence("a", version="1.0.3b9", timezone="Asia/Shanghai")
+        rows = ha.list_presence(ttl_seconds=60)
+        assert len(rows) == 1
+        assert rows[0].instance_id == "a"
+        assert rows[0].version == "1.0.3b9"
+        assert rows[0].timezone == "Asia/Shanghai"
+
+        ha.touch_presence("a", version="1.0.4", timezone="UTC")
+        updated = ha.list_presence(ttl_seconds=60)
+        assert [(r.version, r.timezone) for r in updated] == [("1.0.4", "UTC")]
+
+        with pool.transaction() as conn:
+            conn.execute("UPDATE instance_presence SET last_seen_at = last_seen_at - 120")
+        assert ha.list_presence(ttl_seconds=60) == []
+    finally:
+        pool.close()

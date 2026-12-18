@@ -675,6 +675,7 @@
     "TOKEN_QUOTA_EXCEEDED": "该账号已达到 token 配额上限，请联系管理员提升额度（{used}/{quota}）。",
     "AGENT_QUOTA_EXCEEDED": "该账号已达到专家数量上限，请联系管理员提升额度（{used}/{quota}）。",
     "BACKEND_TYPE_NOT_ALLOWED": "该账号不能使用这些后端类型：{types}。",
+    "WORKSPACE_BACKEND_NOT_MIGRATABLE": "HA 模式要求专家工作区使用可迁移后端（PostgreSQL、S3/COS/TOS、OpenSandbox 等）；当前专家使用 {detail}。",
     "CRON_SCRIPT_BACKEND_UNSUPPORTED": "当前专家的存储后端不支持执行脚本定时任务，请改用支持命令执行的本地命令行或沙箱后端。",
     "CAPTCHA_REQUIRED": "此服务器登录需要验证码令牌。",
     "CAPTCHA_FAILED": "验证码校验失败，请重试。",

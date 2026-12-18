@@ -1049,6 +1049,15 @@ class AgentManager:
     # CRUD — persist agent rows and sync harness runtime
     # ------------------------------------------------------------------
 
+    def _assert_ha_workspace_backend_allowed(self, backend: Any, *, label: str = "") -> None:
+        from octop.infra.ha import assert_agent_workspace_backend_allowed  # noqa: PLC0415
+
+        assert_agent_workspace_backend_allowed(
+            backend,
+            storage_backend_repo=getattr(self._repos, "storage_backend_repo", None),
+            label=label,
+        )
+
     async def create(
         self,
         spec: AgentCreateSpec,
@@ -1171,6 +1180,10 @@ class AgentManager:
                 paths=self._paths,
                 agent_id=agent_id,
                 storage_backend_repo=getattr(self._repos, "storage_backend_repo", None),
+            )
+            self._assert_ha_workspace_backend_allowed(
+                config.get("backend"),
+                label=f"agent {spec.name}",
             )
             raw_explicit_ws = config.get("workspace_dir")
             if isinstance(raw_explicit_ws, str) and raw_explicit_ws.strip():
@@ -1470,6 +1483,10 @@ class AgentManager:
                 agent_id=agent_id,
                 storage_backend_repo=getattr(self._repos, "storage_backend_repo", None),
             )
+            self._assert_ha_workspace_backend_allowed(
+                parsed_profile_cfg.get("backend"),
+                label=f"agent {agent_id}",
+            )
             if owner_row is not None and owner_row.user_id is not None:
                 from octop.infra.users.resource_policy import (
                     POLICY_WORKSPACE_ROOT_DIR,
@@ -1659,6 +1676,11 @@ class AgentManager:
             row = self._repos.agent_repo.get(agent_id)
             if row is None:
                 raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+            cfg = parse_config_json(row.config_json) if row.config_json else {}
+            self._assert_ha_workspace_backend_allowed(
+                cfg.get("backend"),
+                label=f"agent {row.name}",
+            )
             await self._start_agent(row, init_workspace=False)
 
     def _lifecycle_lock_for(self, agent_id: str) -> asyncio.Lock:

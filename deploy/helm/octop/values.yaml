@@ -25,6 +25,11 @@ config:
   timezone: Asia/Shanghai
   # Empty becomes https://<ingress.host>.
   corsOrigins: ""
+  # CIDRs of the Ingress controller / reverse proxies. Defaults cover common
+  # private cluster networks; narrow to the actual proxy subnet in production.
+  trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1"
+  # false: warn on node-local expert workspaces; true: reject startup/readiness.
+  strictWorkspace: false
 
 secrets:
   database: octop-pg

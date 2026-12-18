@@ -86,3 +86,86 @@ async def test_ready_503_when_database_ping_fails(
         ready = await client.get("/api/health/ready")
         assert ready.status_code == 503
         assert ready.json() == {"ok": False, "reason": "database_unreachable"}
+
+
+class _FakeHAChecker:
+    def __init__(self, report: object) -> None:
+        self.report = report
+        self.calls: list[bool] = []
+
+    def validate(self, *, probe: bool = False) -> object:
+        self.calls.append(probe)
+        return self.report
+
+
+async def test_ready_503_when_ha_workspace_backend_is_unreachable(
+    tmp_octop_home: Path,
+) -> None:
+    from octop.infra.ha import HAConfigIssue, HAConfigReport
+
+    async with octop_client(tmp_octop_home) as (client, srv):
+        checker = _FakeHAChecker(
+            HAConfigReport(
+                fatal=(
+                    HAConfigIssue(
+                        "workspace_backend_unreachable",
+                        "workspace backend postgres for agent a1 is unreachable: timed out",
+                    ),
+                )
+            )
+        )
+        srv.ha_checker = checker  # type: ignore[assignment]
+        ready = await client.get("/api/health/ready")
+        assert ready.status_code == 503
+        body = ready.json()
+        assert body["ok"] is False
+        assert body["reason"] == "workspace_backend_unreachable"
+        assert "agent a1" in body["detail"]
+        assert checker.calls == [True]
+
+
+async def test_ready_503_when_ha_strict_workspace_is_not_migratable(
+    tmp_octop_home: Path,
+) -> None:
+    from octop.infra.ha import HAConfigIssue, HAConfigReport
+
+    async with octop_client(tmp_octop_home) as (client, srv):
+        srv.ha_checker = _FakeHAChecker(  # type: ignore[assignment]
+            HAConfigReport(
+                fatal=(
+                    HAConfigIssue(
+                        "workspace_backend_not_migratable",
+                        "agent a1 (bot): backend.local_shell is node-local",
+                    ),
+                )
+            )
+        )
+        ready = await client.get("/api/health/ready")
+        assert ready.status_code == 503
+        assert ready.json()["reason"] == "workspace_backend_not_migratable"
+        assert "local_shell" in ready.json()["detail"]
+
+
+async def test_ready_200_with_warnings_in_ha_warn_mode(tmp_octop_home: Path) -> None:
+    from octop.infra.ha import HAConfigReport
+
+    async with octop_client(tmp_octop_home) as (client, srv):
+        srv.ha_checker = _FakeHAChecker(  # type: ignore[assignment]
+            HAConfigReport(warnings=("agent a1 (bot): local_shell is node-local",))
+        )
+        ready = await client.get("/api/health/ready")
+        assert ready.status_code == 200
+        assert ready.json() == {
+            "ok": True,
+            "warnings": ["agent a1 (bot): local_shell is node-local"],
+        }
+
+
+async def test_ready_200_with_clean_ha_check(tmp_octop_home: Path) -> None:
+    from octop.infra.ha import HAConfigReport
+
+    async with octop_client(tmp_octop_home) as (client, srv):
+        srv.ha_checker = _FakeHAChecker(HAConfigReport())  # type: ignore[assignment]
+        ready = await client.get("/api/health/ready")
+        assert ready.status_code == 200
+        assert ready.json() == {"ok": True}
