@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from octop.api.deps import get_server, require_permission
@@ -158,6 +159,37 @@ async def metrics(
     assert server.app_runtime is not None
     snapshot, _instances, _ttl = await _collect_metrics(server)
     return snapshot
+
+
+@router.get(
+    "/metrics/prometheus",
+    summary="Prometheus metrics export",
+    response_class=PlainTextResponse,
+)
+async def metrics_prometheus(
+    _: Any = Depends(require_permission("admin_console")), server: Any = Depends(get_server)
+) -> PlainTextResponse:
+    """Export this replica's metrics in Prometheus text format (admin only)."""
+    from octop import __version__  # noqa: PLC0415
+    from octop.infra.ha import ha_enabled  # noqa: PLC0415
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+    from octop.infra.metrics_prometheus import build_prometheus_text  # noqa: PLC0415
+
+    assert server.app_runtime is not None
+    METRICS.set("agent_active", len(server.app_runtime.agent_registry.list_rows()))
+    services = getattr(server, "services", None)
+    db = getattr(services, "db", None)
+    text = await asyncio.to_thread(
+        build_prometheus_text,
+        instance_id=server.instance_id,
+        role="ha" if ha_enabled() else "single",
+        version=__version__,
+        db=db,
+    )
+    return PlainTextResponse(
+        text,
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @router.get(

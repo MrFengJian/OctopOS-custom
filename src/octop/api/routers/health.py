@@ -30,6 +30,9 @@ async def health_live() -> dict[str, Any]:
 
 
 def _not_ready(reason: str, detail: str = "") -> JSONResponse:
+    from octop.infra.metrics_prometheus import set_readiness_state  # noqa: PLC0415
+
+    set_readiness_state(False, reason)
     body: dict[str, Any] = {"ok": False, "reason": reason}
     if detail:
         body["detail"] = detail
@@ -89,6 +92,12 @@ async def health_ready(request: Request) -> Any:
             return _not_ready("ha_config_unavailable")
         if not report.ok:
             return _not_ready(report.reason, report.detail)
+        from octop.infra.metrics_prometheus import set_readiness_state  # noqa: PLC0415
+
+        set_readiness_state(True)
         if report.warnings:
             return {"ok": True, "warnings": list(report.warnings)}
+    from octop.infra.metrics_prometheus import set_readiness_state  # noqa: PLC0415
+
+    set_readiness_state(True)
     return {"ok": True}

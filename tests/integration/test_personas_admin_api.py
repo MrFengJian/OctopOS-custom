@@ -156,6 +156,32 @@ async def test_admin_metrics_non_admin_403(env: Any) -> None:
     assert r.status_code == 403
 
 
+async def test_admin_metrics_prometheus_export(env: Any) -> None:
+    from octop.infra.metrics_prometheus import reset_http_metrics
+
+    c, srv, admin_auth, alice_auth = env
+    reset_http_metrics()
+    live = await c.get("/api/health/live")
+    assert live.status_code == 200
+
+    r = await c.get("/api/admin/metrics/prometheus", headers=admin_auth)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    body = r.text
+    assert "# TYPE octop_build_info gauge" in body
+    assert f'instance_id="{srv.instance_id}"' in body
+    assert "octop_messages_total" in body
+    assert (
+        'octop_http_requests_total{instance_id="'
+        + srv.instance_id
+        + '",method="GET",role="single",route="/api/health/live",status="200"'
+    ) in body
+    assert "octop_instances_live" in body
+
+    denied = await c.get("/api/admin/metrics/prometheus", headers=alice_auth)
+    assert denied.status_code == 403
+
+
 async def test_admin_metrics_instances_returns_local_snapshot(env: Any) -> None:
     c, srv, admin_auth, _alice_auth = env
     r = await c.get("/api/admin/metrics/instances", headers=admin_auth)

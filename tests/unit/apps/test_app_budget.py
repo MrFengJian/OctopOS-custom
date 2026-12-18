@@ -162,3 +162,30 @@ def test_reservations_are_scoped_per_app(tmp_path: Path) -> None:
         budget.release(second.reservation_id)
     finally:
         pool.close()
+
+
+def test_rejected_app_budget_increments_metric(tmp_path: Path) -> None:
+    import asyncio
+    import time
+
+    from octop.infra.metrics import METRICS
+
+    pool, budget, _usage = _world(tmp_path)
+    try:
+        budget.reserve(app_id="app_1", tokens=1000, budget=1000, now=int(time.time()))
+        before = METRICS.snapshot()["app_budget_rejected_total"]
+        from octop.infra.apps.budget import reserve_app_budget
+
+        with pytest.raises(OctopError) as exc:
+            asyncio.run(
+                reserve_app_budget(
+                    budget,
+                    app_id="app_1",
+                    tokens=1,
+                    budget=1000,
+                )
+            )
+        assert exc.value.code is ErrorCode.APP_BUSY
+        assert METRICS.snapshot()["app_budget_rejected_total"] == before + 1
+    finally:
+        pool.close()

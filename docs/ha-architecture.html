@@ -397,14 +397,14 @@
             <td><span class="status done">已完成</span> <code>_postgres_migration_lock</code>（<code>migrate.py:4920-4944</code>）：用独立 autocommit 连接执行 <code>pg_advisory_lock</code>（会话级锁），包住 <code>_run_migrations_locked</code>；锁内循环每次重新判断 <code>version &lt;= _current_version(db)</code>。SQLite 由 <code>BEGIN IMMEDIATE</code> 保证。提交 <code>c9a87bb9</code>，测试 <code>tests/unit/db/test_migrate_lock.py</code></td>
           </tr>
           <tr>
-            <td>fork 扩展迁移（025–059）</td>
+            <td>fork 扩展迁移（025–060）</td>
             <td><code>src/octop/infra/db/octopos_migrations/</code>，水位在 <code>_extension_schema('octopos')</code></td>
             <td><code>extension_migrations.py</code>：每个迁移事务内 <code>pg_advisory_xact_lock(_PG_LOCK_KEY)</code>，锁内重读水位再执行；<code>adopt_legacy_layout</code> 负责把旧库全局水位校准到命名空间</td>
           </tr>
         </tbody>
       </table>
       <div class="callout">
-        <strong>规则：</strong>新表/新列一律 <code>octopos_migrations/053_*.sql</code> + <code>.pg.sql</code> 成对文件（当前已到 059）；不改核心迁移编号。fork 数据库与上游核心迁移并存时，靠旧布局校准让上游编号继续推进。
+        <strong>规则：</strong>新表/新列一律 <code>octopos_migrations/053_*.sql</code> + <code>.pg.sql</code> 成对文件（当前已到 060）；不改核心迁移编号。fork 数据库与上游核心迁移并存时，靠旧布局校准让上游编号继续推进。
       </div>
     </section>
 
@@ -528,7 +528,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <tbody>
           <tr><td>用户级 WS 帧（notify_ws、dashboard_push、team.task.*、HITL 提示）</td><td>经 <code>realtime_frames</code> + PG <code>LISTEN/NOTIFY</code>（仅 id 唤醒）+ 3s 轮询兜底跨副本转发；120s 后过期</td><td><span class="status done">已实现</span></td></tr>
           <tr><td>对话流 token / 轨迹推送（chat ws）</td><td>只从处理请求的副本推送；换副本输出中断，刷新续聊（线程级帧不跨副本）</td><td><span class="status out">接受（HA-2）</span></td></tr>
-          <tr><td>metrics / 上传会话</td><td>分片上传会话已共享（<code>light_app_upload_sessions</code> / <code>light_app_upload_chunks</code>，<code>apps/upload_sessions.py</code>）；<code>METRICS</code> 计数器按增量累加到 <code>metric_counters</code>，gauge 快照写 <code>instance_metrics</code>（每 10s flush，60s TTL），<code>/api/admin/metrics</code> 聚合集群总量与 live gauge 最大值，<code>/api/admin/metrics/instances</code> 给出各副本明细（<code>metrics_cluster.py</code>、<code>repos/metrics.py</code>）；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额 / 上传会话 / 指标聚合已实现</span></td></tr>
+          <tr><td>metrics / 上传会话</td><td>分片上传会话已共享（<code>light_app_upload_sessions</code> / <code>light_app_upload_chunks</code>，<code>apps/upload_sessions.py</code>）；<code>METRICS</code> 计数器按增量累加到 <code>metric_counters</code>，gauge 快照写 <code>instance_metrics</code>（每 10s flush，60s TTL），<code>/api/admin/metrics</code> 聚合集群总量与 live gauge 最大值，<code>/api/admin/metrics/instances</code> 给出各副本明细，<code>/api/admin/metrics/prometheus</code> 导出本副本 Prometheus 文本指标（HTTP 请求计数/延迟、turn/LLM/配额计数与 DB HA/连接池 gauge，抓取/告警/看板见 <code>deploy/monitoring/</code>）；请求中间件透传 trace id，结构化日志附带 trace/instance/agent/thread 上下文并脱敏凭据（<code>metrics_cluster.py</code>、<code>metrics_prometheus.py</code>、<code>log_context.py</code>、<code>repos/metrics.py</code>）；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额 / 上传会话 / 指标聚合与 Prometheus 导出已实现</span></td></tr>
           <tr><td>proactive scheduler、team sweeper</td><td>proactive 用 <code>proactive_care_state</code> 槽位（<code>claim_care_slot</code>）按最小间隔单飞；team sweeper 作为 cron system job 通过 <code>system_job_runs</code> 槽位单飞；knowledge index/graph 与 bridge 使用 <code>job_claims</code> 租约；<code>member_reply</code> wait 只回收失联 owner</td><td><span class="status done">已实现</span></td></tr>
           <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td><code>OCTOP_HA=1</code> 下明确禁用并报错；使用外部 Ingress/终止 TLS，首次初始化用 <code>octop init</code> 或 <code>OCTOP_DEFAULT_PASSWORD</code></td><td><span class="status done">已实现（HA 模式禁用）</span></td></tr>
           <tr><td>飞书去重库、connector-cli 登录态、sessions JSONL 兜底</td><td>本机文件，故障切换后有短窗口降级</td><td><span class="status out">接受（HA-2）</span></td></tr>
@@ -604,8 +604,13 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
             <td><span class="status done">已实现</span>：滚动升级期间共享库领先旧副本时旧副本保持 ready，schema 落后于本二进制时 503</td>
           </tr>
           <tr>
+            <td>HA 配置防呆与 workspace 探测</td>
+            <td><code>infra/ha.py</code>：启动与 <code>/ready</code> 校验 PostgreSQL、<code>OCTOP_TRUSTED_PROXIES</code> CIDR 格式、enabled 专家 workspace 存储 backend（解析 named/composite）；本地 workspace 默认告警，<code>OCTOP_HA_STRICT_WORKSPACE=1</code> 时启动/ready 失败；远程存储 backend 缓存探测（2s 超时 / 30s 缓存），不可达 ready 503；创建/更新/启动专家同样校验；<code>instance_presence</code> 记录 version/timezone 并对副本不一致告警</td>
+            <td><span class="status done">已实现</span></td>
+          </tr>
+          <tr>
             <td>真实客户端 IP</td>
-            <td><code>client_ip.py</code>：<code>OCTOP_TRUSTED_PROXIES</code>（逗号分隔 CIDR，默认 loopback）配置可信代理；从右往左走 XFF 可信链，返回首个不可信地址；<code>launch.py</code> 关闭 uvicorn <code>proxy_headers</code>，setup 与 bridge WS 共用同一解析</td>
+            <td><code>client_ip.py</code>：<code>OCTOP_TRUSTED_PROXIES</code>（逗号分隔 CIDR，默认 loopback）配置可信代理；从右往左走 XFF 可信链，返回首个不可信地址；<code>launch.py</code> 关闭 uvicorn <code>proxy_headers</code>，setup 与 bridge WS 共用同一解析；HA 下 Helm 默认注入私网 CIDR + loopback，仅 loopback 或非法格式会分别告警/拒绝</td>
             <td><span class="status done">已实现</span></td>
           </tr>
           <tr>

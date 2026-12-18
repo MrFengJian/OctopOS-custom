@@ -271,6 +271,12 @@ def build_app(server: OctopServer) -> FastAPI:
     install_jwt_auth(app, server)
     install_setup_lockdown(app, server)
 
+    from octop.api.middleware.log_context import install as install_log_context
+    from octop.api.middleware.metrics import install as install_http_metrics
+
+    install_http_metrics(app)
+    install_log_context(app)
+
     if server.app_runtime is not None and server.app_runtime.bridge_manager is not None:
         from octop.api.bridge_peer import prepare_peer_dashboard_turn
         from octop.api.routers.browser.stream import run_browser_stream_session

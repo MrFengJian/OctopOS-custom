@@ -25,8 +25,9 @@
 | Token 配额原子预扣 | 用户 lifetime `token_quota` 在模型调用前原子预留，多副本并发不超卖；调用结束按实际 usage 结算/释放 | `usage_reservations` 表 + 单事务校验 `used + reserved`（PG 按用户 advisory lock）；AgentManager 全部 harness 调用、MiniApp generate/assistant/task、Proactive 均预扣；turn 流完成且有 usage 时把预留交给后续 `usage_log` 写入同事务删除，无 usage、失败或取消直接释放，崩溃预留最多 600s 过期 |
 | MiniApp 每日任务预算原子预扣 | 同一 app 的 AI 任务在执行前按 `TaskType.max_tokens` 原子预留当日预算，多副本并发不超卖；完成后按实际 usage 结算，失败/超时/取消释放 | `app_budget_reservations` 表 + 单事务校验 `used + reserved`（`usage_log` 当日 app 用量 + 未过期预留；PG 按 app advisory lock）；`usage_log` 写入同事务删除预留，崩溃预留 600s 过期；创建任务仍保留当日用量预检，执行时预扣为最终闸门 |
 | 分片上传会话 | 同一 `upload_id` 的元数据与分片跨副本共享，任一副本可追加下一分片或完成上传；并发追加同一 index 仅一个成功 | `light_app_upload_sessions` / `light_app_upload_chunks`；追加与完成在单事务内校验 `next_index` / `received` / `size`，PG 按 `upload:{upload_id}` advisory lock 串行，SQLite 由 `BEGIN IMMEDIATE` 串行；完成/丢弃删除会话与分片，过期 1h 由 `cleanup_stale` 回收 |
-| 跨副本指标聚合 | `/api/admin/metrics` 返回集群计数器总量与 live gauge 最大值；`/api/admin/metrics/instances` 返回各 live 副本快照（instance_id / role / version / started_at / updated_at / metrics） | `METRICS.inc` 在内存累积 delta（热路径无 DB I/O）；PG 副本每 10s 将 delta 原子累加进 `metric_counters`、将 gauge 快照写 `instance_metrics`（60s TTL）；`agent_active` / `light_app_schedule_backlog` 取 live 副本最大值；计数器跨副本重启保持累计，SQLite 单实例保持本地快照 |
-| readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均 `>=` 本二进制期望版本时 200（低于期望 503；滚动升级期间旧副本可继续 serving 领先 schema，依赖迁移只加列/加表） | `health.py` |
+| 跨副本指标聚合 | `/api/admin/metrics` 返回集群计数器总量与 live gauge 最大值；`/api/admin/metrics/instances` 返回各 live 副本快照（instance_id / role / version / started_at / updated_at / metrics）；`/api/admin/metrics/prometheus` 导出本副本 Prometheus 文本指标（含 HTTP 请求计数/延迟与 DB HA gauge） | `METRICS.inc` 在内存累积 delta（热路径无 DB I/O）；PG 副本每 10s 将 delta 原子累加进 `metric_counters`、将 gauge 快照写 `instance_metrics`（60s TTL）；`agent_active` / `light_app_schedule_backlog` 取 live 副本最大值；计数器跨副本重启保持累计，SQLite 单实例保持本地快照；Prometheus 抓取按 `instance_id` 外部聚合，不使用高基数用户/线程标签；结构化日志带 trace/instance/agent/thread 上下文并对凭据脱敏 |
+| HA 配置校验 | HA 启动拒绝 SQLite 与非法 `OCTOP_TRUSTED_PROXIES`；workspace 存储 backend 非可迁移时默认 `warn`（告警、ready 200），`OCTOP_HA_STRICT_WORKSPACE=1` 时启动失败/ready 503；远程 workspace 存储不可达时 ready 503；副本版本/时区不一致告警 | `HAConfigChecker` 校验 PostgreSQL、代理 CIDR、enabled 专家 backend（解析 named/composite）与 live presence 元数据；readiness 缓存探测 2s 超时 / 30s 缓存；创建/更新/启动专家复用同一 backend 校验 |
+| readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均 `>=` 本二进制期望版本、HA 配置校验通过时 200（低于期望 503；滚动升级期间旧副本可继续 serving 领先 schema，依赖迁移只加列/加表） | `health.py`、`infra/ha.py` |
 
 ## 2. 不承诺 / 已知限制
 
@@ -45,6 +46,6 @@
 - **线程级流式帧**：`push_to_thread` 的对话 token/轨迹流式帧仍为副本本地；turn 中断后刷新续聊。跨副本广播仅覆盖用户级帧（`push_to_user` / `notify_ws`）。`realtime_frames` 仅保留 120s，离线超过窗口的副本会漏掉广播帧，持久化通知/历史接口负责恢复。
 - **配额槽位释放时延**：并发槽位采用 90s 租约、30s 续约；持有进程崩溃后槽位最多约 90s 自动释放。单机/测试未注入 DB 配额仓时仍使用进程内窗口。
 - **指标上报时延与丢失窗口**：跨副本计数器每 10s flush 一次，副本崩溃最多丢失一个 flush 周期内尚未落库的内存增量；gauge 只统计 60s 内成功上报的 live 副本（`agent_active` / 调度 backlog 取最大值），优雅退出立即删除本副本快照。SQLite 单实例的 `/api/admin/metrics` 仍返回进程内 `METRICS` 快照。
-- **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/OpenSandbox/TOS 等）；本地盘/emptyDir 不共享；本机 `connector-cli`、飞书去重文件、本地 sessions JSONL 仍为单机文件。
+- **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/S3/COS/OSS/OBS/TOS/OpenSandbox/CubeSandbox 等）；`local_shell`/`filesystem`/`docker` 等节点本地 workspace 默认仅告警，`OCTOP_HA_STRICT_WORKSPACE=1` 拒绝启动与使用；readiness 仅对 PostgreSQL/对象存储执行可达性探测（沙箱与执行环境不创建临时沙箱探测）；本机 `connector-cli`、飞书去重文件、本地 sessions JSONL 仍为单机文件。
 - **bridge 出站连接**：同连接在集群中由 DB 租约单 owner 持有并续约；其他副本周期尝试接管，失租后的旧连接可能短时间并存（依赖对端容忍重连）。
 - **HA 下内置 ACME 与 setup wizard**：`OCTOP_HA=1` 明确禁用（报错）；使用外部 Ingress/终止 TLS，首次初始化用 `octop init` 或 `OCTOP_DEFAULT_PASSWORD`。

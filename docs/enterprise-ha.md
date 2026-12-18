@@ -21,8 +21,13 @@
 
 - **PostgreSQL 控制面**：`OCTOP_HA=1` 时拒绝 SQLite（`open_database` 与启动/绑定路径均校验，明确报错）。`pyproject`/镜像需带 `psycopg`。
 - **同版本副本**：滚动升级期间新副本启动会执行迁移；旧副本 readiness 变 503 后退出流量（见 §5）。
-- **可迁移 workspace backend**：专家工作区不得依赖本机盘或 Pod `emptyDir`；用用户策略 `allowed_backend_types` 禁止 `local_shell` 一类本机 backend。
+- **可迁移 workspace backend**：专家工作区不得依赖本机盘或 Pod `emptyDir`；使用 PostgreSQL、S3/COS/OSS/OBS/TOS、OpenSandbox/CubeSandbox 或持久化 e2b_compat 等可迁移存储。`local_shell`、`filesystem`、`docker` 等节点本地 workspace 在 HA 下不可迁移。
+  - 首个 HA 版本默认 `warn`：启动/readiness 成功但输出明确告警（`/api/health/ready` 响应附 `warnings`）；
+  - 完成 workspace 迁移后设置 `OCTOP_HA_STRICT_WORKSPACE=1`：启动直接失败，`/ready` 返回 503 `workspace_backend_not_migratable`；
+  - 创建、更新、启动专家时也按同一模式校验 backend。
+- **启动 / readiness 配置校验**：HA 启动和 `/ready` 会校验 PostgreSQL、`OCTOP_TRUSTED_PROXIES` 格式与 workspace 存储 backend；`/ready` 缓存探测远程 workspace 存储（2s 超时 / 30s 缓存，覆盖 PostgreSQL 与对象存储），不可达返回 503 `workspace_backend_unreachable`。副本 `version` / `default_timezone` 不一致通过 `instance_presence` 元数据告警。
 - **入口**：按 cookie 固定同一浏览器到同一副本；WS 长连接超时足够大；健康检查使用 `/api/health/ready`。
+- **可信代理**：Helm 通过 `config.trustedProxies`（默认常用集群私网 CIDR + loopback）注入 `OCTOP_TRUSTED_PROXIES`；生产环境应收窄到实际 Ingress/代理网段。仅信任 loopback 会给出配置告警，非法 IP/CIDR 在 HA 启动/ready 直接报错。
 - **时钟**：主机与 PostgreSQL 需要 NTP 同步；租约/抢占/续约在 SQL 内使用 DB 时钟，但业务时间戳（cron/展示）仍依赖节点时钟。
 - **初始化与 TLS**：`OCTOP_HA=1` 禁用内置 ACME 与 setup wizard 写入。使用 Ingress/负载均衡终止 TLS；首次管理员通过 `octop init`（容器 entrypoint 读 `OCTOP_DEFAULT_PASSWORD`）完成，扩副本前先完成引导。
 - **PostgreSQL HA/备份**：Octop 不负责数据库故障转移；同步复制 RPO=0，异步复制为秒级；定期 `pg_dump`/`pg_restore` 演练。
@@ -49,6 +54,8 @@
 - **MiniApp 每日预算原子预扣**：AI 任务执行前通过 `app_budget_reservations` 按 app 每日桶预留 `TaskType.max_tokens`（PG 按 app advisory lock），完成后随 `usage_log` 同事务结算，失败/超时释放；跨副本并发不超卖，600s 过期回收。
 - **分片上传会话**：扩展上传会话与分片落 `light_app_upload_sessions` / `light_app_upload_chunks`，PG 按 `upload_id` advisory lock 串行追加，任一副本可续传或完成；完成/丢弃即删，过期会话按 TTL 清理。
 - **跨副本指标聚合**：每个 PostgreSQL 副本每 10s 将 `METRICS` 计数器增量累加到 `metric_counters`、将 gauge 快照写入 `instance_metrics`（60s TTL）；`/api/admin/metrics` 返回计数器总量与 live 副本 gauge 最大值，`/api/admin/metrics/instances` 返回各副本明细（`instance_id` / `role` / `version` / `started_at` / `updated_at`）。
+- **Prometheus 观测导出**：`GET /api/admin/metrics/prometheus`（admin JWT）输出本副本 Prometheus 文本指标，带 `instance_id` / `role` / `version` 标签；桥接现有 `METRICS`，并导出 HTTP 请求计数/延迟直方图、turn 结果/耗时直方图、LLM 调用/重试、配额拒绝与预留回收计数、备份/恢复结果计数，以及 DB 派生 gauge（live 副本、job claims、MiniApp 任务/调度队列、外部事件投递、频道/cron 数、schema 版本、DB 连接池使用/等待）。外部 Prometheus 分别抓取各副本后聚合；抓取配置、告警规则、Grafana 看板与 runbook 见 `deploy/monitoring/`。
+- **结构化日志**：请求中间件生成/透传 `X-Octop-Trace-Id`，日志行附带 `trace / instance / agent / thread` 上下文（`infra/log_context.py`）；Bearer token、query/header 中的 token/password/api_key 与常见密钥前缀在写入日志前脱敏。Agent turn 在 `AgentManager.stream/call/resume_hitl` 绑定 agent/thread 上下文并记录 turn 成功/失败/耗时。
 - **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查 `_started`、`database_bound`、DB ping、core/fork schema 均不低于本二进制期望版本（`current >= expected`，允许滚动升级期间共享库领先旧副本）。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
 - **可信代理**：`launch.py` 关闭 uvicorn `proxy_headers`，由 `client_ip.py` 单一路径按 `OCTOP_TRUSTED_PROXIES`（逗号分隔 CIDR，默认 loopback）从右往左解析 XFF；`setup.py`、bridge WS 使用同一解析。
 - **部署清单**：Helm 与 `docker-compose.cluster.yml` 已设 `OCTOP_HA=1` 与探针；compose 自带本地 volume 仅用于控制面演练降级，真实 HA 需共享/可迁移 workspace backend。

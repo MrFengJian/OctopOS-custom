@@ -73,11 +73,16 @@ class AppBudgetRepo:
         ttl = max(1, int(ttl_seconds))
         with self._db.transaction() as conn:
             self._lock_app(conn, app_id)
-            conn.execute(
+            expired = conn.execute(
                 f"DELETE FROM app_budget_reservations "
                 f"WHERE app_id = ? AND expires_at <= {now_expr}",
                 (app_id, *now_params),
             )
+            expired_count = int(expired.rowcount or 0)
+            if expired_count:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("app_budget_reservations_expired_total", expired_count)
             used_row = conn.execute(
                 "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_log "
                 f"WHERE app_id = ? AND ts >= {day_expr}",

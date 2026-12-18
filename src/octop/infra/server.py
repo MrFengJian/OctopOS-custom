@@ -232,18 +232,16 @@ def _parse_log_max_bytes() -> int:
 
 
 class _OctopLogFormatter(logging.Formatter):
-    """Process log line, with the active harness agent id when one is in scope."""
+    """Process log line with trace/instance/agent/thread context and redaction."""
 
     def format(self, record: logging.LogRecord) -> str:
-        text = super().format(record)
-        agent = getattr(record, "agent", None)
-        if not agent:
-            from octop_harness.observability.logging import current_log_agent_id
+        from octop.infra.log_context import (
+            format_log_context_suffix,
+            redact_log_text,
+        )
 
-            agent = current_log_agent_id()
-        if not agent:
-            return text
-        return f"{text} [agent={agent}]"
+        text = super().format(record)
+        return redact_log_text(f"{text}{format_log_context_suffix(record)}")
 
 
 def _build_log_handler(
@@ -415,6 +413,9 @@ class OctopServer:
         self._started_at: int | None = None
         self.instance_id = uuid.uuid4().hex
         set_instance_id(self.instance_id)
+        from octop.infra.log_context import set_log_instance_id
+
+        set_log_instance_id(self.instance_id)
         self._presence_task: asyncio.Task[None] | None = None
         self._proactive_reconcile_task: asyncio.Task[None] | None = None
         self._bridge_resume_task: asyncio.Task[None] | None = None

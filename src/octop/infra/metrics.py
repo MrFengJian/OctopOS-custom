@@ -57,6 +57,19 @@ class Metrics:
     light_app_schedule_backlog: int = 0
     agent_active: int = 0
     first_agent_created_total: int = 0
+    turn_success_total: int = 0
+    turn_failure_total: int = 0
+    turn_duration_ms_total: int = 0
+    llm_calls_total: int = 0
+    llm_retries_total: int = 0
+    token_quota_rejected_total: int = 0
+    app_budget_rejected_total: int = 0
+    usage_reservations_expired_total: int = 0
+    app_budget_reservations_expired_total: int = 0
+    backup_runs_total: int = 0
+    backup_errors_total: int = 0
+    restore_runs_total: int = 0
+    restore_errors_total: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _pending_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
@@ -134,6 +147,21 @@ class Metrics:
                 "light_app_schedule_backlog": self.light_app_schedule_backlog,
                 "agent_active": self.agent_active,
                 "first_agent_created_total": self.first_agent_created_total,
+                "turn_success_total": self.turn_success_total,
+                "turn_failure_total": self.turn_failure_total,
+                "turn_duration_ms_total": self.turn_duration_ms_total,
+                "llm_calls_total": self.llm_calls_total,
+                "llm_retries_total": self.llm_retries_total,
+                "token_quota_rejected_total": self.token_quota_rejected_total,
+                "app_budget_rejected_total": self.app_budget_rejected_total,
+                "usage_reservations_expired_total": self.usage_reservations_expired_total,
+                "app_budget_reservations_expired_total": (
+                    self.app_budget_reservations_expired_total
+                ),
+                "backup_runs_total": self.backup_runs_total,
+                "backup_errors_total": self.backup_errors_total,
+                "restore_runs_total": self.restore_runs_total,
+                "restore_errors_total": self.restore_errors_total,
             }
 
 

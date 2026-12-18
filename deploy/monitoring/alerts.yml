@@ -1,0 +1,98 @@
+groups:
+  - name: octop-ha
+    rules:
+      - alert: OctopReplicaDown
+        expr: up{job="octop"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Octop replica is unreachable"
+          runbook: "deploy/monitoring/README.md#octop-replica-down"
+      - alert: OctopHighHttp5xx
+        expr: |
+          sum(rate(octop_http_requests_total{status=~"5.."}[5m])) by (instance_id)
+          /
+          clamp_min(sum(rate(octop_http_requests_total[5m])) by (instance_id), 1e-9)
+          > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Octop replica {{ $labels.instance_id }} has >5% HTTP 5xx"
+          runbook: "deploy/monitoring/README.md#high-http-5xx"
+      - alert: OctopTurnErrors
+        expr: increase(octop_stream_errors_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Octop turn errors increased"
+          runbook: "deploy/monitoring/README.md#turn-errors"
+      - alert: OctopCronErrors
+        expr: increase(octop_cron_errors_total[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Octop cron errors increased"
+          runbook: "deploy/monitoring/README.md#cron-errors"
+      - alert: OctopScheduleLeaseLost
+        expr: increase(octop_light_app_schedule_lease_lost_total[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MiniApp schedule lease was lost"
+          runbook: "deploy/monitoring/README.md#schedule-lease-lost"
+      - alert: OctopTaskBacklog
+        expr: octop_light_app_tasks_queued > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MiniApp AI task queue is growing"
+          runbook: "deploy/monitoring/README.md#task-backlog"
+      - alert: OctopExternalDeliveryBacklog
+        expr: octop_external_deliveries_active > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "External event delivery backlog is growing"
+          runbook: "deploy/monitoring/README.md#delivery-backlog"
+      - alert: OctopTurnFailures
+        expr: increase(octop_turn_failure_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Octop turn failures increased"
+          runbook: "deploy/monitoring/README.md#turn-errors"
+      - alert: OctopQuotaRejections
+        expr: |
+          increase(octop_token_quota_rejected_total[5m])
+          + increase(octop_app_budget_rejected_total[5m])
+          > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Token / MiniApp daily quota rejections increased"
+          runbook: "deploy/monitoring/README.md#quota-rejections"
+      - alert: OctopDbPoolWaiting
+        expr: max(octop_db_pool_waiting) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Octop DB connection pool has waiting requests"
+          runbook: "deploy/monitoring/README.md#db-pool-waiting"
+      - alert: OctopNotReady
+        expr: octop_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Octop readiness probe is failing"
+          runbook: "deploy/monitoring/README.md#not-ready"

@@ -67,10 +67,15 @@ class TokenQuotaRepo:
         ttl = max(1, int(ttl_seconds))
         with self._db.transaction() as conn:
             self._lock_user(conn, user_id)
-            conn.execute(
+            expired = conn.execute(
                 f"DELETE FROM usage_reservations WHERE user_id = ? AND expires_at <= {now_expr}",
                 (user_id, *now_params),
             )
+            expired_count = int(expired.rowcount or 0)
+            if expired_count:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("usage_reservations_expired_total", expired_count)
             policy = conn.execute(
                 "SELECT enabled, value FROM user_policies WHERE user_id = ? AND name = ?",
                 (user_id, _TOKEN_QUOTA_POLICY),

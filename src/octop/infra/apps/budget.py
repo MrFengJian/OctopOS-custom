@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from octop.infra.db.repos.app_budget import AppBudgetRepo, AppBudgetReservation
+from octop.infra.errors import ErrorCode, OctopError
 
 logger = logging.getLogger(__name__)
 
@@ -21,14 +22,21 @@ async def reserve_app_budget(
 ) -> AppBudgetReservation | None:
     if repo is None or not app_id:
         return None
-    return await asyncio.to_thread(
-        repo.reserve,
-        app_id=app_id,
-        tokens=tokens,
-        budget=budget,
-        source=source,
-        task_id=task_id,
-    )
+    try:
+        return await asyncio.to_thread(
+            repo.reserve,
+            app_id=app_id,
+            tokens=tokens,
+            budget=budget,
+            source=source,
+            task_id=task_id,
+        )
+    except OctopError as exc:
+        if exc.code is ErrorCode.APP_BUSY:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("app_budget_rejected_total")
+        raise
 
 
 async def release_app_budget(

@@ -1,4 +1,9 @@
-"""Observability configuration API (admin)."""
+"""Observability configuration API (admin).
+
+Langfuse / Tencent Cloud CLS settings configure tracing. Runtime metrics are
+exported separately at ``GET /api/admin/metrics/prometheus`` in Prometheus text
+format (see ``docs/enterprise-ha.md`` and ``deploy/monitoring/``).
+"""
 
 from __future__ import annotations
 

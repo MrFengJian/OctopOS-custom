@@ -347,6 +347,9 @@ def record_turn_usage(
         if reservation_id:
             kwargs["reservation_id"] = reservation_id
         usage_repo.record(**kwargs)
+        from octop.infra.metrics import METRICS
+
+        METRICS.inc("llm_calls_total", int(kwargs["model_calls"]))
         if runtime_repo is not None and team_id:
             # Atomic increment: a read-modify-write loses turns whenever two
             # agents report at once, and a lost turn is unaccounted spend.

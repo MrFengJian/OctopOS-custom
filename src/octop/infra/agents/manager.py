@@ -215,6 +215,7 @@ def _model_retry_on_failure(
         level=logging.ERROR,
     )
     METRICS.inc("stream_errors_total")
+    METRICS.inc("llm_retries_total")
     return model_retry_failure_prompt(exc, "en")
 
 
@@ -2572,8 +2573,13 @@ class AgentManager:
 
         usage_tracker = UsageTracker()
         completed = False
+        turn_started = time.perf_counter()
+        log_tokens: list[Any] = []
         try:
             thread_id = str(request.get("thread_id") or "")
+            from octop.infra.log_context import push_log_context  # noqa: PLC0415
+
+            log_tokens = push_log_context(agent_id=agent_id, thread_id=thread_id)
             async with (
                 self._thread_execution_lock(agent_id, thread_id),
                 self._track_invocation(agent_id),
@@ -2603,12 +2609,27 @@ class AgentManager:
                 self._apply_pending_bootstrap_graph_refresh(agent_id)
             completed = True
         finally:
+            from octop.infra.log_context import reset_log_context  # noqa: PLC0415
+
+            reset_log_context(log_tokens)
+            self._record_turn_outcome(started=turn_started, completed=completed)
             quota_reservation = self._hand_off_turn_quota(
                 quota_reservation,
                 usage_tracker,
                 completed=completed,
             )
             await self._release_turn_quota(quota_reservation)
+
+    def _record_turn_outcome(self, *, started: float, completed: bool) -> None:
+        try:
+            from octop.infra.metrics_prometheus import record_turn_outcome  # noqa: PLC0415
+
+            record_turn_outcome(
+                success=completed,
+                duration_seconds=time.perf_counter() - started,
+            )
+        except Exception:  # noqa: BLE001 - metrics must not break turns
+            logger.debug("turn metrics update failed", exc_info=True)
 
     def _turn_model_access_from_request(self, request: dict[str, Any]) -> Any:
         raw = request.get("user")
@@ -2650,7 +2671,16 @@ class AgentManager:
             self._quota_user_from_request(request),
             "agent_call",
         )
+        turn_started = time.perf_counter()
+        completed = False
+        log_tokens: list[Any] = []
         try:
+            from octop.infra.log_context import push_log_context  # noqa: PLC0415
+
+            log_tokens = push_log_context(
+                agent_id=agent_id,
+                thread_id=str(request.get("thread_id") or ""),
+            )
             async with self._track_invocation(agent_id):
                 self._apply_pending_bootstrap_graph_refresh(agent_id)
                 req = self._prepare_stream_request(agent_id, request)
@@ -2668,7 +2698,12 @@ class AgentManager:
                 ):
                     result = await self._harness_manager.call(agent_id, cast(Any, req))
                 self._apply_pending_bootstrap_graph_refresh(agent_id)
+            completed = True
         finally:
+            from octop.infra.log_context import reset_log_context  # noqa: PLC0415
+
+            reset_log_context(log_tokens)
+            self._record_turn_outcome(started=turn_started, completed=completed)
             await self._release_turn_quota(quota_reservation)
         if not isinstance(result, dict):
             return {"result": result}
@@ -2763,6 +2798,10 @@ class AgentManager:
 
         usage_tracker = UsageTracker()
         completed = False
+        turn_started = time.perf_counter()
+        from octop.infra.log_context import push_log_context  # noqa: PLC0415
+
+        log_tokens = push_log_context(agent_id=agent_id, thread_id=thread_id)
         try:
             context = self._hitl_resume_context(thread_id, acting_user_id=user_id)
             async with (
@@ -2788,6 +2827,10 @@ class AgentManager:
                 self._apply_pending_bootstrap_graph_refresh(agent_id)
             completed = True
         finally:
+            from octop.infra.log_context import reset_log_context  # noqa: PLC0415
+
+            reset_log_context(log_tokens)
+            self._record_turn_outcome(started=turn_started, completed=completed)
             quota_reservation = self._hand_off_turn_quota(
                 quota_reservation,
                 usage_tracker,

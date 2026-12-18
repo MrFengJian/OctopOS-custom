@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from octop.infra.db.repos.token_quota import TokenQuotaRepo, TokenQuotaReservation
+from octop.infra.errors import ErrorCode, OctopError
 
 logger = logging.getLogger(__name__)
 
@@ -63,12 +64,19 @@ async def reserve_token_quota(
 ) -> TokenQuotaReservation | None:
     if repo is None or user_id <= 0:
         return None
-    return await asyncio.to_thread(
-        repo.reserve,
-        user_id=user_id,
-        tokens=tokens,
-        source=source,
-    )
+    try:
+        return await asyncio.to_thread(
+            repo.reserve,
+            user_id=user_id,
+            tokens=tokens,
+            source=source,
+        )
+    except OctopError as exc:
+        if exc.code is ErrorCode.TOKEN_QUOTA_EXCEEDED:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("token_quota_rejected_total")
+        raise
 
 
 async def release_token_quota(

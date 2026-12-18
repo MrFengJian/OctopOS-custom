@@ -426,16 +426,24 @@ async def create_backup(
     assert server.services is not None
     options = body or CreateBackupBody()
     _raise_if_backup_busy()
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
     async with hold_backup_lock("create"):
-        entry = await asyncio.to_thread(
-            _create_and_store_manual_backup,
-            paths=server.paths,
-            agent_rows=_agent_rows(server),
-            pool=server.services.db,
-            db_config=server.services.config.database,
-            options=options,
-        )
-        remote_meta = await _mirror_if_enabled(server, entry=entry)
+        try:
+            entry = await asyncio.to_thread(
+                _create_and_store_manual_backup,
+                paths=server.paths,
+                agent_rows=_agent_rows(server),
+                pool=server.services.db,
+                db_config=server.services.config.database,
+                options=options,
+            )
+            remote_meta = await _mirror_if_enabled(server, entry=entry)
+        except Exception:
+            METRICS.inc("backup_errors_total")
+            raise
+        else:
+            METRICS.inc("backup_runs_total")
     item = dict(entry.to_dict())
     if remote_meta.get("remote_status") is not None:
         item["remote_status"] = remote_meta["remote_status"]
@@ -506,19 +514,27 @@ async def restore_backup_file(
     _raise_if_backup_busy()
     safe = normalize_backup_filename(filename)
     engine = _remote_engine_or_none(server)
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
     async with hold_backup_lock("restore"):
-        if engine is not None:
-            await engine.ensure_local(safe)
-        result = await asyncio.to_thread(
-            _restore_stored_backup,
-            paths=server.paths,
-            filename=safe,
-            pool=server.services.db,
-            db_config=server.services.config.database,
-            restore_config=restore_config,
-            owner_user_id=int(user.id),
-        )
-        await _rehydrate_runtime_after_restore(server)
+        try:
+            if engine is not None:
+                await engine.ensure_local(safe)
+            result = await asyncio.to_thread(
+                _restore_stored_backup,
+                paths=server.paths,
+                filename=safe,
+                pool=server.services.db,
+                db_config=server.services.config.database,
+                restore_config=restore_config,
+                owner_user_id=int(user.id),
+            )
+            await _rehydrate_runtime_after_restore(server)
+        except Exception:
+            METRICS.inc("restore_errors_total")
+            raise
+        else:
+            METRICS.inc("restore_runs_total")
     server.services.audit_repo.write(
         actor=getattr(user, "username", None) or ACTOR_ADMIN,
         action="backup.restore",
@@ -565,22 +581,30 @@ async def export_backup(
     """Create and stream a backup without persisting to ``backups_dir``."""
     assert server.services is not None
     _raise_if_backup_busy()
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
     async with hold_backup_lock("export"):
-        tmp_path, filename = await asyncio.to_thread(
-            _create_ephemeral_backup,
-            paths=server.paths,
-            agent_rows=_agent_rows(server),
-            pool=server.services.db,
-            db_config=server.services.config.database,
-            options=CreateBackupBody(
-                include_config=include_config,
-                include_workspaces=include_workspaces,
-                include_skill_packages=include_skill_packages,
-                include_plugins=include_plugins,
-                include_knowledge=include_knowledge,
-                include_chats=include_chats,
-            ),
-        )
+        try:
+            tmp_path, filename = await asyncio.to_thread(
+                _create_ephemeral_backup,
+                paths=server.paths,
+                agent_rows=_agent_rows(server),
+                pool=server.services.db,
+                db_config=server.services.config.database,
+                options=CreateBackupBody(
+                    include_config=include_config,
+                    include_workspaces=include_workspaces,
+                    include_skill_packages=include_skill_packages,
+                    include_plugins=include_plugins,
+                    include_knowledge=include_knowledge,
+                    include_chats=include_chats,
+                ),
+            )
+        except Exception:
+            METRICS.inc("backup_errors_total")
+            raise
+        else:
+            METRICS.inc("backup_runs_total")
     background_tasks.add_task(_unlink_quiet, tmp_path)
     return FileResponse(
         tmp_path,

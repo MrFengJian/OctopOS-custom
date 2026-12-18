@@ -92,6 +92,14 @@ class SqlitePool:
                 conn.execute("ROLLBACK")
                 raise
 
+    def stats(self) -> dict[str, int]:
+        conn = self._conn
+        return {
+            "pool_size": 1 if conn is not None else 0,
+            "pool_available": 1 if conn is not None else 0,
+            "requests_waiting": 0,
+        }
+
     def close(self) -> None:
         # Wait for an in-flight query. Closing the shared connection underneath
         # another thread is an access violation on Windows.
@@ -207,6 +215,9 @@ class PostgresPool:
     def transaction(self) -> Iterator[_PgConnectionProxy]:
         with self._pool.connection() as conn, conn.transaction():
             yield _PgConnectionProxy(conn)
+
+    def stats(self) -> dict[str, Any]:
+        return dict(self._pool.get_stats())
 
     def close(self) -> None:
         self._pool.close()

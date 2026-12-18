@@ -292,6 +292,9 @@ async def run_auto_backup(server: OctopServer) -> BackupFileInfo | None:
                 include_chats=config.backup.include_chats,
             )
         except Exception as exc:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("backup_errors_total")
             logger.exception("auto backup failed")
             try:
                 server.services.audit_repo.write(
@@ -304,10 +307,14 @@ async def run_auto_backup(server: OctopServer) -> BackupFileInfo | None:
                 logger.exception("failed to write backup.auto_failed audit")
             return None
 
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("backup_runs_total")
         remote_meta: dict[str, Any] = {"remote_status": None}
         try:
             remote_meta = await _mirror_auto_backup(server, entry=entry, retention=retention)
         except OctopError:
+            METRICS.inc("backup_errors_total")
             raise
         except Exception as exc:
             logger.exception("auto backup remote mirror failed")

@@ -169,3 +169,17 @@ async def test_ready_200_with_clean_ha_check(tmp_octop_home: Path) -> None:
         ready = await client.get("/api/health/ready")
         assert ready.status_code == 200
         assert ready.json() == {"ok": True}
+
+
+async def test_http_requests_echo_or_generate_trace_id(tmp_octop_home: Path) -> None:
+    async with octop_client(tmp_octop_home) as (client, _srv):
+        provided = await client.get(
+            "/api/health/live",
+            headers={"X-Octop-Trace-Id": "tr_provided"},
+        )
+        assert provided.status_code == 200
+        assert provided.headers["x-octop-trace-id"] == "tr_provided"
+
+        generated = await client.get("/api/health/live")
+        assert generated.status_code == 200
+        assert generated.headers["x-octop-trace-id"].startswith("tr_")

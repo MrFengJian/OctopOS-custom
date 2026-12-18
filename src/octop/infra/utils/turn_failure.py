@@ -65,7 +65,12 @@ def log_turn_failure(
         if piece:
             parts.append(piece)
     line = f"{' '.join(parts)} : {_truncate(detail) or 'unknown error'}"
-    logger.log(level, line, exc_info=exc)
+    extra: dict[str, str] = {}
+    if agent_id:
+        extra["agent"] = agent_id
+    if thread_id:
+        extra["thread_id"] = thread_id
+    logger.log(level, line, exc_info=exc, extra=extra or None)
 
 
 def _attr(msg: Any, key: str) -> Any:

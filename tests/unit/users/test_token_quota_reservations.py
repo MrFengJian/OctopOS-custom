@@ -289,3 +289,20 @@ async def test_resume_hitl_hands_off_reservation_to_usage(world: Any, monkeypatc
     assert quota.reserved_tokens(uid) == 0
     assert usage.total_tokens_for_user(uid) == 25
     pool.close()
+
+
+def test_rejected_reservation_increments_metric(world: Any) -> None:
+    from octop.infra.metrics import METRICS
+
+    _pool, uid, policies, _usage, quota = world
+    import asyncio
+
+    from octop.infra.users.token_quota import reserve_token_quota
+
+    policies.set(uid, "token_quota", "10")
+    assert quota.reserve(user_id=uid, tokens=10, source="test") is not None
+    before = METRICS.snapshot()["token_quota_rejected_total"]
+    with pytest.raises(OctopError) as exc:
+        asyncio.run(reserve_token_quota(quota, user_id=uid, tokens=1, source="test"))
+    assert exc.value.code is ErrorCode.TOKEN_QUOTA_EXCEEDED
+    assert METRICS.snapshot()["token_quota_rejected_total"] == before + 1

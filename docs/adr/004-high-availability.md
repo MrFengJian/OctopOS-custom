@@ -47,7 +47,7 @@
 
 ### HA-4 迁移与代码边界
 
-- 所有新表/列走 `src/octop/infra/db/octopos_migrations/053_*.sql` + `.pg.sql`（当前已到 059；`_extension_schema('octopos')` 水位；PG 下已由 `extension_migrations.py` 的 advisory lock 串行化）。不修改核心迁移编号。
+- 所有新表/列走 `src/octop/infra/db/octopos_migrations/053_*.sql` + `.pg.sql`（当前已到 060；`_extension_schema('octopos')` 水位；PG 下已由 `extension_migrations.py` 的 advisory lock 串行化）。不修改核心迁移编号。
 - 新能力（Ops / Solution / Integration 等）优先走 `octop.extensions` 扩展点与扩展迁移；避免继续改动 `server.py` / `launch.py` / `migrate.py` 等上游合并热点。
 - 复用 `infra/db/lease.py` 与 `is_unique_violation` 等既有工具，不新建第二套并发原语。
 - 实施顺序：先收尾工作区未提交改动 → 合并上游 v1.0.3b12 安全项 → 再做正确性硬化；核心迁移锁（`run_migrations`）在合并 b12 核心迁移前补上。
