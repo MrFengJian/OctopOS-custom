@@ -3213,6 +3213,37 @@ def _ensure_light_app_upload_sessions_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_cluster_metrics_schema(db: DatabasePool) -> None:
+    """Create v59 cross-replica metric counters and instance snapshots."""
+    value_type = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
+    with db.connect() as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS metric_counters (
+              metric_name TEXT PRIMARY KEY,
+              value       {value_type} NOT NULL DEFAULT 0,
+              updated_at  INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS instance_metrics (
+              instance_id   TEXT PRIMARY KEY,
+              role          TEXT NOT NULL DEFAULT '',
+              version       TEXT NOT NULL DEFAULT '',
+              started_at    INTEGER NOT NULL DEFAULT 0,
+              snapshot_json TEXT NOT NULL DEFAULT '{}',
+              updated_at    INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_instance_metrics_updated "
+            "ON instance_metrics(updated_at)"
+        )
+
+
 def _ensure_app_budget_reservations_schema(db: DatabasePool) -> None:
     """Create v58 per-app daily token-budget reservation table."""
     with db.connect() as conn:
@@ -4872,6 +4903,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     56: _ensure_usage_reservations_schema,
     57: _ensure_light_app_upload_sessions_schema,
     58: _ensure_app_budget_reservations_schema,
+    59: _ensure_cluster_metrics_schema,
 }
 
 

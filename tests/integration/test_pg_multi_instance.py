@@ -610,3 +610,46 @@ def test_app_budget_reservation_is_atomic_across_replicas() -> None:
         assert repo_a.reserved_tokens(app_id) == 950
         assert repo_a.release(remaining.reservation_id) is True
         assert repo_b.reserved_tokens(app_id) == 0
+
+
+def test_cluster_metrics_aggregate_across_replicas() -> None:
+    from octop.infra.db.repos.metrics import MetricsRepo
+    from octop.infra.metrics import Metrics
+    from octop.infra.metrics_cluster import MetricsReporter
+
+    with _two_replicas("metrics_cluster") as (first, second, _url):
+        metrics_a = Metrics()
+        metrics_b = Metrics()
+        reporter_a = MetricsReporter(
+            repo=MetricsRepo(first),
+            instance_id="replica-a",
+            role="ha",
+            version="1.0.3b9",
+            started_at=100,
+            metrics=metrics_a,
+        )
+        reporter_b = MetricsReporter(
+            repo=MetricsRepo(second),
+            instance_id="replica-b",
+            role="ha",
+            version="1.0.3b9",
+            started_at=200,
+            metrics=metrics_b,
+        )
+        metrics_a.inc("messages_total", 4)
+        metrics_a.inc("cron_errors_total", 1)
+        metrics_b.inc("messages_total", 6)
+        metrics_a.set("agent_active", 3)
+        metrics_b.set("agent_active", 3)
+        metrics_a.set("light_app_schedule_backlog", 2)
+        metrics_b.set("light_app_schedule_backlog", 5)
+        reporter_a.flush()
+        reporter_b.flush()
+
+        snapshot = reporter_b.cluster_snapshot()
+        assert snapshot["messages_total"] == 10
+        assert snapshot["cron_errors_total"] == 1
+        assert snapshot["agent_active"] == 3
+        assert snapshot["light_app_schedule_backlog"] == 5
+        instances = reporter_a.cluster_view()[1]
+        assert {row.instance_id for row in instances} == {"replica-a", "replica-b"}

@@ -154,3 +154,24 @@ async def test_admin_metrics_non_admin_403(env: Any) -> None:
     c, _srv, _admin_auth, alice_auth = env
     r = await c.get("/api/admin/metrics", headers=alice_auth)
     assert r.status_code == 403
+
+
+async def test_admin_metrics_instances_returns_local_snapshot(env: Any) -> None:
+    c, srv, admin_auth, _alice_auth = env
+    r = await c.get("/api/admin/metrics/instances", headers=admin_auth)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["local_instance_id"] == srv.instance_id
+    assert body["ttl_seconds"] == 0
+    assert len(body["instances"]) == 1
+    instance = body["instances"][0]
+    assert instance["instance_id"] == srv.instance_id
+    assert instance["local"] is True
+    assert instance["metrics"] == body["aggregated"]
+    assert "agent_active" in body["aggregated"]
+
+
+async def test_admin_metrics_instances_non_admin_403(env: Any) -> None:
+    c, _srv, _admin_auth, alice_auth = env
+    r = await c.get("/api/admin/metrics/instances", headers=alice_auth)
+    assert r.status_code == 403

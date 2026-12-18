@@ -946,7 +946,8 @@ endpoint (public, mounted directly in `api/app.py`).
 | `GET`    | `/admin/usage` | admin | global token usage summary |
 | `GET`    | `/admin/overview` | admin | `{user_count, agent_count, ...}` |
 | `GET`    | `/admin/audit-log` | admin | recent audit rows |
-| `GET`    | `/admin/metrics` | admin | `{messages_total, stream_errors_total, cron_runs_total, cron_errors_total, agent_active, ...}` |
+| `GET`    | `/admin/metrics` | admin | `{messages_total, stream_errors_total, cron_runs_total, cron_errors_total, agent_active, ...}`；PostgreSQL 多副本下为集群计数器总量 + live gauge 最大值 |
+| `GET`    | `/admin/metrics/instances` | admin | `{aggregated, instances: [{instance_id, role, version, started_at, updated_at, metrics, local}], local_instance_id, ttl_seconds}` |
 
 ## Envs
 

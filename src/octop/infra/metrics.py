@@ -1,9 +1,19 @@
-"""In-memory metrics counters."""
+"""In-memory metrics counters.
+
+``METRICS`` is the fast process-local hot path. Replicas periodically flush
+counter deltas and gauge snapshots to the database in HA mode; see
+``octop.infra.metrics_cluster`` for the cross-replica aggregation layer.
+"""
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+
+# Point-in-time values aggregated with max across live replicas instead of
+# summed as deltas.
+GAUGE_METRICS = frozenset({"agent_active", "light_app_schedule_backlog"})
 
 
 @dataclass
@@ -48,14 +58,37 @@ class Metrics:
     agent_active: int = 0
     first_agent_created_total: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _pending_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
     def inc(self, name: str, n: int = 1) -> None:
         with self._lock:
             setattr(self, name, getattr(self, name) + n)
+            if name not in GAUGE_METRICS and n:
+                self._pending_counts[name] = self._pending_counts.get(name, 0) + int(n)
 
     def set(self, name: str, value: int) -> None:
         with self._lock:
             setattr(self, name, value)
+
+    def drain_counter_deltas(self) -> dict[str, int]:
+        """Atomically take pending counter deltas for a database flush."""
+        with self._lock:
+            deltas = self._pending_counts
+            self._pending_counts = {}
+            return deltas
+
+    def restore_counter_deltas(self, deltas: Mapping[str, int]) -> None:
+        """Put back deltas that failed to flush, keeping newer increments."""
+        if not deltas:
+            return
+        with self._lock:
+            for name, n in deltas.items():
+                if n:
+                    self._pending_counts[name] = self._pending_counts.get(name, 0) + int(n)
+
+    def pending_counter_deltas(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._pending_counts)
 
     def snapshot(self) -> dict[str, int]:
         with self._lock:

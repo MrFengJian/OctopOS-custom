@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from octop.infra.auth.sso.service import SsoService
     from octop.infra.db.services import SharedServices
     from octop.infra.history.trajectory.service import TrajectoryService
+    from octop.infra.metrics_cluster import MetricsReporter
 
 logger = logging.getLogger(__name__)
 
@@ -416,6 +417,7 @@ class OctopServer:
         self._presence_task: asyncio.Task[None] | None = None
         self._proactive_reconcile_task: asyncio.Task[None] | None = None
         self._bridge_resume_task: asyncio.Task[None] | None = None
+        self.metrics_reporter: MetricsReporter | None = None
         self._serve_background = True
         self._started_extensions: tuple[str, ...] = ()
         self._sso_service: SsoService | None = None
@@ -1008,6 +1010,17 @@ class OctopServer:
         except Exception:
             logger.warning("instance presence touch failed", exc_info=True)
 
+    def _refresh_agent_active_gauge(self) -> None:
+        rt = self.app_runtime
+        if rt is None:
+            return
+        try:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.set("agent_active", len(rt.agent_registry.list_rows()))
+        except Exception:
+            logger.debug("failed refreshing agent_active metric", exc_info=True)
+
     def _start_ha_loops(self) -> None:
         if self._presence_task is None or self._presence_task.done():
             self._presence_task = asyncio.create_task(
@@ -1023,6 +1036,25 @@ class OctopServer:
             self._bridge_resume_task = asyncio.create_task(
                 self._bridge_resume_loop(), name="bridge-auto-resume"
             )
+        if (
+            self.services is not None
+            and self.services.db.dialect == "postgresql"
+            and self.metrics_reporter is None
+        ):
+            from octop import __version__  # noqa: PLC0415
+            from octop.infra.db.repos.metrics import MetricsRepo  # noqa: PLC0415
+            from octop.infra.ha import ha_enabled  # noqa: PLC0415
+            from octop.infra.metrics_cluster import MetricsReporter  # noqa: PLC0415
+
+            self._refresh_agent_active_gauge()
+            self.metrics_reporter = MetricsReporter(
+                repo=MetricsRepo(self.services.db),
+                instance_id=self.instance_id,
+                role="ha" if ha_enabled() else "single",
+                version=__version__,
+                started_at=self._started_at or int(time.time()),
+            )
+            self.metrics_reporter.start()
 
     async def _stop_ha_loops(self) -> None:
         tasks = [
@@ -1040,6 +1072,9 @@ class OctopServer:
             if task is not None:
                 with suppress(asyncio.CancelledError):
                     await task
+        reporter, self.metrics_reporter = self.metrics_reporter, None
+        if reporter is not None:
+            await reporter.stop()
         if self.services is not None:
             try:
                 from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
@@ -1054,6 +1089,8 @@ class OctopServer:
         while True:
             await asyncio.sleep(PRESENCE_HEARTBEAT_SECONDS)
             try:
+                if self.metrics_reporter is not None:
+                    await asyncio.to_thread(self._refresh_agent_active_gauge)
                 services = self.services
                 if services is not None:
                     from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
