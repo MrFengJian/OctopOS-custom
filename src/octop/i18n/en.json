@@ -137,6 +137,7 @@
       "invalid_pending_id": "No pending approval with ID `{pending_id}`. Use `/pending` to list or `/approve` without an ID for the latest.",
       "not_owner": "Only the user who started this turn can approve or reject.",
       "expired": "This approval request has expired. Send a new message to retry.",
+      "owner_elsewhere": "This approval is being handled by another instance. Refresh and try again.",
       "approved_ack": "Approved. Continuing…",
       "rejected_ack": "Rejected. Continuing…",
       "followup_pending": "Another tool is waiting for your approval.",

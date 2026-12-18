@@ -652,12 +652,15 @@ class AgentManager:
         config: OctopConfig | None = None,
         expert_catalog: ExpertCatalog | None = None,
         plugin_manager: PluginManager | None = None,
+        instance_id: str | None = None,
     ) -> None:
         self._repos = repos
         self._paths = paths
         from octop.config import OctopConfig as _OctopConfig  # noqa: PLC0415
+        from octop.infra.instance import get_instance_id  # noqa: PLC0415
 
         self._config = config or _OctopConfig()
+        self._instance_id = str(instance_id or get_instance_id())
         self._expert_catalog = expert_catalog
         self._plugin_manager = plugin_manager
         self._cron_manager: CronManager | None = None
@@ -797,6 +800,54 @@ class AgentManager:
         """Attach the process-wide CronManager (must be set before boot())."""
         self._cron_manager = cron_manager
 
+    # ------------------------------------------------------------------
+    # HA runtime state — desired state shared, runtime state per replica
+    # ------------------------------------------------------------------
+
+    def _ha_state_enabled(self) -> bool:
+        from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+        return ha_enabled()
+
+    def _set_agent_state(self, agent_id: str, state: str, *, error: str | None = None) -> None:
+        """Write runtime state; HA keeps it per replica instead of overwriting ``last_state``."""
+        if self._ha_state_enabled():
+            self._repos.agent_repo.set_instance_state(
+                agent_id, self._instance_id, state, error=error
+            )
+        else:
+            self._repos.agent_repo.set_state(agent_id, state, error=error)
+
+    @staticmethod
+    def _is_desired_stopped(row: Any) -> bool:
+        desired = getattr(row, "desired_state", None)
+        if desired is None:
+            return (getattr(row, "last_state", "") or "").strip().lower() == "stopped"
+        return str(desired).strip().lower() == "stopped"
+
+    def _overlay_local_state(self, row: AgentRow) -> AgentRow:
+        if not self._ha_state_enabled():
+            return row
+        state = self._repos.agent_repo.get_instance_state(row.agent_id, self._instance_id)
+        if state is None:
+            return row
+        return replace(row, last_state=state.state, last_error=state.last_error)
+
+    def _overlay_local_states(self, rows: list[AgentRow]) -> list[AgentRow]:
+        if not self._ha_state_enabled() or not rows:
+            return rows
+        states = self._repos.agent_repo.list_instance_states(self._instance_id)
+        if not states:
+            return rows
+        out: list[AgentRow] = []
+        for row in rows:
+            state = states.get(row.agent_id)
+            if state is None:
+                out.append(row)
+            else:
+                out.append(replace(row, last_state=state.state, last_error=state.last_error))
+        return out
+
     @property
     def cron_manager(self) -> CronManager | None:
         return self._cron_manager
@@ -878,7 +929,7 @@ class AgentManager:
 
         rows = self._repos.agent_repo.list_all(include_disabled=False)
         for row in rows:
-            if row.last_state == "stopped":
+            if self._is_desired_stopped(row):
                 continue
             try:
                 await asyncio.wait_for(
@@ -887,7 +938,7 @@ class AgentManager:
                 )
             except TimeoutError:
                 if self._octop_harness_or_none(row.agent_id) is not None:
-                    self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
+                    self._set_agent_state(row.agent_id, "running", error=None)
                     logger.warning(
                         "Agent %s start exceeded %.0fs but is already registered",
                         row.agent_id,
@@ -899,7 +950,7 @@ class AgentManager:
                     row.agent_id,
                     _AGENT_BOOT_START_TIMEOUT,
                 )
-                self._repos.agent_repo.set_state(
+                self._set_agent_state(
                     row.agent_id,
                     "failed",
                     error=AGENT_START_TIMEOUT,
@@ -1304,7 +1355,7 @@ class AgentManager:
                     await self._abort_incomplete_create(agent_id)
                     raise
             if defer_bootstrap:
-                self._repos.agent_repo.set_state(agent_id, "starting")
+                self._set_agent_state(agent_id, "starting")
                 row = self._repos.agent_repo.get(agent_id)
                 assert row is not None
                 asyncio.create_task(
@@ -1344,7 +1395,8 @@ class AgentManager:
             )
             if self._proactive_scheduler is not None:
                 self._proactive_scheduler.ensure_scheduled(agent_id)
-            return row
+            fresh = self._repos.agent_repo.get(agent_id)
+            return self._overlay_local_state(fresh) if fresh is not None else row
 
     async def _abort_incomplete_create(self, agent_id: str) -> None:
         """Best-effort rollback after a failed create. Caller holds ``_lock``."""
@@ -1682,6 +1734,7 @@ class AgentManager:
                 cfg.get("backend"),
                 label=f"agent {row.name}",
             )
+            self._repos.agent_repo.set_desired_state(agent_id, "running")
             await self._start_agent(row, init_workspace=False)
 
     def _lifecycle_lock_for(self, agent_id: str) -> asyncio.Lock:
@@ -1712,16 +1765,69 @@ class AgentManager:
             return None
 
     async def stop(self, agent_id: str) -> None:
-        """Unload agent from harness runtime and persist ``last_state=stopped``."""
+        """Unload agent from harness runtime and persist desired state ``stopped``."""
         async with self._lock:
             row = self._repos.agent_repo.get(agent_id)
             if row is None:
                 raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+            self._repos.agent_repo.set_desired_state(agent_id, "stopped")
             async with self._lifecycle_lock_for(agent_id):
                 await asyncio.to_thread(self._quiesce_octop_memory, agent_id)
                 await self._harness_manager.aremove_agent(agent_id)  # type: ignore[union-attr]
                 self._bootstrap_known.pop(agent_id, None)
-                self._repos.agent_repo.set_state(agent_id, "stopped", error=None)
+                self._set_agent_state(agent_id, "stopped", error=None)
+
+    async def ensure_agent_running(self, agent_id: str) -> None:
+        """Start a desired-running agent on demand (HA replica that missed a create)."""
+        if self._harness_manager is None or self._octop_harness_or_none(agent_id) is not None:
+            return
+        row = self._repos.agent_repo.get(agent_id)
+        if row is None or not row.enabled or self._is_desired_stopped(row):
+            return
+        await self._start_agent(row, init_workspace=False)
+
+    async def reconcile_agent_from_db(self, agent_id: str) -> None:
+        """Apply one DB agent row change to this replica's harness runtime."""
+        if self._harness_manager is None:
+            return
+        row = self._repos.agent_repo.get(agent_id)
+        if row is None:
+            await self.remove_agent_runtime(agent_id, deleted=True)
+            return
+        if not row.enabled or self._is_desired_stopped(row):
+            await self.remove_agent_runtime(agent_id)
+            return
+        if self._octop_harness_or_none(agent_id) is None:
+            await self._start_agent(row, init_workspace=False)
+        else:
+            await self._reload_agent(agent_id)
+
+    async def remove_agent_runtime(self, agent_id: str, *, deleted: bool = False) -> None:
+        """Unload an agent locally and update per-replica state."""
+        if self._harness_manager is not None:
+            async with self._lifecycle_lock_for(agent_id):
+                await asyncio.to_thread(self._quiesce_octop_memory, agent_id)
+                await self._harness_manager.aremove_agent(agent_id)
+                self._bootstrap_known.pop(agent_id, None)
+                self._plugin_tool_labels.pop(agent_id, None)
+        if deleted:
+            self._repos.agent_repo.clear_instance_states_for_agent(agent_id)
+        elif self._ha_state_enabled():
+            self._set_agent_state(agent_id, "stopped", error=None)
+
+    def reload_security_policy(self) -> None:
+        """Re-read the security policy from DB and rebuild running agents."""
+        if self._harness_manager is None:
+            return
+        try:
+            self._harness_manager.set_security_policy(self._security.harness_policy())
+        except Exception:
+            logger.exception("failed to apply security policy to running harness agents")
+
+    def reload_tool_guard_rules(self) -> None:
+        """Refresh the local tool-guard cache from shared settings and rebuild agents."""
+        self._tool_guard_rules.ensure_seeded()
+        self.reload_octop_harnesss()
 
     def _quiesce_octop_memory(self, agent_id: str) -> None:
         """Stop memory GC before the harness closes the SQLite backend.
@@ -1810,9 +1916,9 @@ class AgentManager:
                             await self._post_start_agent(
                                 row, entry.agent, cfg, user_display=user_display
                             )
-                            self._repos.agent_repo.set_state(agent_id, "running", error=None)
+                            self._set_agent_state(agent_id, "running", error=None)
                         except Exception as exc:
-                            self._repos.agent_repo.set_state(
+                            self._set_agent_state(
                                 agent_id, "failed", error=format_agent_start_error(exc)
                             )
                             raise ValueError(
@@ -1845,7 +1951,10 @@ class AgentManager:
 
     def get_row(self, agent_id: str) -> AgentRow | None:
         """Look up an agent row by its public agent_id (ULID). Returns None if absent."""
-        return self._repos.agent_repo.get(agent_id)
+        row = self._repos.agent_repo.get(agent_id)
+        if row is None:
+            return None
+        return self._overlay_local_state(row)
 
     def workspace_for_agent(self, agent_id: str) -> Any | None:
         """Return the agent's :class:`BackendWorkspace`.
@@ -1943,11 +2052,13 @@ class AgentManager:
                 raise
 
     def list_agents(self, user_id: int) -> list[AgentRow]:
-        return self._repos.agent_repo.list_by_user(user_id, include_disabled=False)
+        rows = self._repos.agent_repo.list_by_user(user_id, include_disabled=False)
+        return self._overlay_local_states(rows)
 
     def list_rows(self) -> list[AgentRow]:
         """Return all enabled agent rows (all users), sorted by creation time."""
-        return self._repos.agent_repo.list_all(include_disabled=False)
+        rows = self._repos.agent_repo.list_all(include_disabled=False)
+        return self._overlay_local_states(rows)
 
     def resolve_user_agent(self, user_id: int, query: str) -> AgentRow | None:
         """Match an agent owned by *user_id* by id suffix, full id, or name."""
@@ -2564,6 +2675,8 @@ class AgentManager:
         """Stream harness chunks (Langfuse tracing handled inside octop-harness)."""
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
+        if self._ha_state_enabled():
+            await self.ensure_agent_running(agent_id)
 
         quota_reservation = await self._reserve_turn_quota(
             self._quota_user_from_request(request),
@@ -2667,6 +2780,8 @@ class AgentManager:
         """Non-streaming harness invocation (one-shot agent call)."""
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
+        if self._ha_state_enabled():
+            await self.ensure_agent_running(agent_id)
         quota_reservation = await self._reserve_turn_quota(
             self._quota_user_from_request(request),
             "agent_call",
@@ -2788,6 +2903,8 @@ class AgentManager:
         """
         if self._harness_manager is None:
             raise self._unavailable_error(agent_id)
+        if self._ha_state_enabled():
+            await self.ensure_agent_running(agent_id)
         quota_user = (
             user_id
             if isinstance(user_id, int) and user_id > 0
@@ -2954,7 +3071,7 @@ class AgentManager:
         or no longer matches what a build would resolve now. Explicit refs to
         other providers are left alone.
         """
-        rows = self._repos.agent_repo.list_all(include_disabled=False)
+        rows = self._overlay_local_states(self._repos.agent_repo.list_all(include_disabled=False))
         if provider_name is None and not active_model_changed:
             return [row.agent_id for row in rows]
 
@@ -3065,7 +3182,7 @@ class AgentManager:
             if inherits_model or inherits_rules:
                 impact.append(row.agent_id)
         if self._harness_manager is not None and impact:
-            stopped = {row.agent_id for row in rows if row.last_state == "stopped"}
+            stopped = {row.agent_id for row in rows if self._is_desired_stopped(row)}
             await self._reload_agents([aid for aid in impact if aid not in stopped])
         return impact
 
@@ -4147,11 +4264,7 @@ class AgentManager:
     def save_security(self, policy: SecurityPolicy | dict[str, Any]) -> SecurityPolicy:
         """Persist security policy and push it into harness agents."""
         resolved = self._security.save(policy)
-        if self._harness_manager is not None:
-            try:
-                self._harness_manager.set_security_policy(self._security.harness_policy())
-            except Exception:
-                logger.exception("failed to apply security policy to running harness agents")
+        self.reload_security_policy()
         return resolved
 
     # ------------------------------------------------------------------
@@ -4262,6 +4375,57 @@ class AgentManager:
             roots.append(str(store.package_skills_dir(package_id).resolve()))
         return roots
 
+    def _skill_package_workspace_uploads(
+        self,
+        agent_id: str,
+        workspace: Any,
+    ) -> list[tuple[str, bytes]]:
+        """Build missing ``skills/<slug>/...`` uploads for a non-host workspace."""
+        store = self._skill_package_store()
+        uploads: list[tuple[str, bytes]] = []
+        for package_id in skill_package_ids_list(self.get_config(agent_id)):
+            if self._repos.skill_package_repo.get(package_id) is None:
+                continue
+            skills_dir = store.package_skills_dir(package_id)
+            if not skills_dir.is_dir():
+                continue
+            for skill_dir in sorted(skills_dir.iterdir()):
+                if not skill_dir.is_dir() or skill_dir.is_symlink():
+                    continue
+                manifest = skill_dir / "SKILL.md"
+                if not manifest.is_file():
+                    continue
+                dest = f"skills/{skill_dir.name}"
+                if workspace.exists(f"{dest}/SKILL.md"):
+                    continue
+                for path in sorted(skill_dir.rglob("*")):
+                    if not path.is_file() or path.is_symlink():
+                        continue
+                    relative = path.relative_to(skill_dir).as_posix()
+                    uploads.append((f"{dest}/{relative}", path.read_bytes()))
+        return uploads
+
+    async def _sync_skill_packages_to_workspace(self, agent_id: str, workspace: Any) -> None:
+        """Copy selected skill packages into a non-host workspace (HA/remote backends)."""
+        if workspace is None:
+            return
+        row = self._repos.agent_repo.get(agent_id)
+        if row is None:
+            return
+        cfg = self._agent_config_dict(row)
+        if self._backend_supports_host_skill_packages(
+            self._backend_spec_for_row(row, cfg=cfg),
+            workspace_dir=self.resolve_workspace_dir(agent_id),
+        ):
+            return
+        uploads = await asyncio.to_thread(
+            self._skill_package_workspace_uploads,
+            agent_id,
+            workspace,
+        )
+        if uploads:
+            await workspace.aupload_many(uploads)
+
     @staticmethod
     def _normalize_skills_dir_config(value: Any) -> list[str]:
         if isinstance(value, str | bytes):
@@ -4353,14 +4517,15 @@ class AgentManager:
         if row.user_id is not None:
             self._assert_skill_packages_visible(row.user_id, normalized_ids)
         workspace_dir = self.resolve_workspace_dir(agent_id)
-        if normalized_ids and not self._backend_supports_host_skill_packages(
+        supports_host = self._backend_supports_host_skill_packages(
             self._backend_spec_for_row(row),
             workspace_dir=workspace_dir,
-        ):
+        )
+        if normalized_ids and not supports_host and getattr(row, "kind", None) == "managed":
             raise OctopError(
                 ErrorCode.SKILL_PACKAGE_BACKEND_UNSUPPORTED,
-                "skill packages currently support only local_shell/filesystem backends "
-                "with host root '/' or the agent workspace root",
+                "managed agents require a host-root local_shell/filesystem backend "
+                "to mount skill packages",
             )
         cfg = self.get_config(agent_id)
         self._repos.agent_repo.update_config(
@@ -4372,7 +4537,14 @@ class AgentManager:
             fresh = self._repos.agent_repo.get(agent_id)
             if fresh is not None:
                 self._link_managed_skill_packages(fresh)
-        self.sync_skill_package_dirs(agent_id)
+        if supports_host:
+            self.sync_skill_package_dirs(agent_id)
+        else:
+            try:
+                agent = self.get_agent(agent_id)
+            except OctopError:
+                return
+            await self._sync_skill_packages_to_workspace(agent_id, agent.workspace)
 
     def _link_managed_skill_packages(self, row: AgentRow) -> None:
         """Point the runner's skills directory at the selected packages."""
@@ -4612,25 +4784,8 @@ class AgentManager:
         *,
         workspace_dir: Path | None = None,
     ) -> None:
-        """Raise when *backend_spec* cannot mount host skill-package paths."""
-        resolved_workspace = workspace_dir or self._paths.agent_workspace("_probe")
-        if backend_spec is None:
-            resolved = default_agent_backend_spec(resolved_workspace)
-        else:
-            resolved = resolve_agent_backend_spec(
-                backend_spec,
-                repo=self._repos.storage_backend_repo,
-            )
-        if self._backend_supports_host_skill_packages(
-            resolved,
-            workspace_dir=resolved_workspace,
-        ):
-            return
-        raise OctopError(
-            ErrorCode.SKILL_PACKAGE_BACKEND_UNSUPPORTED,
-            "skill packages currently support only local_shell/filesystem backends "
-            "with host root '/' or the agent workspace root",
-        )
+        """Skill packages work on host backends (``skills_dir``) and remote workspaces (copied)."""
+        return
 
     async def refresh_agents_for_package(self, package_id: str) -> None:
         """Hot-sync running agents that mount a changed package."""
@@ -4919,13 +5074,13 @@ class AgentManager:
     ) -> HarnessAgent | None:
         assert self._harness_manager is not None, "_start_agent called before boot()"
         if self._harness_manager.shared_factory is None:
-            self._repos.agent_repo.set_state(row.agent_id, "failed", error=NO_MODELS_CONFIGURED)
+            self._set_agent_state(row.agent_id, "failed", error=NO_MODELS_CONFIGURED)
             return None
         async with self._lifecycle_lock_for(row.agent_id):
             existing = self._octop_harness_or_none(row.agent_id)
             if existing is not None:
                 # Idempotent: a concurrent reload/boot may have already registered.
-                self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
+                self._set_agent_state(row.agent_id, "running", error=None)
                 logger.info(
                     "Agent %s (%s) already in harness registry — skip create",
                     row.agent_id,
@@ -4953,20 +5108,20 @@ class AgentManager:
                     init_workspace=seed_workspace,
                 )
                 await self._post_start_agent(row, entry.agent, cfg, user_display=user_display)
-                self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
+                self._set_agent_state(row.agent_id, "running", error=None)
                 logger.info("Agent %s (%s) started", row.agent_id, row.name)
                 return entry.agent
             except Exception as exc:
                 recovered = self._octop_harness_or_none(row.agent_id)
                 if recovered is not None and self._is_already_registered_error(exc):
-                    self._repos.agent_repo.set_state(row.agent_id, "running", error=None)
+                    self._set_agent_state(row.agent_id, "running", error=None)
                     logger.warning(
                         "Agent %s create raced with another loader; using existing registry entry",
                         row.agent_id,
                     )
                     return recovered
                 logger.exception("Failed to start agent %s", row.agent_id)
-                self._repos.agent_repo.set_state(
+                self._set_agent_state(
                     row.agent_id,
                     "failed",
                     error=format_agent_start_error(exc),
@@ -5008,6 +5163,14 @@ class AgentManager:
         )
         if not team_host and getattr(row, "kind", None) != "managed":
             ws = agent.workspace
+            try:
+                await self._sync_skill_packages_to_workspace(row.agent_id, ws)
+            except Exception:
+                logger.warning(
+                    "Agent %s: failed to sync skill packages into workspace",
+                    row.agent_id,
+                    exc_info=True,
+                )
             try:
                 from octop.infra.agents.builtin_skills import (  # noqa: PLC0415
                     sync_octop_builtin_skills,
@@ -5519,9 +5682,11 @@ class AgentManager:
         async with self._lifecycle_lock_for(agent_id):
             self._bootstrap_graph_refresh_pending.discard(agent_id)
             row = self._repos.agent_repo.get(agent_id)
-            if not row or not row.enabled or row.last_state == "stopped":
+            if not row or not row.enabled or self._is_desired_stopped(row):
                 await asyncio.to_thread(self._quiesce_octop_memory, agent_id)
                 await self._harness_manager.aremove_agent(agent_id)
+                if self._ha_state_enabled() and row is not None:
+                    self._set_agent_state(agent_id, "stopped", error=None)
                 return
             if self._harness_manager.shared_factory is None:
                 return
@@ -5535,18 +5700,18 @@ class AgentManager:
                     tags=tags,
                 )
                 await self._post_start_agent(row, entry.agent, cfg, user_display=user_display)
-                self._repos.agent_repo.set_state(agent_id, "running", error=None)
+                self._set_agent_state(agent_id, "running", error=None)
             except Exception as exc:
                 recovered = self._octop_harness_or_none(agent_id)
                 if recovered is not None and self._is_already_registered_error(exc):
-                    self._repos.agent_repo.set_state(agent_id, "running", error=None)
+                    self._set_agent_state(agent_id, "running", error=None)
                     logger.warning(
                         "Agent %s reload raced; keeping existing registry entry",
                         agent_id,
                     )
                     return
                 logger.exception("Background reload failed for agent %s", agent_id)
-                self._repos.agent_repo.set_state(
+                self._set_agent_state(
                     agent_id,
                     "failed",
                     error=format_agent_start_error(exc),

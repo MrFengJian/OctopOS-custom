@@ -745,6 +745,13 @@ async def _iter_session_jsonl_sources(
                 exc_info=True,
             )
 
+    from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+    if ha_enabled():
+        # Local sessions/*.jsonl is node-local; HA relies on the shared
+        # workspace backend or PostgreSQL checkpoints instead.
+        return []
+
     sources: list[tuple[str, str]] = []
     local_workspace = resolve_agent_workspace_dir(server, agent_id)
     sessions_dir = Path(local_workspace) / "sessions"

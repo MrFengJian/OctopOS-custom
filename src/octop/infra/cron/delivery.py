@@ -189,7 +189,11 @@ class CronDeliveryService:
                             )
 
                 try:
-                    lease = await manager.acquire(session.thread_id, on_lost=_cancel_lost)
+                    lease = await manager.acquire(
+                        session.thread_id,
+                        agent_id=command.agent_id,
+                        on_lost=_cancel_lost,
+                    )
                 except ThreadTurnBusy:
                     locale = resolve_user_locale(
                         user_repo=self._repos.user_repo,

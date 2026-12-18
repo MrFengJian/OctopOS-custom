@@ -70,6 +70,8 @@ class Metrics:
     backup_errors_total: int = 0
     restore_runs_total: int = 0
     restore_errors_total: int = 0
+    runtime_reconcile_total: int = 0
+    runtime_reconcile_failures_total: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _pending_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
@@ -162,6 +164,8 @@ class Metrics:
                 "backup_errors_total": self.backup_errors_total,
                 "restore_runs_total": self.restore_runs_total,
                 "restore_errors_total": self.restore_errors_total,
+                "runtime_reconcile_total": self.runtime_reconcile_total,
+                "runtime_reconcile_failures_total": self.runtime_reconcile_failures_total,
             }
 
 

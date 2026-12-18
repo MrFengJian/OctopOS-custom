@@ -411,6 +411,7 @@ class HAConfigChecker:
         fatal.extend(workspace_fatal)
         warnings.extend(workspace_warnings)
         warnings.extend(self._peer_config_warnings())
+        warnings.extend(self._local_state_warnings())
         if probe and not fatal:
             fatal.extend(self._probe_targets(targets))
 
@@ -464,6 +465,49 @@ class HAConfigChecker:
                 else:
                     targets[key] = [leaf, [label]]
         return fatal, warnings, targets
+
+    def _local_state_warnings(self) -> list[str]:
+        """Warn about enabled features whose state stays on one node."""
+        warnings: list[str] = []
+        channel_repo = _service_repo(self._services, "channel_repo")
+        if channel_repo is not None:
+            try:
+                channels = list(channel_repo.list_all(include_disabled=False))
+            except Exception:
+                channels = []
+            feishu_ids = [
+                str(getattr(row, "channel_id", "") or "")
+                for row in channels
+                if str(getattr(row, "kind", "") or "").strip().lower() in {"feishu", "lark"}
+            ]
+            if feishu_ids:
+                warnings.append(
+                    "enabled Feishu channel(s) "
+                    + ", ".join(sorted(feishu_ids))
+                    + " use node-local feishu-dedup.sqlite; failover may duplicate messages"
+                )
+        connector_repo = _service_repo(self._services, "connector_repo")
+        if connector_repo is not None:
+            try:
+                connectors = list(connector_repo.list_all())
+            except Exception:
+                connectors = []
+            local_cli = sorted(
+                {
+                    str(getattr(row, "instance_id", "") or "")
+                    for row in connectors
+                    if str(getattr(row, "kind", "") or "")
+                    in {"feishu-cli", "wecom-cli", "dingtalk-cli", "agently-cli"}
+                }
+            )
+            if local_cli:
+                warnings.append(
+                    "connector-cli instance(s) "
+                    + ", ".join(local_cli)
+                    + " keep login state under node-local connector-cli/; "
+                    "re-login is required after failover"
+                )
+        return warnings
 
     def _peer_config_warnings(self) -> list[str]:
         db = getattr(self._services, "db", None)

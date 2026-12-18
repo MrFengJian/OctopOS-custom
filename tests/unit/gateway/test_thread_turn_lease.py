@@ -50,6 +50,29 @@ async def test_thread_turn_lease_is_exclusive_across_managers(pool: SqlitePool) 
         await lease_b.release()
 
 
+async def test_agent_workspace_lease_serializes_same_agent_threads(
+    pool: SqlitePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOP_HA", "1")
+    manager_a = ThreadTurnLeaseManager(db=pool, instance_id="replica-a")
+    manager_b = ThreadTurnLeaseManager(db=pool, instance_id="replica-b")
+    lease = await manager_a.acquire("thr_a", agent_id="agent-1")
+    try:
+        assert await manager_b.is_busy("thr_b", agent_id="agent-1")
+        with pytest.raises(ThreadTurnBusy):
+            await manager_b.acquire("thr_b", agent_id="agent-1")
+        # A different agent can still run on another thread concurrently.
+        other = await manager_b.acquire("thr_c", agent_id="agent-2")
+        try:
+            assert await manager_b.is_busy("thr_c", agent_id="agent-2")
+        finally:
+            await other.release()
+    finally:
+        await lease.release()
+    follow = await manager_b.acquire("thr_b", agent_id="agent-1")
+    await follow.release()
+
+
 async def test_expired_lease_can_be_taken_over_and_old_release_is_fenced(pool: SqlitePool) -> None:
     manager_a = ThreadTurnLeaseManager(db=pool, instance_id="replica-a")
     manager_b = ThreadTurnLeaseManager(db=pool, instance_id="replica-b")

@@ -121,7 +121,11 @@ async def deliver_tracked(
                                 exc_info=True,
                             )
 
-                db_lease = await manager.acquire(thread_id, on_lost=_cancel_lost)
+                db_lease = await manager.acquire(
+                    thread_id,
+                    agent_id=command.agent_id,
+                    on_lost=_cancel_lost,
+                )
         except (SessionBusyTimeout, ThreadTurnBusy) as exc:
             if repo is not None:
                 repo.finish(

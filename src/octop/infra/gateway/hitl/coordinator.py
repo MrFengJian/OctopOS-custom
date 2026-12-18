@@ -342,6 +342,8 @@ class HitlChannelCoordinator:
         record = self._store.resolve_for_session(session_key, agent_id=agent_id)
         if record is None or record.status != "pending" or record.user_id != user_id:
             return None
+        if self._store.owner_conflict(record) is not None:
+            return None
         if is_ask_action_requests(record.action_requests):
             return None
         return record
@@ -461,6 +463,8 @@ class HitlChannelCoordinator:
         if record is None or record.status != "pending":
             return None
         if record.user_id != user_id:
+            return None
+        if self._store.owner_conflict(record) is not None:
             return None
         if not is_ask_action_requests(record.action_requests):
             return None
@@ -971,7 +975,8 @@ class HitlChannelCoordinator:
             )
             if record is None:
                 return MessageEvent.text(tr("hitl.invalid_pending_id", lang, pending_id=arg))
-            return record
+            conflict = self._owner_conflict_event(record, lang)
+            return conflict if conflict is not None else record
 
         record = self._store.resolve_for_session(
             ctx.session_key,
@@ -982,7 +987,27 @@ class HitlChannelCoordinator:
             return MessageEvent.text(tr("hitl.not_owner", lang))
         if record is not None and record.status == "expired":
             return MessageEvent.text(tr("hitl.expired", lang))
+        if record is not None:
+            conflict = self._owner_conflict_event(record, lang)
+            if conflict is not None:
+                return conflict
         return record
+
+    def _owner_conflict_event(
+        self,
+        record: HitlPendingRecord,
+        lang: Locale,
+    ) -> MessageEvent | None:
+        conflict = self._store.owner_conflict(record)
+        if conflict is None:
+            return None
+        if conflict == "remote":
+            return MessageEvent.text(tr("hitl.owner_elsewhere", lang))
+        self._store.mark_resolved(
+            record.pending_id,
+            "interrupted" if conflict == "interrupted" else "expired",
+        )
+        return MessageEvent.text(tr("hitl.expired", lang))
 
     async def _iter_pending_list(self, ctx: SlashCtx, lang: Locale) -> AsyncIterator[MessageEvent]:
         rows = self._store.list_pending_for_session(ctx.session_key, agent_id=ctx.agent_id)

@@ -91,6 +91,16 @@ async def dashboard_chat_ws(
         await websocket.close(code=code, reason=str(exc.code.value))
         return
 
+    from octop.infra.agents.manager import AgentManager  # noqa: PLC0415
+
+    if getattr(server, "is_draining", False) is True:
+        await websocket.close(code=1013, reason="server draining for maintenance")
+        return
+
+    registry = server.app_runtime.agent_registry
+    if isinstance(registry, AgentManager):
+        await registry.ensure_agent_running(agent_id)
+
     connection_id = uuid.uuid4().hex
     await websocket.accept()
 

@@ -306,6 +306,8 @@ async def resume_hitl(
     server: Any = Depends(get_server),
 ) -> StreamingResponse:
     """Resume a paused human-in-the-loop tool approval and stream subsequent chunks."""
+    if getattr(server, "is_draining", False) is True:
+        raise HTTPException(status_code=503, detail="server draining for maintenance")
     from octop.api.routers.chat.history import _require_thread  # noqa: PLC0415
 
     thread_row = _require_thread(server, agent_id, body.thread_id, user, None)
@@ -331,6 +333,27 @@ async def resume_hitl(
             )
 
         return StreamingResponse(missing(), media_type="text/event-stream")
+    if pending is not None:
+        conflict = hitl_coordinator.store.owner_conflict(pending)
+        if conflict is not None:
+            from octop.i18n.domains.slash import tr as slash_tr  # noqa: PLC0415
+            from octop.infra.utils.locale import normalize_locale  # noqa: PLC0415
+
+            if conflict != "remote":
+                hitl_coordinator.store.mark_resolved(
+                    pending.pending_id,
+                    "interrupted" if conflict == "interrupted" else "expired",
+                )
+            locale = normalize_locale(resolve_request_locale(request))
+            message = slash_tr(
+                "hitl.owner_elsewhere" if conflict == "remote" else "hitl.expired",
+                locale,
+            )
+
+            async def unavailable() -> AsyncIterator[str]:
+                yield format_sse("chunk", {"type": "error", "message": message})
+
+            return StreamingResponse(unavailable(), media_type="text/event-stream")
     session_key, channel_type = _dashboard_hitl_stream_context(
         server,
         agent_id=agent_id,

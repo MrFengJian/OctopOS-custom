@@ -19,6 +19,7 @@ from octop.infra.db.repos.ha_state import HaStateRepo
 logger = logging.getLogger(__name__)
 
 THREAD_TURN_KEY_PREFIX = "thread_turn:"
+AGENT_TURN_KEY_PREFIX = "agent_turn:"
 
 
 class ThreadTurnBusy(Exception):
@@ -36,8 +37,15 @@ def thread_turn_key(thread_id: str) -> str:
     return f"{THREAD_TURN_KEY_PREFIX}{tid}"
 
 
+def agent_turn_key(agent_id: str) -> str:
+    aid = agent_id.strip()
+    if not aid:
+        raise ValueError("agent_id is required for an agent turn lease")
+    return f"{AGENT_TURN_KEY_PREFIX}{aid}"
+
+
 class ThreadTurnLease:
-    """Held thread turn lease with a background renewal heartbeat."""
+    """Held thread (and HA agent) turn lease with a background renewal heartbeat."""
 
     def __init__(
         self,
@@ -45,12 +53,15 @@ class ThreadTurnLease:
         *,
         thread_id: str,
         key: str,
+        agent_key: str | None = None,
         token: str,
         on_lost: Callable[[], None] | None = None,
     ) -> None:
         self._manager = manager
         self.thread_id = thread_id
         self._key = key
+        self._agent_key = agent_key
+        self._keys = (key, agent_key) if agent_key else (key,)
         self._token = token
         self._on_lost = on_lost
         self.lost = False
@@ -70,11 +81,15 @@ class ThreadTurnLease:
             if self._released:
                 return
             try:
-                renewed = await asyncio.to_thread(
-                    self._manager.renew,
-                    self._key,
-                    self._token,
-                )
+                renewed = True
+                for key in self._keys:
+                    if not await asyncio.to_thread(
+                        self._manager.renew,
+                        key,
+                        self._token,
+                    ):
+                        renewed = False
+                        break
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -113,14 +128,16 @@ class ThreadTurnLease:
                 pass
             except Exception:
                 logger.debug("thread turn heartbeat task ended with error", exc_info=True)
-        try:
-            await asyncio.to_thread(self._manager.release, self._key, self._token)
-        except Exception:
-            logger.warning(
-                "thread turn lease release failed thread=%s",
-                self.thread_id,
-                exc_info=True,
-            )
+        for key in self._keys:
+            try:
+                await asyncio.to_thread(self._manager.release, key, self._token)
+            except Exception:
+                logger.warning(
+                    "thread turn lease release failed key=%s thread=%s",
+                    key,
+                    self.thread_id,
+                    exc_info=True,
+                )
 
 
 class ThreadTurnLeaseManager:
@@ -148,37 +165,76 @@ class ThreadTurnLeaseManager:
         self,
         thread_id: str,
         *,
+        agent_id: str | None = None,
         on_lost: Callable[[], None] | None = None,
     ) -> ThreadTurnLease:
         key = thread_turn_key(thread_id)
+        agent_key: str | None = None
+        if agent_id:
+            from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+            if ha_enabled():
+                agent_key = agent_turn_key(agent_id)
         token = f"{self._instance_id}:{uuid.uuid4().hex}"
-        claimed = await asyncio.to_thread(
-            self._ha.claim_job,
-            key,
-            token,
-            lease_seconds=self._lease_seconds,
-        )
-        if not claimed:
-            raise ThreadTurnBusy(thread_id)
+        claimed_keys: list[str] = []
+        try:
+            if agent_key:
+                claimed = await asyncio.to_thread(
+                    self._ha.claim_job,
+                    agent_key,
+                    token,
+                    lease_seconds=self._lease_seconds,
+                )
+                if not claimed:
+                    raise ThreadTurnBusy(thread_id)
+                claimed_keys.append(agent_key)
+            claimed = await asyncio.to_thread(
+                self._ha.claim_job,
+                key,
+                token,
+                lease_seconds=self._lease_seconds,
+            )
+            if not claimed:
+                raise ThreadTurnBusy(thread_id)
+            claimed_keys.append(key)
+        except BaseException:
+            for held in reversed(claimed_keys):
+                try:
+                    await asyncio.to_thread(self._ha.release_job, held, token)
+                except Exception:
+                    logger.warning("failed releasing partial turn lease key=%s", held)
+            raise
         lease = ThreadTurnLease(
             self,
             thread_id=thread_id,
             key=key,
+            agent_key=agent_key,
             token=token,
             on_lost=on_lost,
         )
         lease.start_heartbeat()
         return lease
 
-    async def is_busy(self, thread_id: str) -> bool:
+    async def is_busy(self, thread_id: str, *, agent_id: str | None = None) -> bool:
         key = thread_turn_key(thread_id)
-        return await asyncio.to_thread(self._ha.job_live, key)
+        if await asyncio.to_thread(self._ha.job_live, key):
+            return True
+        if agent_id:
+            from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+            if ha_enabled() and await asyncio.to_thread(
+                self._ha.job_live, agent_turn_key(agent_id)
+            ):
+                return True
+        return False
 
 
 __all__ = [
+    "AGENT_TURN_KEY_PREFIX",
     "THREAD_TURN_KEY_PREFIX",
     "ThreadTurnBusy",
     "ThreadTurnLease",
     "ThreadTurnLeaseManager",
+    "agent_turn_key",
     "thread_turn_key",
 ]

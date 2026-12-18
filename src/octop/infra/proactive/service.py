@@ -259,7 +259,11 @@ class ProactiveCareService:
                             )
 
                 try:
-                    lease = await manager.acquire(session.thread_id, on_lost=_cancel_lost)
+                    lease = await manager.acquire(
+                        session.thread_id,
+                        agent_id=agent_id,
+                        on_lost=_cancel_lost,
+                    )
                 except ThreadTurnBusy:
                     logger.info(
                         "ProactiveCareService: thread busy, skipping delivery agent=%s thread=%s",

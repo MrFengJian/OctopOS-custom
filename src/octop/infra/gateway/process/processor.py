@@ -1931,7 +1931,7 @@ class GlobalProcessor:
                         exc_info=True,
                     )
 
-        return await manager.acquire(thread_id, on_lost=_cancel_on_lost)
+        return await manager.acquire(thread_id, agent_id=agent_id, on_lost=_cancel_on_lost)
 
     def _session_executions(self) -> Any:
         from octop.infra.gateway.session_execution import SessionExecutionRegistry  # noqa: PLC0415

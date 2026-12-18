@@ -104,6 +104,21 @@ async def get_app_config(
     return _view(server)
 
 
+def _reject_ha_local_config_write() -> None:
+    from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+    if ha_enabled():
+        from fastapi import HTTPException  # noqa: PLC0415
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "HA mode rejects writes to node-local config.json; "
+                "manage shared configuration through deployment/Helm config"
+            ),
+        )
+
+
 @router.put("", summary="Update config.json from the form", response_model=AppConfigView)
 async def put_app_config(
     body: AppConfigBody,
@@ -114,6 +129,7 @@ async def put_app_config(
 
     The running process keeps its current settings until it is restarted.
     """
+    _reject_ha_local_config_write()
     save_structured_config(server.paths.config, body.model_dump())
     return _view(server)
 
@@ -128,5 +144,6 @@ async def put_raw_app_config(
 
     The file is rewritten with stable indentation. Restart to apply it.
     """
+    _reject_ha_local_config_write()
     save_raw_config(server.paths.config, body.raw)
     return _view(server)

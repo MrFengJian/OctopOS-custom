@@ -136,6 +136,24 @@ class CronRunRepo:
                 (status, summary[:4000], error, now_ts(), now_ts(), run_id, *_TERMINAL),
             )
 
+    def finish_by_pending(
+        self,
+        pending_id: str,
+        *,
+        status: str = "failed",
+        error: str | None = None,
+    ) -> int:
+        """Close runs waiting on a HITL pause that is no longer answerable."""
+        ts = now_ts()
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE cron_runs SET status = ?, error = COALESCE(error, ?), "
+                "finished_at = ?, updated_at = ? "
+                "WHERE pending_id = ? AND status = 'waiting_approval'",
+                (status, error, ts, ts, pending_id),
+            )
+        return int(cur.rowcount or 0)
+
     def count_for_cron(self, cron_id: str) -> int:
         with self._db.connect() as conn:
             row = conn.execute(

@@ -46,17 +46,21 @@
 
 - **行级租约**：cron、channel、app schedule、app task、external delivery、system job（`system_job_runs`）、proactive（`proactive_care_state`）、knowledge index/graph 与 bridge（`job_claims`）均在 DB 内抢占，使用 DB 时钟 + 条件 UPDATE。
 - **副本存活**：每副本每 15s 写 `instance_presence`，TTL 60s；优雅退出删除。team `member_reply` wait 记录 `owner_instance_id`，只回收失联 owner 的 wait。
+- **运行时配置收敛**：HA 下每副本每 5s 对 `agents` / `providers` / `settings` / `connectors` 的共享配置摘要对账，按差异 reload/start/stop 专家、同步 provider、应用安全策略/命令护栏/插件/连接器、重载记忆默认值；其他副本修改后无需重启即可生效。`agents.desired_state` 存共享期望启停，`agent_instance_state(agent_id, instance_id, state, last_error, updated_at)` 存每副本运行态，多副本不再互写 `agents.last_state`。
 - **MiniApp 并发**：同 app 短写事务用事务级 advisory lock 串行；长操作（source run）用会话级锁 `light_app_ops:{app_id}`（PG）；同 target delivery 单飞使用 `(target_type,target_id)` + 事务锁。
 - **全局配额与限流**：MiniApp LLM 并发槽、公开链接、外部服务调用、事件发送、CSP 上报及 webhook/订阅分钟限流使用 `quota_slots`（DB 时钟租约，90s TTL / 30s 续约）与 `quota_hits`（60s 滑动窗口），事务内按 key 串行；多副本合计不超过同一配额。
 - **跨副本 WS 广播**：用户级帧经 `realtime_frames` 短时中转；PG `LISTEN/NOTIFY` 只携带行 id 唤醒，发布事务按全局 advisory lock 串行以保证 id 提交顺序，各副本读表后转发本地 `WebSocketHub`，监听不可用时 3s 轮询兜底，行 120s 过期清理。线程级流式帧仍为副本本地。
-- **Thread turn 单飞**：同一 thread 的聊天、Scheduled、Proactive 与外部事件 turn 通过 `job_claims` 行租约 `thread_turn:{thread_id}` 互斥（DB 时钟，90s TTL / 30s 续约，owner 为唯一 `instance:token`）；并发请求返回 busy，失租时取消本地流。
+- **Thread turn 单飞**：同一 thread 的聊天、Scheduled、Proactive 与外部事件 turn 通过 `job_claims` 行租约 `thread_turn:{thread_id}` 互斥（DB 时钟，90s TTL / 30s 续约，owner 为唯一 `instance:token`）；并发请求返回 busy，失租时取消本地流。HA 下同一 agent 还持有 `agent_turn:{agent_id}` 租约，串行化该专家跨 thread 的 workspace 写入。
+- **HITL 等待态回收**：`hitl_pending` 带 `owner_instance_id` / `lease_until`；HA 每 15s 扫描 owner 失联或租约过期的卡片，标记 `interrupted` / `expired`、关闭对应 `cron_runs.waiting_approval` 并向用户推送 `hitl_pending_expired`；非 owner 副本处理审批返回冲突/过期提示。
+- **技能包远端兼容**：非宿主 workspace 启动/变更技能包时将选中包复制到 `skills/<slug>/...`；宿主 backend 仍用 `skills_dir` 挂载。
+- **维护/排空模式**：`POST /api/admin/maintenance` 或 `{OCTOP_HOME}/.maintenance` 标记文件（Helm preStop 写入）让本副本 `/api/health/ready` 返回 503 `draining` 并拒绝新聊天 turn/审批恢复，便于滚动升级与维护前摘流量。
 - **Token 配额原子预扣**：用户 lifetime `token_quota` 在模型调用前通过 `usage_reservations` 原子预留（PG 按用户 advisory lock），turn 流产生 usage 时把预留交给 `record_turn_usage` 与 `usage_log` 写入同事务结算；无 usage、失败或取消直接释放，崩溃预留 600s 过期回收，跨副本不超卖。
 - **MiniApp 每日预算原子预扣**：AI 任务执行前通过 `app_budget_reservations` 按 app 每日桶预留 `TaskType.max_tokens`（PG 按 app advisory lock），完成后随 `usage_log` 同事务结算，失败/超时释放；跨副本并发不超卖，600s 过期回收。
 - **分片上传会话**：扩展上传会话与分片落 `light_app_upload_sessions` / `light_app_upload_chunks`，PG 按 `upload_id` advisory lock 串行追加，任一副本可续传或完成；完成/丢弃即删，过期会话按 TTL 清理。
 - **跨副本指标聚合**：每个 PostgreSQL 副本每 10s 将 `METRICS` 计数器增量累加到 `metric_counters`、将 gauge 快照写入 `instance_metrics`（60s TTL）；`/api/admin/metrics` 返回计数器总量与 live 副本 gauge 最大值，`/api/admin/metrics/instances` 返回各副本明细（`instance_id` / `role` / `version` / `started_at` / `updated_at`）。
 - **Prometheus 观测导出**：`GET /api/admin/metrics/prometheus`（admin JWT）输出本副本 Prometheus 文本指标，带 `instance_id` / `role` / `version` 标签；桥接现有 `METRICS`，并导出 HTTP 请求计数/延迟直方图、turn 结果/耗时直方图、LLM 调用/重试、配额拒绝与预留回收计数、备份/恢复结果计数，以及 DB 派生 gauge（live 副本、job claims、MiniApp 任务/调度队列、外部事件投递、频道/cron 数、schema 版本、DB 连接池使用/等待）。外部 Prometheus 分别抓取各副本后聚合；抓取配置、告警规则、Grafana 看板与 runbook 见 `deploy/monitoring/`。
 - **结构化日志**：请求中间件生成/透传 `X-Octop-Trace-Id`，日志行附带 `trace / instance / agent / thread` 上下文（`infra/log_context.py`）；Bearer token、query/header 中的 token/password/api_key 与常见密钥前缀在写入日志前脱敏。Agent turn 在 `AgentManager.stream/call/resume_hitl` 绑定 agent/thread 上下文并记录 turn 成功/失败/耗时。
-- **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查 `_started`、`database_bound`、DB ping、core/fork schema 均不低于本二进制期望版本（`current >= expected`，允许滚动升级期间共享库领先旧副本）。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
+- **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查维护/排空状态（`draining` 返回 503）、`_started`、`database_bound`、DB ping、core/fork schema 均不低于本二进制期望版本（`current >= expected`，允许滚动升级期间共享库领先旧副本）。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
 - **可信代理**：`launch.py` 关闭 uvicorn `proxy_headers`，由 `client_ip.py` 单一路径按 `OCTOP_TRUSTED_PROXIES`（逗号分隔 CIDR，默认 loopback）从右往左解析 XFF；`setup.py`、bridge WS 使用同一解析。
 - **部署清单**：Helm 与 `docker-compose.cluster.yml` 已设 `OCTOP_HA=1` 与探针；compose 自带本地 volume 仅用于控制面演练降级，真实 HA 需共享/可迁移 workspace backend。
 
@@ -66,6 +70,7 @@
 - readiness 语义为 `current >= expected`：迁移只加列/加表（向后兼容）时，旧副本在共享库已升级后仍保持 ready，可与新副本短暂共存。
 - 不兼容迁移（删列/改语义）必须拆成 expand/contract 多阶段发布或在发布说明中安排停机；不要依赖 readiness 阻止旧代码读取新 schema。
 - 升级前先备份；回滚需使用兼容旧版本的 schema（向后兼容迁移）。
+- HA 下 `PUT /api/admin/app-config`（含 `/raw`）与 `PUT /api/admin/backup/auto` 返回 409，避免把共享配置只写到单个副本的本地 `config.json`；共享配置走 Helm/部署配置，备份走共享远端目标。
 
 ## 6. 演练
 
@@ -86,3 +91,17 @@ bash deploy/docker/ha-drill.sh down
 ## 7. 已知限制
 
 见 [consistency-contract.md](./consistency-contract.md) §2（不承诺严格 FIFO、coalesced expert 跨副本可能拆分、每副本全量专家、配额槽位崩溃释放时延、本机文件/connector-cli/飞书去重、bridge 失租短时并存等）。
+
+## 8. HA 本地状态盘点
+
+| 本地路径 / 状态 | HA 行为 | 归属 / 说明 |
+|---|---|---|
+| `config.json`（管理台 app-config） | HA 下 `PUT /api/admin/app-config` 返回 409 | 共享配置由 Helm/部署配置管理，不写单副本本地文件 |
+| `backups/` 与自动备份设置 | HA 下 `PUT /api/admin/backup/auto` 返回 409 | 备份使用共享远端目标 + 外部调度；数据库 PITR/备份由部署方负责 |
+| `feishu-dedup.sqlite` | 节点本地；readiness 告警提示 | 去重逻辑归 `octop-gateway`；跨副本共享需后续跨仓库迁移，切换后可能重复处理消息 |
+| `connector-cli/` 登录态 | 节点本地；readiness 告警提示 | 飞书用户令牌 / Agently 会话等仍在本机，故障切换后可能需要重新登录 |
+| `sessions/*.jsonl` 兜底 | HA 下禁用本地目录兜底 | 历史以共享 PostgreSQL checkpoint/投影或可迁移 workspace 为准 |
+| `plugins/`、`skill-packages/`、`knowledge/`、头像目录 | PG 模式下 DB/Blob 为源，本地目录为缓存/镜像 | 技能包在非宿主 workspace 会复制到 `skills/<slug>/...` |
+| `security/tool_guard/` 本地缓存 | 每次配置收敛从 DB 重写 | 规则文本以 `settings` 为源 |
+| 专家 workspace | 必须使用可迁移 backend；`OCTOP_HA_STRICT_WORKSPACE=1` 强制拒绝本地 | `local_shell`/`filesystem`/`docker` 默认仅告警 |
+| 日志、browser profile、终端/远程浏览器会话 | 节点本地 / 进程本地 | 长连接不跨副本迁移，故障后重连 |

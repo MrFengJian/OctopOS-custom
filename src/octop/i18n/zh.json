@@ -137,6 +137,7 @@
       "invalid_pending_id": "未找到审批 ID `{pending_id}`。可用 `/pending` 查看列表，或不带 ID 使用 `/approve` 批准最新一项。",
       "not_owner": "仅发起本轮对话的用户可以批准或拒绝。",
       "expired": "审批请求已过期，请重新发送消息后再试。",
+      "owner_elsewhere": "该审批由另一个实例处理中，请刷新后重试。",
       "approved_ack": "已批准，继续执行…",
       "rejected_ack": "已拒绝，继续处理…",
       "followup_pending": "仍有工具等待您的审批。",

@@ -261,7 +261,16 @@ async def prepare_dashboard_turn(
     turn: ChatTurnBody,
 ) -> PreparedDashboardTurn:
     """Validate MCP/skills, resolve thread, return data for gateway enqueue."""
+    if getattr(server, "is_draining", False) is True:
+        from fastapi import HTTPException  # noqa: PLC0415
+
+        raise HTTPException(status_code=503, detail="server draining for maintenance")
     row = require_agent_row(agent_id, user=user, as_user=None, server=server)
+    from octop.infra.agents.manager import AgentManager  # noqa: PLC0415
+
+    registry = server.app_runtime.agent_registry
+    if isinstance(registry, AgentManager):
+        await registry.ensure_agent_running(agent_id)
     default_model = (row.default_model or "").strip() or None
 
     mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=turn.mcp_servers)

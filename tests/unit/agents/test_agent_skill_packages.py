@@ -68,7 +68,7 @@ async def test_persist_skill_package_ids_hot_syncs_without_reload(
 
 
 @pytest.mark.asyncio
-async def test_persist_skill_package_ids_rejects_non_host_root_backend(
+async def test_persist_skill_package_ids_allows_non_host_backend(
     manager: AgentManager,
 ) -> None:
     agent_id = "AGENT01"
@@ -81,20 +81,56 @@ async def test_persist_skill_package_ids_rejects_non_host_root_backend(
     )
     manager._repos.skill_package_repo.create(id=package_id, name="Package", created_by="1")
 
-    with pytest.raises(OctopError) as exc_info:
-        await manager.persist_skill_package_ids(agent_id, [package_id])
+    await manager.persist_skill_package_ids(agent_id, [package_id])
 
-    assert exc_info.value.code is ErrorCode.SKILL_PACKAGE_BACKEND_UNSUPPORTED
+    assert manager.get_config(agent_id)["skill_package_ids"] == [package_id]
 
 
-def test_assert_backend_supports_skill_packages_rejects_non_host_root(
+@pytest.mark.asyncio
+async def test_persist_skill_package_ids_copies_into_remote_workspace(
     manager: AgentManager,
 ) -> None:
-    with pytest.raises(OctopError) as exc_info:
-        manager.assert_backend_supports_skill_packages(
-            {"type": "local_shell", "root_dir": "/tmp/octop", "virtual_mode": True}
-        )
-    assert exc_info.value.code is ErrorCode.SKILL_PACKAGE_BACKEND_UNSUPPORTED
+    from unittest.mock import MagicMock
+
+    agent_id = "AGENT01"
+    package_id = "PACK01"
+    manager._repos.agent_repo.create(
+        agent_id=agent_id,
+        user_id=None,
+        name="agent",
+        config_json='{"backend":{"type":"local_shell","root_dir":"/tmp/octop","virtual_mode":true}}',
+    )
+    manager._repos.skill_package_repo.create(id=package_id, name="Package", created_by="1")
+    skill_dir = manager.paths.skill_packages_dir / package_id / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# demo", encoding="utf-8")
+
+    uploads: list[tuple[str, bytes]] = []
+
+    class _Workspace:
+        def exists(self, path: str) -> bool:
+            return False
+
+        async def aupload_many(self, pairs: list[tuple[str, bytes]]) -> None:
+            uploads.extend(pairs)
+
+    fake_agent = MagicMock()
+    fake_agent.workspace = _Workspace()
+    fake_hm = MagicMock()
+    fake_hm.get_agent.return_value = MagicMock(agent=fake_agent)
+    manager._harness_manager = fake_hm
+
+    await manager.persist_skill_package_ids(agent_id, [package_id])
+
+    assert uploads == [("skills/demo/SKILL.md", b"# demo")]
+
+
+def test_assert_backend_supports_skill_packages_accepts_non_host_root(
+    manager: AgentManager,
+) -> None:
+    manager.assert_backend_supports_skill_packages(
+        {"type": "postgres", "dsn": "postgresql://example/db"}
+    )
 
 
 def test_assert_backend_supports_skill_packages_accepts_host_root(

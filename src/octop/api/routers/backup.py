@@ -387,6 +387,18 @@ async def put_auto_backup_settings(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Persist auto-backup settings and reschedule the in-process system job."""
+    from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+    if ha_enabled():
+        from fastapi import HTTPException  # noqa: PLC0415
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "HA mode rejects node-local automatic backup settings; "
+                "use a shared remote backup destination and external scheduling"
+            ),
+        )
     backup = backup_config_from_payload(body.model_dump())
     _assert_remote_backend_resolvable(server, backup)
     update_server_backup_config(server, backup)

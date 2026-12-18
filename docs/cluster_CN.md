@@ -345,8 +345,10 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 
 - chart 自带的数据库没有自动故障转移，也没有定时备份。
 - 实时对话不会自动换到另一台。入口如果没有按 cookie 固定，一次会话可能被分到两台，页面输出会中断。
-- 专家没有单独的租约，每台都会加载已启用的专家。
-- 飞书去重文件在持有通道的那台本地。`connector-cli` 里的登录状态也在本机；飞书用户令牌和 Agently 会话还没有写进数据库。
+- 专家没有单独的租约，每台都会加载已启用的专家；同一专家的不同 thread 在 HA 下通过 `agent_turn:{agent_id}` 租约串行执行，不会同时写同一 workspace。
+- 飞书去重文件在持有通道的那台本地。`connector-cli` 里的登录状态也在本机；飞书用户令牌和 Agently 会话还没有写进数据库。HA 的 readiness 告警会提示这些单机状态。
+- HITL 审批卡片在 owner 副本失联或租约到期后会收敛为 `interrupted`/`expired`，对应定时任务等待记录标为失败；非 owner 副本审批返回冲突/过期提示。
+- 维护模式可通过 `POST /api/admin/maintenance` 让本副本 readiness 返回 503 并拒绝新聊天 turn；HA 下管理台写入本副本 `config.json`/自动备份设置会被拒绝。
 - 已有的 SQLite 数据不会自动迁入 PostgreSQL。
 - Chart 不提供 HorizontalPodAutoscaler，副本数在 values 里手写。
 

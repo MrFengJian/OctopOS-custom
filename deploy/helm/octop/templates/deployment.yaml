@@ -125,6 +125,13 @@ spec:
                   key: workspace-backup
                   optional: true
             {{- end }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - "touch /data/.octop/.maintenance 2>/dev/null || true; sleep 10"
           startupProbe:
             httpGet:
               path: /api/health/ready

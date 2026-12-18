@@ -78,6 +78,7 @@ class AgentRow:
     kind: str = "expert"
     autonomy_enabled: int = 0
     external_sharing_policy: str = "{}"
+    desired_state: str | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> AgentRow:
@@ -97,6 +98,11 @@ class AgentRow:
         except (KeyError, IndexError, TypeError, ValueError):
             # Databases that predate the autonomy column must still load.
             autonomy_enabled = 0
+        try:
+            desired_raw = r["desired_state"]
+        except (KeyError, IndexError):
+            desired_raw = None
+        desired_state = str(desired_raw) if desired_raw else None
         return cls(
             id=r["id"],
             agent_id=r["agent_id"],
@@ -126,6 +132,26 @@ class AgentRow:
             kind=kind,
             autonomy_enabled=autonomy_enabled,
             external_sharing_policy=_opt_str(r, "external_sharing_policy") or "{}",
+            desired_state=desired_state,
+        )
+
+
+@dataclass(frozen=True)
+class AgentInstanceStateRow:
+    agent_id: str
+    instance_id: str
+    state: str
+    last_error: str | None
+    updated_at: int
+
+    @classmethod
+    def from_row(cls, r: DbRow) -> AgentInstanceStateRow:
+        return cls(
+            agent_id=str(r["agent_id"]),
+            instance_id=str(r["instance_id"]),
+            state=str(r["state"]),
+            last_error=_opt_str(r, "last_error"),
+            updated_at=_unix_ts(r["updated_at"]),
         )
 
 
@@ -283,11 +309,77 @@ class AgentRepo:
         return map_rows(rows, AgentRow)
 
     def set_state(self, agent_id: str, state: str, *, error: str | None = None) -> None:
+        desired = state if state in ("running", "stopped") else None
+        with self._db.transaction() as conn:
+            if desired is not None:
+                conn.execute(
+                    "UPDATE agents SET last_state = ?, last_error = ?, desired_state = ?, "
+                    "updated_at = ? WHERE agent_id = ?",
+                    (state, error, desired, now_ts(), agent_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE agents SET last_state = ?, last_error = ?, updated_at = ? "
+                    "WHERE agent_id = ?",
+                    (state, error, now_ts(), agent_id),
+                )
+
+    def set_desired_state(self, agent_id: str, state: str) -> None:
+        """Persist the shared desired runtime state (``running`` or ``stopped``)."""
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE agents SET last_state = ?, last_error = ?, updated_at = ? "
-                "WHERE agent_id = ?",
-                (state, error, now_ts(), agent_id),
+                "UPDATE agents SET desired_state = ?, updated_at = ? WHERE agent_id = ?",
+                (state, now_ts(), agent_id),
+            )
+
+    def set_instance_state(
+        self,
+        agent_id: str,
+        instance_id: str,
+        state: str,
+        *,
+        error: str | None = None,
+    ) -> None:
+        """Record one replica's runtime state for an agent."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO agent_instance_state"
+                "(agent_id, instance_id, state, last_error, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(agent_id, instance_id) DO UPDATE SET "
+                "state = excluded.state, last_error = excluded.last_error, "
+                "updated_at = excluded.updated_at",
+                (agent_id, instance_id, state, error, now_ts()),
+            )
+
+    def get_instance_state(self, agent_id: str, instance_id: str) -> AgentInstanceStateRow | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_instance_state WHERE agent_id = ? AND instance_id = ?",
+                (agent_id, instance_id),
+            ).fetchone()
+        return AgentInstanceStateRow.from_row(row) if row else None
+
+    def list_instance_states(self, instance_id: str) -> dict[str, AgentInstanceStateRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM agent_instance_state WHERE instance_id = ? ORDER BY agent_id",
+                (instance_id,),
+            ).fetchall()
+        return {str(row["agent_id"]): AgentInstanceStateRow.from_row(row) for row in rows}
+
+    def clear_instance_state(self, agent_id: str, instance_id: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "DELETE FROM agent_instance_state WHERE agent_id = ? AND instance_id = ?",
+                (agent_id, instance_id),
+            )
+
+    def clear_instance_states_for_agent(self, agent_id: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "DELETE FROM agent_instance_state WHERE agent_id = ?",
+                (agent_id,),
             )
 
     def update_config(
@@ -343,4 +435,5 @@ class AgentRepo:
         with self._db.transaction() as conn:
             # No foreign key. Thread and usage rows cascade from ``agents``.
             conn.execute("DELETE FROM care_push_records WHERE agent_id = ?", (agent_id,))
+            conn.execute("DELETE FROM agent_instance_state WHERE agent_id = ?", (agent_id,))
             conn.execute("DELETE FROM agents WHERE agent_id = ?", (agent_id,))

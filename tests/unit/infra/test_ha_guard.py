@@ -340,3 +340,37 @@ def test_agent_workspace_backend_guard_respects_strict_mode(
         assert_agent_workspace_backend_allowed(None, label="agent test")
     assert exc.value.code is ErrorCode.WORKSPACE_BACKEND_NOT_MIGRATABLE
     assert "local_shell" in exc.value.message
+
+
+def test_ha_checker_warns_about_node_local_feishu_and_cli_connector_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.ha import HAConfigChecker
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+
+    services = SimpleNamespace(
+        db=SimpleNamespace(dialect="postgresql"),
+        agent_repo=SimpleNamespace(list_all=lambda include_disabled=False: []),
+        storage_backend_repo=None,
+        channel_repo=SimpleNamespace(
+            list_all=lambda include_disabled=False: [
+                SimpleNamespace(channel_id="ch-feishu", kind="feishu", enabled=1)
+            ]
+        ),
+        connector_repo=SimpleNamespace(
+            list_all=lambda: [
+                SimpleNamespace(instance_id="conn-cli", kind="feishu-cli"),
+            ]
+        ),
+    )
+    checker = HAConfigChecker(
+        config=OctopConfig(),
+        services=services,
+        instance_id="inst-a",
+        version="1.0.0",
+    )
+    report = checker.validate(probe=False, strict=True)
+    joined = " ".join(report.warnings)
+    assert "feishu-dedup.sqlite" in joined
+    assert "connector-cli" in joined

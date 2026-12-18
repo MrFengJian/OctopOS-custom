@@ -419,8 +419,13 @@ class OctopServer:
         self._presence_task: asyncio.Task[None] | None = None
         self._proactive_reconcile_task: asyncio.Task[None] | None = None
         self._bridge_resume_task: asyncio.Task[None] | None = None
+        self._runtime_reconcile_task: asyncio.Task[None] | None = None
+        self._hitl_reap_task: asyncio.Task[None] | None = None
+        self.runtime_reconciler: Any = None
         self.metrics_reporter: MetricsReporter | None = None
         self.ha_checker: HAConfigChecker | None = None
+        self._draining = False
+        self._draining_reason = ""
         self._serve_background = True
         self._started_extensions: tuple[str, ...] = ()
         self._sso_service: SsoService | None = None
@@ -432,6 +437,21 @@ class OctopServer:
     @property
     def user_manager(self) -> UserManager | None:
         return self.app_runtime.user_manager if self.app_runtime else None
+
+    @property
+    def is_draining(self) -> bool:
+        return bool(self._draining)
+
+    def set_draining(self, enabled: bool, *, reason: str = "") -> None:
+        """Toggle maintenance (drain) mode; readiness returns 503 while draining."""
+        self._draining = bool(enabled)
+        self._draining_reason = reason.strip() if enabled else ""
+        logger.info(
+            "maintenance mode enabled=%s instance=%s reason=%s",
+            self._draining,
+            self.instance_id,
+            self._draining_reason,
+        )
 
     @property
     def sso_service(self) -> SsoService:
@@ -680,6 +700,7 @@ class OctopServer:
             config=config,
             expert_catalog=self.expert_catalog,
             plugin_manager=self.plugin_manager,
+            instance_id=self.instance_id,
         )
 
         from octop.infra.history.retire_v2 import migrate_history_v2  # noqa: PLC0415
@@ -1063,6 +1084,31 @@ class OctopServer:
             self._bridge_resume_task = asyncio.create_task(
                 self._bridge_resume_loop(), name="bridge-auto-resume"
             )
+        if self.app_runtime is not None and self.services is not None:
+            from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+            if ha_enabled():
+                if self.runtime_reconciler is None:
+                    from octop.infra.agents.runtime_sync import (
+                        RuntimeConfigReconciler,  # noqa: PLC0415
+                    )
+
+                    self.runtime_reconciler = RuntimeConfigReconciler(
+                        manager=self.app_runtime.agent_registry,
+                        db=self.services.db,
+                        plugin_manager=self.plugin_manager,
+                        refresh_plugin_channels=self.refresh_plugin_channels,
+                    )
+                if self._runtime_reconcile_task is None or self._runtime_reconcile_task.done():
+                    self._runtime_reconcile_task = asyncio.create_task(
+                        self.runtime_reconciler.run_forever(),
+                        name="runtime-config-reconcile",
+                    )
+                if self._hitl_reap_task is None or self._hitl_reap_task.done():
+                    self._hitl_reap_task = asyncio.create_task(
+                        self._hitl_reap_loop(),
+                        name="hitl-orphan-reap",
+                    )
         if (
             self.services is not None
             and self.services.db.dialect == "postgresql"
@@ -1088,10 +1134,14 @@ class OctopServer:
             self._presence_task,
             self._proactive_reconcile_task,
             self._bridge_resume_task,
+            self._runtime_reconcile_task,
+            self._hitl_reap_task,
         ]
         self._presence_task = None
         self._proactive_reconcile_task = None
         self._bridge_resume_task = None
+        self._runtime_reconcile_task = None
+        self._hitl_reap_task = None
         for task in tasks:
             if task is not None:
                 task.cancel()
@@ -1102,6 +1152,7 @@ class OctopServer:
         reporter, self.metrics_reporter = self.metrics_reporter, None
         if reporter is not None:
             await reporter.stop()
+        self.runtime_reconciler = None
         self.ha_checker = None
         if self.services is not None:
             try:
@@ -1137,6 +1188,23 @@ class OctopServer:
                 raise
             except Exception:
                 logger.warning("proactive reconcile failed", exc_info=True)
+
+    async def _hitl_reap_loop(self) -> None:
+        from octop.infra.gateway.hitl.failover import (  # noqa: PLC0415
+            HITL_REAP_INTERVAL_SECONDS,
+            reap_orphaned_hitl,
+        )
+
+        while True:
+            try:
+                rt = self.app_runtime
+                if rt is not None and self.services is not None:
+                    await reap_orphaned_hitl(rt.gateway, self.services.repos)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("HITL orphan reap failed", exc_info=True)
+            await asyncio.sleep(HITL_REAP_INTERVAL_SECONDS)
 
     async def _bridge_resume_loop(self) -> None:
         while True:

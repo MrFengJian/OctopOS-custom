@@ -3219,6 +3219,41 @@ def _ensure_ha_instance_config_schema(db: DatabasePool) -> None:
     _ensure_column(db, "instance_presence", "timezone", "TEXT NOT NULL DEFAULT ''")
 
 
+def _ensure_agent_runtime_state_schema(db: DatabasePool) -> None:
+    """Create v61 per-replica agent state and HITL wait ownership fields."""
+    if not _table_exists(db, "agents"):
+        return
+    if "desired_state" not in _table_columns(db, "agents"):
+        _ensure_column(db, "agents", "desired_state", "TEXT NOT NULL DEFAULT 'running'")
+        with db.transaction() as conn:
+            conn.execute("UPDATE agents SET desired_state = 'stopped' WHERE last_state = 'stopped'")
+    with db.transaction() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS agent_instance_state (
+              agent_id    TEXT NOT NULL,
+              instance_id TEXT NOT NULL,
+              state       TEXT NOT NULL,
+              last_error  TEXT,
+              updated_at  INTEGER NOT NULL,
+              PRIMARY KEY (agent_id, instance_id)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_instance_state_instance "
+            "ON agent_instance_state(instance_id)"
+        )
+    if _table_exists(db, "hitl_pending"):
+        _ensure_column(db, "hitl_pending", "owner_instance_id", "TEXT")
+        _ensure_column(db, "hitl_pending", "lease_until", "INTEGER")
+        with db.transaction() as conn:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_hitl_pending_owner_lease "
+                "ON hitl_pending(status, lease_until)"
+            )
+
+
 def _ensure_cluster_metrics_schema(db: DatabasePool) -> None:
     """Create v59 cross-replica metric counters and instance snapshots."""
     value_type = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
@@ -4911,6 +4946,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     58: _ensure_app_budget_reservations_schema,
     59: _ensure_cluster_metrics_schema,
     60: _ensure_ha_instance_config_schema,
+    61: _ensure_agent_runtime_state_schema,
 }
 
 

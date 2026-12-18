@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -50,6 +51,13 @@ async def health_ready(request: Request) -> Any:
     server = getattr(request.app.state, "octop_server", None)
     if server is None or not getattr(server, "_started", False):
         return _not_ready("starting")
+    root = getattr(getattr(server, "paths", None), "root", None)
+    marker = Path(root) / ".maintenance" if root is not None else None
+    if getattr(server, "is_draining", False) is True or (marker is not None and marker.exists()):
+        detail = str(getattr(server, "_draining_reason", "") or "")
+        if not detail and marker is not None and marker.exists():
+            detail = "maintenance marker file present"
+        return _not_ready("draining", detail or "replica is draining for maintenance")
     if not server.database_bound or server.services is None or server.app_runtime is None:
         return _not_ready("database_not_bound")
 

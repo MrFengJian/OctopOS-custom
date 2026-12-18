@@ -29,9 +29,11 @@ def _db_roundtrip[F: Callable[..., Any]](method: F) -> F:
     return cast(F, wrapped)
 
 
-HitlPendingStatus = Literal["pending", "approved", "rejected", "expired"]
+HitlPendingStatus = Literal["pending", "approved", "rejected", "expired", "interrupted"]
 
 _DEFAULT_TTL_SECONDS = 30 * 60
+_OWNER_REMOTE = "remote_alive"
+_OWNER_DEAD = "dead"
 
 
 def _action_task_id(action_requests: list[dict[str, Any]]) -> str | None:
@@ -98,6 +100,8 @@ class HitlPendingRecord:
     resume_thread_id: str | None = None
     # Fork-only in-memory link to a team board task (not persisted upstream).
     task_id: str | None = None
+    owner_instance_id: str | None = None
+    lease_until: int | None = None
 
 
 @dataclass
@@ -108,8 +112,16 @@ class HitlPendingStore:
     _records: dict[str, HitlPendingRecord] = field(default_factory=dict)
     repo: HitlPendingRepo | None = None
     event_recorder: Any | None = None
+    instance_id: str | None = None
     _depth: int = 0
     _before: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+
+    def _owner_instance(self) -> str:
+        if self.instance_id:
+            return self.instance_id
+        from octop.infra.instance import get_instance_id  # noqa: PLC0415
+
+        return get_instance_id()
 
     def _row(self, record: HitlPendingRecord) -> HitlPendingRow:
         return HitlPendingRow(
@@ -127,6 +139,8 @@ class HitlPendingStore:
             resume_agent_id=record.resume_agent_id,
             resume_thread_id=record.resume_thread_id,
             created_at=record.created_at,
+            owner_instance_id=record.owner_instance_id,
+            lease_until=record.lease_until,
         )
 
     def _record(self, row: HitlPendingRow) -> HitlPendingRecord:
@@ -146,6 +160,8 @@ class HitlPendingStore:
             resume_agent_id=row.resume_agent_id,
             resume_thread_id=row.resume_thread_id,
             task_id=_action_task_id(row.action_requests),
+            owner_instance_id=row.owner_instance_id,
+            lease_until=row.lease_until,
         )
 
     def _snapshot(self) -> dict[str, tuple[Any, ...]]:
@@ -159,6 +175,8 @@ class HitlPendingStore:
                 record.thread_id,
                 record.agent_id,
                 record.session_key,
+                record.owner_instance_id,
+                record.lease_until,
                 json.dumps(record.action_requests, sort_keys=True, default=str),
             )
             for pending_id, record in self._records.items()
@@ -221,6 +239,8 @@ class HitlPendingStore:
                     existing.resume_agent_id = resume_agent_id
                 if resume_thread_id:
                     existing.resume_thread_id = resume_thread_id
+                existing.owner_instance_id = existing.owner_instance_id or self._owner_instance()
+                existing.lease_until = int(time.time() + self.ttl_seconds)
                 return existing
         for existing in list(self._records.values()):
             if not _same_pause_slot(
@@ -234,6 +254,7 @@ class HitlPendingStore:
         pending_id = secrets.token_hex(2)
         while pending_id in self._records:
             pending_id = secrets.token_hex(2)
+        created_at = time.time()
         record = HitlPendingRecord(
             pending_id=pending_id,
             thread_id=thread_id,
@@ -243,10 +264,12 @@ class HitlPendingStore:
             channel_type=channel_type,
             action_requests=list(action_requests),
             review_configs=list(review_configs) if review_configs else None,
-            created_at=time.time(),
+            created_at=created_at,
             resume_agent_id=resume_agent_id,
             resume_thread_id=resume_thread_id,
             task_id=_action_task_id(action_requests),
+            owner_instance_id=self._owner_instance(),
+            lease_until=int(created_at + self.ttl_seconds),
         )
         self._records[pending_id] = record
         return record
@@ -259,10 +282,16 @@ class HitlPendingStore:
             return None
         if record.status != "pending":
             return record
-        if time.time() - record.created_at > self.ttl_seconds:
+        if self._record_expired(record):
             record.status = "expired"
             return record
         return record
+
+    def _record_expired(self, record: HitlPendingRecord, *, now: float | None = None) -> bool:
+        current = time.time() if now is None else now
+        if record.lease_until is not None and current > record.lease_until:
+            return True
+        return current - record.created_at > self.ttl_seconds
 
     @_db_roundtrip
     def get_pending(
@@ -301,7 +330,7 @@ class HitlPendingStore:
                 continue
             if agent_id is not None and record.agent_id != agent_id:
                 continue
-            if time.time() - record.created_at > self.ttl_seconds:
+            if self._record_expired(record):
                 record.status = "expired"
                 continue
             if latest is None or record.created_at > latest.created_at:
@@ -370,7 +399,7 @@ class HitlPendingStore:
             return False
         if user_id is not None and record.user_id != user_id:
             return False
-        if time.time() - record.created_at > self.ttl_seconds:
+        if self._record_expired(record):
             record.status = "expired"
             return False
         return True
@@ -427,7 +456,7 @@ class HitlPendingStore:
                 continue
             if not any_user and record.user_id != user_id:
                 continue
-            if now - record.created_at > self.ttl_seconds:
+            if self._record_expired(record, now=now):
                 continue
             if record.agent_id == agent_id:
                 tid = (record.thread_id or "").strip()
@@ -447,7 +476,7 @@ class HitlPendingStore:
         for record in self._records.values():
             if record.status != "pending":
                 continue
-            if now - record.created_at > self.ttl_seconds:
+            if self._record_expired(record, now=now):
                 continue
             if record.agent_id == agent_id or record.resume_agent_id == agent_id:
                 return True
@@ -476,7 +505,7 @@ class HitlPendingStore:
     def mark_resolved(
         self,
         pending_id: str,
-        status: Literal["approved", "rejected", "expired"],
+        status: Literal["approved", "rejected", "expired", "interrupted"],
     ) -> None:
         record = self._records.get(pending_id)
         if record is not None:
@@ -520,12 +549,61 @@ class HitlPendingStore:
             return
         self._records = {row.pending_id: self._record(row) for row in self.repo.list_all()}
 
+    def owner_status(self, record: HitlPendingRecord) -> str:
+        """Classify the replica that created this pause: here/remote_alive/dead/unknown."""
+        owner = record.owner_instance_id
+        if not owner or owner == self._owner_instance():
+            return "here"
+        db = getattr(self.repo, "_db", None) if self.repo is not None else None
+        if db is None:
+            return "unknown"
+        try:
+            from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+            from octop.infra.instance import PRESENCE_TTL_SECONDS  # noqa: PLC0415
+
+            alive = HaStateRepo(db).presence_alive(owner, ttl_seconds=PRESENCE_TTL_SECONDS)
+        except Exception:
+            return "unknown"
+        return _OWNER_REMOTE if alive else _OWNER_DEAD
+
+    def owner_conflict(self, record: HitlPendingRecord) -> str | None:
+        """Return ``remote``/``interrupted``/``expired`` when this pause is not actionable here."""
+        if record.status != "pending":
+            if record.status == "interrupted":
+                return "interrupted"
+            return "expired"
+        if self._record_expired(record):
+            return "expired"
+        status = self.owner_status(record)
+        if status == _OWNER_DEAD:
+            return "interrupted"
+        if status == _OWNER_REMOTE:
+            return "remote"
+        return None
+
+    def reap_orphaned(
+        self,
+        *,
+        presence_ttl_seconds: int | None = None,
+    ) -> list[HitlPendingRow]:
+        """Expire pending cards whose owning replica is gone or whose lease expired."""
+        if self.repo is None:
+            return []
+        from octop.infra.instance import PRESENCE_TTL_SECONDS  # noqa: PLC0415
+
+        ttl = PRESENCE_TTL_SECONDS if presence_ttl_seconds is None else int(presence_ttl_seconds)
+        rows = self.repo.reap_orphaned(presence_ttl_seconds=ttl)
+        if rows:
+            self.load_persisted()
+        return rows
+
     def _gc(self) -> None:
         now = time.time()
         stale_ids: list[str] = []
         for pending_id, record in self._records.items():
             age = now - record.created_at
-            if record.status == "pending" and age > self.ttl_seconds:
+            expired = self._record_expired(record, now=now)
+            if record.status == "pending" and expired:
                 record.status = "expired"
             if record.status != "pending" and age > self.ttl_seconds:
                 stale_ids.append(pending_id)

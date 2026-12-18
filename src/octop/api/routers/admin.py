@@ -209,3 +209,46 @@ async def metrics_instances(
         local_instance_id=server.instance_id,
         ttl_seconds=ttl_seconds,
     )
+
+
+class MaintenanceModeBody(BaseModel):
+    enabled: bool = Field(description="True enters maintenance (drain) mode; false resumes.")
+    reason: str = Field(default="", description="Optional operator note recorded in the audit log.")
+
+
+@router.get("/maintenance", summary="Maintenance (drain) mode status")
+async def get_maintenance(
+    _: Any = Depends(require_permission("admin_console")),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Whether this replica is in maintenance mode and therefore not ready."""
+    return {
+        "enabled": bool(getattr(server, "is_draining", False)),
+        "reason": str(getattr(server, "_draining_reason", "") or ""),
+        "instance_id": server.instance_id,
+    }
+
+
+@router.post("/maintenance", summary="Enable or disable maintenance (drain) mode")
+async def set_maintenance(
+    body: MaintenanceModeBody,
+    _: Any = Depends(require_permission("admin_console")),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Drain one replica: readiness turns 503 and it rejects new chat turns."""
+    from octop.infra.db.repos.audit import ACTOR_ADMIN  # noqa: PLC0415
+
+    server.set_draining(body.enabled, reason=body.reason)
+    if server.services is not None and hasattr(server.services, "audit_repo"):
+        server.services.audit_repo.write(
+            actor=ACTOR_ADMIN,
+            action="admin.maintenance",
+            target=server.instance_id,
+            payload=f"enabled={bool(body.enabled)} reason={body.reason.strip()}",
+        )
+    return {
+        "ok": True,
+        "enabled": bool(getattr(server, "is_draining", False)),
+        "reason": str(getattr(server, "_draining_reason", "") or ""),
+        "instance_id": server.instance_id,
+    }
