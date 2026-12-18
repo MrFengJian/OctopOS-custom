@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,7 @@ from langchain_core.messages import AIMessage
 from octop.infra.apps.task_runner import AppTaskRunner
 from octop.infra.apps.task_types import TASK_TYPES, get_task_type, parse_output
 from octop.infra.apps.tasks import AppTaskService
+from octop.infra.db.repos.app_budget import AppBudgetRepo
 from octop.infra.db.repos.app_tasks import (
     TASK_CANCELLED,
     TASK_FAILED,
@@ -30,13 +32,16 @@ from tests.unit.apps.test_service import World, _create, world  # noqa: F401
 
 
 class _FakeModel:
-    def __init__(self, text: str, *, delay: float = 0.0) -> None:
+    def __init__(self, text: str, *, delay: float = 0.0, on_call: Any = None) -> None:
         self.text = text
         self.delay = delay
+        self.on_call = on_call
         self.calls: list[object] = []
 
     async def ainvoke(self, messages: object) -> AIMessage:
         self.calls.append(messages)
+        if self.on_call is not None:
+            self.on_call()
         if self.delay:
             await asyncio.sleep(self.delay)
         return AIMessage(
@@ -95,6 +100,7 @@ def _task_service(
     *,
     task_repo: AppTaskRepo | None = None,
     usage_repo: UsageRepo | None = None,
+    app_budget_repo: AppBudgetRepo | None = None,
 ) -> tuple[AppTaskService, AppTaskRepo]:
     repo = task_repo or AppTaskRepo(w.db)
     service = AppTaskService(
@@ -105,6 +111,7 @@ def _task_service(
         usage_repo=usage_repo,
         policy_repo=UserPolicyRepo(w.db),
         audit_repo=w.audit_repo,
+        app_budget_repo=app_budget_repo or AppBudgetRepo(w.db),
         clock=lambda: 1000,
     )
     return service, repo
@@ -394,6 +401,88 @@ async def test_daily_app_budget_blocks_new_tasks(
             row_id=data_row.row_id,  # type: ignore[attr-defined]
         )
     assert exc.value.code is ErrorCode.APP_BUSY
+
+
+async def test_task_execution_reserves_and_settles_daily_budget(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row, data_row = await _app_with_row(world)
+    monkeypatch.setattr("octop.infra.apps.tasks.MAX_APP_TASK_TOKENS_PER_DAY", 1000)
+    budget = AppBudgetRepo(world.db)
+    observed: dict[str, int] = {}
+    model = _FakeModel(
+        '{"summary": "x"}',
+        on_call=lambda: observed.setdefault("reserved", budget.reserved_tokens(row.app_id)),
+    )
+    service, _task_repo = _task_service(world, model, usage_repo=UsageRepo(world.db))
+    task = await service.create(
+        row,  # type: ignore[arg-type]
+        user_id=world.alice_id,
+        task_type="summarize_row",
+        row_id=data_row.row_id,  # type: ignore[attr-defined]
+    )
+    result = await service.execute(task)
+    assert result.result == {"summary": "x"}
+    assert observed["reserved"] == 800
+    assert budget.reserved_tokens(row.app_id) == 0
+    usage = UsageRepo(world.db)
+    now = int(time.time())
+    assert usage.tokens_for_app_since(row.app_id, now - 86_400) == 18
+
+
+async def test_task_execution_rejects_when_remaining_budget_below_hold(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row, data_row = await _app_with_row(world)
+    monkeypatch.setattr("octop.infra.apps.tasks.MAX_APP_TASK_TOKENS_PER_DAY", 1000)
+    UsageRepo(world.db).record(
+        agent_id=world.agent_id,
+        user_id=world.alice_id,
+        app_id=row.app_id,
+        input_tokens=300,
+        output_tokens=0,
+        source="app_task",
+    )
+    model = _FakeModel('{"summary": "x"}')
+    service, _task_repo = _task_service(world, model)
+    task = await service.create(
+        row,  # type: ignore[arg-type]
+        user_id=world.alice_id,
+        task_type="summarize_row",
+        row_id=data_row.row_id,  # type: ignore[attr-defined]
+    )
+    with pytest.raises(OctopError) as exc:
+        await service.execute(task)
+    assert exc.value.code is ErrorCode.APP_BUSY
+    assert exc.value.details == {"used": 300, "budget": 1000, "reserved": 0}
+    assert model.calls == []
+    assert AppBudgetRepo(world.db).reserved_tokens(row.app_id) == 0
+
+
+async def test_task_execution_releases_daily_budget_on_failure(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row, data_row = await _app_with_row(world)
+    monkeypatch.setattr("octop.infra.apps.tasks.MAX_APP_TASK_TOKENS_PER_DAY", 1000)
+
+    class _FailingModel:
+        async def ainvoke(self, messages: object) -> AIMessage:
+            raise RuntimeError("model failed")
+
+    service, _task_repo = _task_service(world, _FailingModel())  # type: ignore[arg-type]
+    task = await service.create(
+        row,  # type: ignore[arg-type]
+        user_id=world.alice_id,
+        task_type="summarize_row",
+        row_id=data_row.row_id,  # type: ignore[attr-defined]
+    )
+    with pytest.raises(RuntimeError):
+        await service.execute(task)
+    assert AppBudgetRepo(world.db).reserved_tokens(row.app_id) == 0
+    assert UsageRepo(world.db).tokens_for_app_since(row.app_id, 0) == 0
 
 
 async def test_task_rejects_free_form_input(world: World) -> None:  # noqa: F811

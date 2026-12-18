@@ -1277,6 +1277,7 @@ def _task_service(server: OctopServer) -> AppTaskService:
         audit_repo=server.services.audit_repo,
         quota_repo=server.services.repos.quota_repo,
         token_quota_repo=server.services.repos.token_quota_repo,
+        app_budget_repo=server.services.repos.app_budget_repo,
     )
 
 

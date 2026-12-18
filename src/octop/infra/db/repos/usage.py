@@ -226,8 +226,9 @@ class UsageRepo:
         task_id: str = "",
         ts: int | None = None,
         reservation_id: str | None = None,
+        app_reservation_id: str | None = None,
     ) -> int:
-        """Append one usage row, settling an optional quota reservation atomically."""
+        """Append one usage row, settling optional quota reservations atomically."""
         with self._db.transaction() as conn:
             row_id = insert_returning_id(
                 conn,
@@ -268,6 +269,11 @@ class UsageRepo:
                 conn.execute(
                     "DELETE FROM usage_reservations WHERE reservation_id = ? AND user_id = ?",
                     (reservation_id, int(user_id)),
+                )
+            if app_reservation_id:
+                conn.execute(
+                    "DELETE FROM app_budget_reservations WHERE reservation_id = ? AND app_id = ?",
+                    (app_reservation_id, app_id),
                 )
         return row_id
 

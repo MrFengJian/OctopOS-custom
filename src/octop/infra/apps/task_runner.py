@@ -331,6 +331,7 @@ def build_task_service(
         audit_repo=services.repos.audit_repo,
         quota_repo=services.repos.quota_repo,
         token_quota_repo=services.repos.token_quota_repo,
+        app_budget_repo=services.repos.app_budget_repo,
     )
 
 

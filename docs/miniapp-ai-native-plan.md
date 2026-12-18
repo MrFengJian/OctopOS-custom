@@ -476,7 +476,7 @@ cron、主动专家、团队 autopilot、事件触发的 `app.agent_turn`、后�
 |---|---|---|
 | **P0 地基硬化** | ✅ | 调度必修 #2–#4；备份仅 owner/admin；能力覆盖测试（SDK 调用 ↔ 能力映射）；迁移 049 |
 | **P1a AI 运行时核心** | ✅ | `light_app_tasks`（050）；`summarize_row` Tier 1；任务 API/SDK（`runTask` / `getTask` / `cancelTask`）；`usage_log.app_id/task_id`（051）；任务审计、幂等、过期租约回收；任务写回合并原行，保留非目标列 |
-| **P1b 受限 Agent** | ✅ | `table_digest` Tier 2；只读 `query_rows` / `aggregate` 工具（per-table 重新鉴权、PII 脱敏、行 scope）；max rounds / tool calls；每应用每日 AI token 上限（200k，简单闸门，非预扣） |
+| **P1b 受限 Agent** | ✅ | `table_digest` Tier 2；只读 `query_rows` / `aggregate` 工具（per-table 重新鉴权、PII 脱敏、行 scope）；max rounds / tool calls；每应用每日 AI token 上限（200k，S1 已升级为执行前原子预扣） |
 | **P2a 任务 UI** | ✅ | 应用详情新增「AI 任务」页签：列表、状态、结果、取消、活动任务 3 秒轮询；i18n 双语 |
 | **P2b-1 创建入口** | ✅ | 4 个 Agent 任务工具（`app_run_task` / `app_get_task` / `app_list_tasks` / `app_cancel_task`）；`GET /apps/{id}/task-types`；数据页行操作「AI 任务」+ `RunTaskModal`（选类型/写列），创建后跳到任务页签 |
 | **P2b-2a 页面上传** | ✅ | `asset.write` 能力位；`octopApp.upload(file)` → 宿主桥 → `POST /assets?page=true`；PNG/JPEG/WebP/GIF，≤5MB；服务端魔数校验 + ACL + 能力位 |
@@ -513,4 +513,4 @@ cron、主动专家、团队 autopilot、事件触发的 `app.agent_turn`、后�
 
 **验证（P0 + P1a + P1b + P2）**：`make lint`、`make typecheck` 通过；`tests/unit/apps` 530 passed；`tests/unit/i18n` 82 passed；`tests/integration/test_apps_api.py` 80 passed（新增模板能力/`write_mode` 后模板与任务生命周期用例复验）；`RunTaskModal` 2 passed、`AppTasksPanel` 2 passed；`tsc -b`、ESLint 通过。Apps 页面前端全量 261/262，`DesktopChatWindow` 的 `matchMedia` 用例仍失败，待单独修复；完整 `make all` 仍待 CI/停服窗口补跑。
 
-**当前限制**：Tier 1 单次模型调用；Tier 2 是应用内只读工具循环，不是完整 owner expert；任务按单车道串行执行，超时（Tier 1 60s / Tier 2 120s）短于租约（300s），尚无心跳；每日 token 上限是 check-then-run，不是预扣；`TaskType.max_tokens` 目前只定义未传给模型，per-task token 上限未生效；任务结果写回使用行 CAS，冲突即失败，不自动重试。
+**当前限制**：Tier 1 单次模型调用；Tier 2 是应用内只读工具循环，不是完整 owner expert；任务按单车道串行执行，超时（Tier 1 60s / Tier 2 120s）短于租约（300s），尚无心跳；每日 token 上限已改为执行前按 `TaskType.max_tokens` 原子预扣（`app_budget_reservations`），完成后按实际 usage 结算；`TaskType.max_tokens` 仍未传给模型，per-task 实际输出上限未生效；任务结果写回使用行 CAS，冲突即失败，不自动重试。

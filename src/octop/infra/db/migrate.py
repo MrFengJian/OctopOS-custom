@@ -3213,6 +3213,29 @@ def _ensure_light_app_upload_sessions_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_app_budget_reservations_schema(db: DatabasePool) -> None:
+    """Create v58 per-app daily token-budget reservation table."""
+    with db.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_budget_reservations (
+              reservation_id TEXT PRIMARY KEY,
+              app_id         TEXT NOT NULL,
+              day_start      INTEGER NOT NULL,
+              tokens         INTEGER NOT NULL,
+              source         TEXT NOT NULL DEFAULT '',
+              task_id        TEXT NOT NULL DEFAULT '',
+              created_at     INTEGER NOT NULL,
+              expires_at     INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_app_budget_reservations_app_day "
+            "ON app_budget_reservations(app_id, day_start, expires_at)"
+        )
+
+
 def _ensure_usage_reservations_schema(db: DatabasePool) -> None:
     """Create v56 short-lived token quota reservation table."""
     with db.connect() as conn:
@@ -4848,6 +4871,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     55: _ensure_ha_realtime_schema,
     56: _ensure_usage_reservations_schema,
     57: _ensure_light_app_upload_sessions_schema,
+    58: _ensure_app_budget_reservations_schema,
 }
 
 

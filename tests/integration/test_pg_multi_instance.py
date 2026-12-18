@@ -557,3 +557,56 @@ def test_upload_session_chunks_are_serialized_across_replicas() -> None:
         assert upload_sessions.read_chunk(repo_b, session.upload_id, 1) == b"ccc"
         upload_sessions.discard_session(repo_b, session.upload_id)
         assert repo_a.get(session.upload_id) is None
+
+
+def test_app_budget_reservation_is_atomic_across_replicas() -> None:
+    from octop.infra.db.repos.app_budget import AppBudgetRepo
+    from octop.infra.db.repos.usage import UsageRepo
+    from octop.infra.errors import ErrorCode, OctopError
+
+    with _two_replicas("app_budget") as (first, second, _url):
+        app_id = f"app_{uuid.uuid4().hex[:8]}"
+        repo_a = AppBudgetRepo(first)
+        repo_b = AppBudgetRepo(second)
+        barrier = threading.Barrier(2)
+
+        def worker(repo: AppBudgetRepo, *, barrier: threading.Barrier = barrier) -> str:
+            barrier.wait(timeout=10)
+            try:
+                reservation = repo.reserve(
+                    app_id=app_id,
+                    tokens=600,
+                    budget=1000,
+                    source="test",
+                )
+                return reservation.reservation_id
+            except OctopError as exc:
+                assert exc.code is ErrorCode.APP_BUSY
+                return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            fut_a = workers.submit(worker, repo_a)
+            fut_b = workers.submit(worker, repo_b)
+            results = [fut_a.result(timeout=30), fut_b.result(timeout=30)]
+        assert results.count("rejected") == 1
+        winner = next(item for item in results if item != "rejected")
+        assert repo_a.reserved_tokens(app_id) == 600
+        assert repo_b.reserved_tokens(app_id) == 600
+
+        UsageRepo(first).record(
+            agent_id="agent_pg",
+            user_id=1,
+            app_id=app_id,
+            input_tokens=50,
+            output_tokens=0,
+            source="app_task",
+            app_reservation_id=winner,
+        )
+        assert repo_a.reserved_tokens(app_id) == 0
+        assert UsageRepo(second).tokens_for_app_since(app_id, 0) == 50
+        assert repo_b.release(winner) is False
+
+        remaining = repo_b.reserve(app_id=app_id, tokens=950, budget=1000, source="test")
+        assert repo_a.reserved_tokens(app_id) == 950
+        assert repo_a.release(remaining.reservation_id) is True
+        assert repo_b.reserved_tokens(app_id) == 0

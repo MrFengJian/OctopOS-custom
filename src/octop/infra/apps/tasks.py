@@ -21,11 +21,13 @@ from pydantic import BaseModel, Field
 
 from octop.infra.apps import access as app_access
 from octop.infra.apps import capabilities as app_capabilities
+from octop.infra.apps.budget import release_app_budget, reserve_app_budget
 from octop.infra.apps.limits import app_llm_slot
 from octop.infra.apps.model_access import resolve_app_model
 from octop.infra.apps.models import MAIN_TABLE_KEY, Schema
 from octop.infra.apps.service import AppRecord, AppService
 from octop.infra.apps.task_types import TaskType, build_prompt, get_task_type, parse_output
+from octop.infra.db.repos.app_budget import AppBudgetRepo
 from octop.infra.db.repos.app_tasks import AppTaskRepo, AppTaskRow
 from octop.infra.db.repos.quotas import QuotaRepo
 from octop.infra.db.repos.token_quota import TokenQuotaRepo
@@ -111,6 +113,7 @@ class AppTaskService:
         audit_repo: Any | None = None,
         quota_repo: QuotaRepo | None = None,
         token_quota_repo: TokenQuotaRepo | None = None,
+        app_budget_repo: AppBudgetRepo | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._app_service = app_service
@@ -122,6 +125,7 @@ class AppTaskService:
         self._audit_repo = audit_repo
         self._quota_repo = quota_repo
         self._token_quota_repo = token_quota_repo
+        self._app_budget_repo = app_budget_repo
         self._clock = clock or time.time
 
     # ----- create / read / cancel ----------------------------------------
@@ -288,14 +292,27 @@ class AppTaskService:
                 tokens=spec.max_tokens,
                 source="app_task",
             )
+            app_reservation = None
             try:
+                app_reservation = await reserve_app_budget(
+                    self._app_budget_repo,
+                    app_id=task.app_id,
+                    tokens=spec.max_tokens,
+                    budget=MAX_APP_TASK_TOKENS_PER_DAY,
+                    source="app_task",
+                    task_id=task.task_id,
+                )
                 return await self._execute(
                     task,
                     spec,
                     row=row,
                     reservation_id=reservation.reservation_id if reservation else None,
+                    app_reservation_id=(
+                        app_reservation.reservation_id if app_reservation else None
+                    ),
                 )
             finally:
+                await release_app_budget(self._app_budget_repo, app_reservation)
                 await release_token_quota(self._token_quota_repo, reservation)
 
     async def _execute(
@@ -305,6 +322,7 @@ class AppTaskService:
         *,
         row: AppRecord | None = None,
         reservation_id: str | None = None,
+        app_reservation_id: str | None = None,
     ) -> AppTaskResult:
         row = row or self._app_service.get(task.app_id)
         row_record = self._app_repo.get_data_row(task.app_id, task.row_id)
@@ -341,6 +359,7 @@ class AppTaskService:
             model_ref,
             usage,
             reservation_id=reservation_id,
+            app_reservation_id=app_reservation_id,
         )
         if task.cancel_requested:
             raise AppTaskCancelled(task.task_id)
@@ -688,6 +707,7 @@ class AppTaskService:
         usage: Mapping[str, Any],
         *,
         reservation_id: str | None = None,
+        app_reservation_id: str | None = None,
     ) -> None:
         if self._usage_repo is None:
             return
@@ -705,6 +725,8 @@ class AppTaskService:
             }
             if reservation_id:
                 kwargs["reservation_id"] = reservation_id
+            if app_reservation_id:
+                kwargs["app_reservation_id"] = app_reservation_id
             self._usage_repo.record(**kwargs)
         except Exception:
             logger.warning("failed to record app task usage", exc_info=True)

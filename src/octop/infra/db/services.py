@@ -16,6 +16,7 @@ from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_access import AppAccessRequestRepo
 from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo
 from octop.infra.db.repos.app_bindings import LightAppBindingRepo
+from octop.infra.db.repos.app_budget import AppBudgetRepo
 from octop.infra.db.repos.app_events import AppEventRepo
 from octop.infra.db.repos.app_ingress import LightAppIngressRepo
 from octop.infra.db.repos.app_join_codes import AppJoinCodeRepo
@@ -172,6 +173,7 @@ class RepoBundle:
     quota_repo: QuotaRepo
     realtime_frame_repo: RealtimeFrameRepo
     token_quota_repo: TokenQuotaRepo
+    app_budget_repo: AppBudgetRepo
     upload_session_repo: UploadSessionRepo
 
     @classmethod
@@ -254,6 +256,7 @@ class RepoBundle:
             quota_repo=QuotaRepo(db),
             realtime_frame_repo=RealtimeFrameRepo(db),
             token_quota_repo=TokenQuotaRepo(db),
+            app_budget_repo=AppBudgetRepo(db),
             upload_session_repo=UploadSessionRepo(db),
         )
 
@@ -547,6 +550,10 @@ class SharedServices:
     @property
     def token_quota_repo(self) -> TokenQuotaRepo:
         return self.repos.token_quota_repo
+
+    @property
+    def app_budget_repo(self) -> AppBudgetRepo:
+        return self.repos.app_budget_repo
 
     @property
     def upload_session_repo(self) -> UploadSessionRepo:
