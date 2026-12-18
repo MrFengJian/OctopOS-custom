@@ -49,6 +49,10 @@ from octop.infra.gateway.hitl.format import normalize_hitl_request
 from octop.infra.gateway.hitl.phrases import ApprovalUtterance, match_approval_utterance
 from octop.infra.gateway.hitl.store import HitlPendingRecord, HitlPendingStore
 from octop.infra.gateway.hitl.stream_compat import install_harness_hitl_compat
+from octop.infra.gateway.inbound_dedup import (
+    InboundDedupGuard,
+    iter_with_inbound_dedup,
+)
 from octop.infra.gateway.media.attachment_hints import (
     content_blocks_need_vision,
     inbound_attachments_from_parts,
@@ -395,6 +399,7 @@ class GlobalProcessor:
         trajectory_service: Any | None = None,
         history_archive: Any | None = None,
         team_coordinator: Any | None = None,
+        inbound_dedup: InboundDedupGuard | None = None,
     ) -> None:
         self._agent_manager = agent_manager
         self._thread_registry = thread_registry
@@ -405,6 +410,7 @@ class GlobalProcessor:
         self._channel_identity_repo = channel_identity_repo
         self._channel_bind_code_repo = channel_bind_code_repo
         self._channel_link_code_repo = channel_link_code_repo
+        self._inbound_dedup = inbound_dedup
         self._knowledge_services = (
             SimpleNamespace(
                 knowledge_repo=knowledge_repo,
@@ -531,6 +537,10 @@ class GlobalProcessor:
     def replace_care_push_repo(self, repo: Any) -> None:
         """Rebind proactive care reply tracking after a control-plane restore."""
         self._care_push_repo = repo
+
+    def replace_inbound_dedup(self, guard: InboundDedupGuard | None) -> None:
+        """Rebind the inbound idempotency guard after a control-plane restore."""
+        self._inbound_dedup = guard
 
     def _mark_care_replied(
         self,
@@ -1451,7 +1461,14 @@ class GlobalProcessor:
 
     async def __call__(self, msg: InboundMessage) -> AsyncIterator[MessageEvent]:
         try:
-            async for event in self._iter_call_events(msg):
+            async for event in iter_with_inbound_dedup(
+                getattr(self, "_inbound_dedup", None),
+                msg,
+                self._iter_call_events(msg),
+                is_completed=lambda event: event.type == MessageEventType.COMPLETED,
+                is_error=lambda event: event.type == MessageEventType.ERROR,
+                duplicate_event=lambda: MessageEvent.completed(),
+            ):
                 yield event
         finally:
             await release_pending_turn_quota()
@@ -1969,7 +1986,14 @@ class GlobalProcessor:
 
     async def iter_turn_chunks(self, msg: InboundMessage) -> AsyncIterator[dict[str, Any]]:
         try:
-            async for chunk in self._iter_turn_chunks(msg):
+            async for chunk in iter_with_inbound_dedup(
+                getattr(self, "_inbound_dedup", None),
+                msg,
+                self._iter_turn_chunks(msg),
+                is_completed=lambda chunk: isinstance(chunk, dict) and chunk.get("type") == "done",
+                is_error=lambda chunk: isinstance(chunk, dict) and chunk.get("type") == "error",
+                duplicate_event=lambda: {"type": "done"},
+            ):
                 yield chunk
         finally:
             await release_pending_turn_quota()

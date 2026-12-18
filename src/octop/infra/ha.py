@@ -481,11 +481,23 @@ class HAConfigChecker:
                 if str(getattr(row, "kind", "") or "").strip().lower() in {"feishu", "lark"}
             ]
             if feishu_ids:
-                warnings.append(
-                    "enabled Feishu channel(s) "
-                    + ", ".join(sorted(feishu_ids))
-                    + " use node-local feishu-dedup.sqlite; failover may duplicate messages"
+                from octop.infra.gateway.inbound_dedup import (  # noqa: PLC0415
+                    inbound_dedup_enabled,
                 )
+
+                if inbound_dedup_enabled():
+                    warnings.append(
+                        "enabled Feishu channel(s) "
+                        + ", ".join(sorted(feishu_ids))
+                        + " keep node-local feishu-dedup.sqlite as a local cache; "
+                        "cross-replica duplicates are covered by the inbound dedup ledger"
+                    )
+                else:
+                    warnings.append(
+                        "enabled Feishu channel(s) "
+                        + ", ".join(sorted(feishu_ids))
+                        + " use node-local feishu-dedup.sqlite; failover may duplicate messages"
+                    )
         connector_repo = _service_repo(self._services, "connector_repo")
         if connector_repo is not None:
             try:

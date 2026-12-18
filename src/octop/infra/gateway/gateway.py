@@ -175,6 +175,26 @@ class Gateway:
         )
         return self._thread_turn_leases
 
+    def _build_inbound_dedup_guard(self) -> Any | None:
+        """Create the control-plane inbound idempotency guard when enabled."""
+        from octop.infra.gateway.inbound_dedup import (  # noqa: PLC0415
+            InboundDedupGuard,
+            inbound_dedup_enabled,
+        )
+
+        if not inbound_dedup_enabled():
+            return None
+        db = getattr(self._repos, "db", None)
+        if db is None or getattr(db, "dialect", None) not in {"sqlite", "postgresql"}:
+            return None
+        from octop.infra.db.repos.inbound_dedup import InboundDedupRepo  # noqa: PLC0415
+
+        return InboundDedupGuard(
+            repo=InboundDedupRepo(db),
+            db=db,
+            instance_id=self._instance_id,
+        )
+
     def replace_repos(self, repos: RepoBundle) -> None:
         """Point channel/thread persistence at a rebound control-plane pool."""
         self._repos = repos
@@ -188,6 +208,7 @@ class Gateway:
         if self._processor is not None:
             self._processor.replace_thread_message_repo(repos.thread_message_repo)
             self._processor.replace_care_push_repo(repos.care_push_repo)
+            self._processor.replace_inbound_dedup(self._build_inbound_dedup_guard())
             self._processor.hitl_coordinator.session_policies.replace_repo(repos.thread_repo)
         if self._team_coordinator is not None:
             self._team_coordinator.replace_repos(repos)
@@ -433,6 +454,7 @@ class Gateway:
             hitl=HitlChannelCoordinator(store=HitlPendingStore(repo=self._repos.hitl_pending_repo)),
             trajectory_service=self._trajectory_service,
             team_coordinator=coordinator,
+            inbound_dedup=self._build_inbound_dedup_guard(),
         )
         hitl_store = getattr(self._processor.hitl_coordinator, "store", None)
         if hitl_store is not None:

@@ -3254,6 +3254,31 @@ def _ensure_agent_runtime_state_schema(db: DatabasePool) -> None:
             )
 
 
+def _ensure_channel_inbound_dedup_schema(db: DatabasePool) -> None:
+    """Create v62 cross-replica inbound message idempotency ledger."""
+    with db.transaction() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS channel_inbound_dedup (
+              channel_id        TEXT NOT NULL,
+              message_key       TEXT NOT NULL,
+              status            TEXT NOT NULL,
+              owner_instance_id TEXT,
+              owner_token       TEXT,
+              lease_until       INTEGER,
+              first_seen_at     INTEGER NOT NULL,
+              processed_at      INTEGER,
+              expires_at        INTEGER NOT NULL,
+              PRIMARY KEY (channel_id, message_key)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_channel_inbound_dedup_expires "
+            "ON channel_inbound_dedup(expires_at)"
+        )
+
+
 def _ensure_cluster_metrics_schema(db: DatabasePool) -> None:
     """Create v59 cross-replica metric counters and instance snapshots."""
     value_type = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
@@ -4947,6 +4972,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     59: _ensure_cluster_metrics_schema,
     60: _ensure_ha_instance_config_schema,
     61: _ensure_agent_runtime_state_schema,
+    62: _ensure_channel_inbound_dedup_schema,
 }
 
 

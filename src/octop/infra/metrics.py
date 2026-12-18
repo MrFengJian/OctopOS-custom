@@ -72,6 +72,10 @@ class Metrics:
     restore_errors_total: int = 0
     runtime_reconcile_total: int = 0
     runtime_reconcile_failures_total: int = 0
+    inbound_dedup_duplicate_total: int = 0
+    inbound_dedup_takeover_total: int = 0
+    inbound_dedup_missing_key_total: int = 0
+    inbound_dedup_lease_lost_total: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _pending_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
@@ -166,6 +170,10 @@ class Metrics:
                 "restore_errors_total": self.restore_errors_total,
                 "runtime_reconcile_total": self.runtime_reconcile_total,
                 "runtime_reconcile_failures_total": self.runtime_reconcile_failures_total,
+                "inbound_dedup_duplicate_total": self.inbound_dedup_duplicate_total,
+                "inbound_dedup_takeover_total": self.inbound_dedup_takeover_total,
+                "inbound_dedup_missing_key_total": self.inbound_dedup_missing_key_total,
+                "inbound_dedup_lease_lost_total": self.inbound_dedup_lease_lost_total,
             }
 
 

@@ -47,6 +47,7 @@
 - **行级租约**：cron、channel、app schedule、app task、external delivery、system job（`system_job_runs`）、proactive（`proactive_care_state`）、knowledge index/graph 与 bridge（`job_claims`）均在 DB 内抢占，使用 DB 时钟 + 条件 UPDATE。
 - **副本存活**：每副本每 15s 写 `instance_presence`，TTL 60s；优雅退出删除。team `member_reply` wait 记录 `owner_instance_id`，只回收失联 owner 的 wait。
 - **运行时配置收敛**：HA 下每副本每 5s 对 `agents` / `providers` / `settings` / `connectors` 的共享配置摘要对账，按差异 reload/start/stop 专家、同步 provider、应用安全策略/命令护栏/插件/连接器、重载记忆默认值；其他副本修改后无需重启即可生效。`agents.desired_state` 存共享期望启停，`agent_instance_state(agent_id, instance_id, state, last_error, updated_at)` 存每副本运行态，多副本不再互写 `agents.last_state`。
+- **跨副本入站幂等**：在 Octop `GlobalProcessor` 入口增加 `channel_inbound_dedup(channel_id, message_key)` 控制面账本（migration 062），不需要修改 `octop-gateway`。IM 消息进入 turn/slash/HITL 前先按平台消息 ID 原子认领；`processed` 24h 内重投递静默丢弃；`processing` 遇 owner 失联或 90s 租约过期可原子接管；失败/取消释放。飞书 `feishu-dedup.sqlite` 仍作为本节点快速预过滤，其他渠道的进程内去重也由该账本统一兜底（无稳定消息 ID 的消息跳过并计数）。
 - **MiniApp 并发**：同 app 短写事务用事务级 advisory lock 串行；长操作（source run）用会话级锁 `light_app_ops:{app_id}`（PG）；同 target delivery 单飞使用 `(target_type,target_id)` + 事务锁。
 - **全局配额与限流**：MiniApp LLM 并发槽、公开链接、外部服务调用、事件发送、CSP 上报及 webhook/订阅分钟限流使用 `quota_slots`（DB 时钟租约，90s TTL / 30s 续约）与 `quota_hits`（60s 滑动窗口），事务内按 key 串行；多副本合计不超过同一配额。
 - **跨副本 WS 广播**：用户级帧经 `realtime_frames` 短时中转；PG `LISTEN/NOTIFY` 只携带行 id 唤醒，发布事务按全局 advisory lock 串行以保证 id 提交顺序，各副本读表后转发本地 `WebSocketHub`，监听不可用时 3s 轮询兜底，行 120s 过期清理。线程级流式帧仍为副本本地。
@@ -98,7 +99,8 @@ bash deploy/docker/ha-drill.sh down
 |---|---|---|
 | `config.json`（管理台 app-config） | HA 下 `PUT /api/admin/app-config` 返回 409 | 共享配置由 Helm/部署配置管理，不写单副本本地文件 |
 | `backups/` 与自动备份设置 | HA 下 `PUT /api/admin/backup/auto` 返回 409 | 备份使用共享远端目标 + 外部调度；数据库 PITR/备份由部署方负责 |
-| `feishu-dedup.sqlite` | 节点本地；readiness 告警提示 | 去重逻辑归 `octop-gateway`；跨副本共享需后续跨仓库迁移，切换后可能重复处理消息 |
+| `feishu-dedup.sqlite` | 节点本地快速缓存；readiness 告警提示 | `octop-gateway` 飞书 adapter 的本地预过滤；跨副本重复由控制面 `channel_inbound_dedup` 统一兜底 |
+| 其他 IM 渠道进程内去重 | 由控制面 `channel_inbound_dedup` 跨副本兜底 | 要求平台消息 ID 可从 `InboundMessage.metadata` 提取；无稳定 ID 的消息跳过并计数 |
 | `connector-cli/` 登录态 | 节点本地；readiness 告警提示 | 飞书用户令牌 / Agently 会话等仍在本机，故障切换后可能需要重新登录 |
 | `sessions/*.jsonl` 兜底 | HA 下禁用本地目录兜底 | 历史以共享 PostgreSQL checkpoint/投影或可迁移 workspace 为准 |
 | `plugins/`、`skill-packages/`、`knowledge/`、头像目录 | PG 模式下 DB/Blob 为源，本地目录为缓存/镜像 | 技能包在非宿主 workspace 会复制到 `skills/<slug>/...` |
