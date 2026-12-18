@@ -20,11 +20,12 @@
 | 后台任务 | task/schedule/delivery/system job/cron/channel 租约到期后由其他副本接管（约 ≤90s，视租期）；同一槽位只执行一次 | DB 时钟租约 + 条件 UPDATE + 槽位去重 |
 | 并发槽位与分钟配额 | app LLM 并发槽/分钟预算、公开链接、外部服务调用、事件发送、CSP 上报按 key 全局合计不超限；被拒请求不占槽也不消耗分钟配额 | `quota_slots`（DB 时钟租约 90s，租期内 30s 续约，过期自动回收）+ `quota_hits`（60s 滑动窗口），同事务校验并在 PG 下按 key `pg_advisory_xact_lock` 串行 |
 | 外部事件限流 | webhook 入口与订阅 `max_per_minute` 多副本合计不超限 | `SlidingWindowLimiter` 落 `quota_hits`（按 scope/key 隔离） |
-| 跨副本用户级 WS 广播 | 连在任一副本的浏览器可收到其他副本通过 `ws_hub.push_to_user` 发出的用户级帧（通知、toast、任务/团队更新、HITL 提示、跨标签已读同步） | PG 下写入短时 `realtime_frames` 表并 `NOTIFY` 仅携带行 id 唤醒；各副本读表后转发本地 `WebSocketHub`；监听不可用时每 3s 轮询兜底；行保留 120s 后清理 |
+| 跨副本用户级 WS 广播 | 连在任一副本的浏览器可收到其他副本通过 `ws_hub.push_to_user` 发出的用户级帧（通知、toast、任务/团队更新、HITL 提示、跨标签已读同步） | PG 下写入短时 `realtime_frames` 表并 `NOTIFY` 仅携带行 id 唤醒；发布事务按全局 advisory lock 串行，保证自增 id 顺序与提交顺序一致；各副本读表后转发本地 `WebSocketHub`；监听不可用时每 3s 轮询兜底；行保留 120s 后清理 |
 | Thread turn 单飞 | 同一 thread 同时只允许一个活跃 turn（聊天 / Scheduled / Proactive / 外部事件）；其他副本返回 busy，不并发执行 | `job_claims` 行租约 `thread_turn:{thread_id}`，owner 含 `instance:turn-token`，DB 时钟 90s TTL / 30s 续约；失租取消本地流（best-effort fencing）；SQLite/PG 通用 |
-| Token 配额原子预扣 | 用户 lifetime `token_quota` 在模型调用前原子预留，多副本并发不超卖；调用结束按实际 usage 结算/释放 | `usage_reservations` 表 + 单事务校验 `used + reserved`（PG 按用户 advisory lock）；AgentManager 全部 harness 调用、MiniApp generate/assistant/task、Proactive 均预扣；`usage_log` 写入同事务删除预留，失败/取消释放，崩溃预留最多 600s 过期 |
+| Token 配额原子预扣 | 用户 lifetime `token_quota` 在模型调用前原子预留，多副本并发不超卖；调用结束按实际 usage 结算/释放 | `usage_reservations` 表 + 单事务校验 `used + reserved`（PG 按用户 advisory lock）；AgentManager 全部 harness 调用、MiniApp generate/assistant/task、Proactive 均预扣；turn 流完成且有 usage 时把预留交给后续 `usage_log` 写入同事务删除，无 usage、失败或取消直接释放，崩溃预留最多 600s 过期 |
 | MiniApp 每日任务预算原子预扣 | 同一 app 的 AI 任务在执行前按 `TaskType.max_tokens` 原子预留当日预算，多副本并发不超卖；完成后按实际 usage 结算，失败/超时/取消释放 | `app_budget_reservations` 表 + 单事务校验 `used + reserved`（`usage_log` 当日 app 用量 + 未过期预留；PG 按 app advisory lock）；`usage_log` 写入同事务删除预留，崩溃预留 600s 过期；创建任务仍保留当日用量预检，执行时预扣为最终闸门 |
 | 分片上传会话 | 同一 `upload_id` 的元数据与分片跨副本共享，任一副本可追加下一分片或完成上传；并发追加同一 index 仅一个成功 | `light_app_upload_sessions` / `light_app_upload_chunks`；追加与完成在单事务内校验 `next_index` / `received` / `size`，PG 按 `upload:{upload_id}` advisory lock 串行，SQLite 由 `BEGIN IMMEDIATE` 串行；完成/丢弃删除会话与分片，过期 1h 由 `cleanup_stale` 回收 |
+| 跨副本指标聚合 | `/api/admin/metrics` 返回集群计数器总量与 live gauge 最大值；`/api/admin/metrics/instances` 返回各 live 副本快照（instance_id / role / version / started_at / updated_at / metrics） | `METRICS.inc` 在内存累积 delta（热路径无 DB I/O）；PG 副本每 10s 将 delta 原子累加进 `metric_counters`、将 gauge 快照写 `instance_metrics`（60s TTL）；`agent_active` / `light_app_schedule_backlog` 取 live 副本最大值；计数器跨副本重启保持累计，SQLite 单实例保持本地快照 |
 | readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均 `>=` 本二进制期望版本时 200（低于期望 503；滚动升级期间旧副本可继续 serving 领先 schema，依赖迁移只加列/加表） | `health.py` |
 
 ## 2. 不承诺 / 已知限制
@@ -43,7 +44,7 @@
 - **MiniApp 每日预算预扣为估算值**：每个 AI 任务预扣 `TaskType.max_tokens`（默认 800），实际 `usage_log` 可略超预留；剩余可用预算小于该值时不启动执行（`APP_BUSY` 延期重试），失败/超时/取消释放预留，崩溃预留最多 600s 自动回收。创建任务时的当日用量检查仍为快速预检，最终额度以执行时预扣为准。
 - **线程级流式帧**：`push_to_thread` 的对话 token/轨迹流式帧仍为副本本地；turn 中断后刷新续聊。跨副本广播仅覆盖用户级帧（`push_to_user` / `notify_ws`）。`realtime_frames` 仅保留 120s，离线超过窗口的副本会漏掉广播帧，持久化通知/历史接口负责恢复。
 - **配额槽位释放时延**：并发槽位采用 90s 租约、30s 续约；持有进程崩溃后槽位最多约 90s 自动释放。单机/测试未注入 DB 配额仓时仍使用进程内窗口。
-- **仍按副本统计的指标**：`METRICS` 计数器、其余非 MiniApp 配额门控仍为进程内状态；跨副本告警/指标聚合不在本契约内。
+- **指标上报时延与丢失窗口**：跨副本计数器每 10s flush 一次，副本崩溃最多丢失一个 flush 周期内尚未落库的内存增量；gauge 只统计 60s 内成功上报的 live 副本（`agent_active` / 调度 backlog 取最大值），优雅退出立即删除本副本快照。SQLite 单实例的 `/api/admin/metrics` 仍返回进程内 `METRICS` 快照。
 - **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/OpenSandbox/TOS 等）；本地盘/emptyDir 不共享；本机 `connector-cli`、飞书去重文件、本地 sessions JSONL 仍为单机文件。
 - **bridge 出站连接**：同连接在集群中由 DB 租约单 owner 持有并续约；其他副本周期尝试接管，失租后的旧连接可能短时间并存（依赖对端容忍重连）。
 - **HA 下内置 ACME 与 setup wizard**：`OCTOP_HA=1` 明确禁用（报错）；使用外部 Ingress/终止 TLS，首次初始化用 `octop init` 或 `OCTOP_DEFAULT_PASSWORD`。

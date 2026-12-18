@@ -208,7 +208,7 @@
   <span class="brand-mark">HA</span>
   <span class="title">Octop HA 实现架构</span>
   <span class="spacer"></span>
-  <span class="meta">基线：<code>master @ 5d441637</code> · 2026-12-16 · 依据 ADR 004</span>
+  <span class="meta">基线：<code>feature/ha @ 19ca7ed5</code> · 2026-12-18 · 依据 ADR 004</span>
 </header>
 
 <div class="layout">
@@ -226,7 +226,7 @@
       <a href="#ops">9. 健康、安全与运维基线</a>
       <a href="#failover">10. 故障切换语义与 RTO/RPO</a>
       <a href="#storage">11. 存储边界与 HA 前置</a>
-      <a href="#roadmap">12. 已实现 vs 待硬化</a>
+      <a href="#roadmap">12. 工作项与实现状态</a>
       <a href="#boundaries">13. 边界与非目标</a>
       <a href="#index">14. 关键代码索引</a>
     </nav>
@@ -235,10 +235,10 @@
   <main>
     <div class="hero">
       <h1>Octop HA（多副本高可用）实现架构详解</h1>
-      <p class="sub">形态：多副本共享控制面（active-active）+ 资源级 DB 租约 + 入口 cookie 亲和。本文同时标注「已实现」与「待硬化（Phase 1/2）」两类状态。</p>
+      <p class="sub">形态：多副本共享控制面（active-active）+ 资源级 DB 租约 + 入口 cookie 亲和。本文标注各项能力的实现状态与已知边界。</p>
       <div class="chips">
-        <span class="chip done">已实现：共享 PG 控制面 / cron / IM 通道 / 凭据刷新 / app schedule / 迁移锁</span>
-        <span class="chip open">待硬化：MiniApp 并发、事件平面、live/ready、单例租约等（见 12 节）</span>
+        <span class="chip done">已实现：控制面硬化 / 配额与预扣 / 单例租约 / WS 广播 / Thread turn 单飞 / 上传会话 / live-ready / 迁移锁 / 跨副本指标聚合</span>
+        <span class="chip open">仍按需：Agent 归属与分片</span>
         <span class="chip">仅依赖 PostgreSQL，不引入 Redis</span>
       </div>
     </div>
@@ -356,7 +356,7 @@
         <li>对外一个地址（如 <code>https://octop.example.com</code>），浏览器、通道回调、CORS 都用它。</li>
         <li><strong>按 cookie 固定浏览器</strong>，不按来源 IP：所有流量经同一代理后，来源地址会相同，按 IP 会把所有人分到一台。</li>
         <li>WebSocket / 隧道超时设长（HAProxy <code>timeout tunnel 1h</code>；Ingress <code>proxy-read-timeout 3600</code>），否则对话流被断开。</li>
-        <li>LB 通过健康检查摘除故障副本（当前 Helm 三个 probe 仍共用 <code>/api/health</code>，见 WP2-1）。</li>
+        <li>LB 通过健康检查摘除故障副本（Helm 已切换到 <code>/api/health/ready</code> 与 <code>/api/health/live</code>，见 9 节）。</li>
       </ul>
 
       <h3>3.3 每副本自己的数据目录（不共享）</h3>
@@ -397,14 +397,14 @@
             <td><span class="status done">已完成</span> <code>_postgres_migration_lock</code>（<code>migrate.py:4920-4944</code>）：用独立 autocommit 连接执行 <code>pg_advisory_lock</code>（会话级锁），包住 <code>_run_migrations_locked</code>；锁内循环每次重新判断 <code>version &lt;= _current_version(db)</code>。SQLite 由 <code>BEGIN IMMEDIATE</code> 保证。提交 <code>c9a87bb9</code>，测试 <code>tests/unit/db/test_migrate_lock.py</code></td>
           </tr>
           <tr>
-            <td>fork 扩展迁移（025–052）</td>
+            <td>fork 扩展迁移（025–059）</td>
             <td><code>src/octop/infra/db/octopos_migrations/</code>，水位在 <code>_extension_schema('octopos')</code></td>
             <td><code>extension_migrations.py</code>：每个迁移事务内 <code>pg_advisory_xact_lock(_PG_LOCK_KEY)</code>，锁内重读水位再执行；<code>adopt_legacy_layout</code> 负责把旧库全局水位校准到命名空间</td>
           </tr>
         </tbody>
       </table>
       <div class="callout">
-        <strong>规则：</strong>新表/新列一律 <code>octopos_migrations/053_*.sql</code> + <code>.pg.sql</code> 成对文件（最新截至 052）；不改核心迁移编号。fork 数据库与上游核心迁移并存时，靠旧布局校准让上游编号继续推进。
+        <strong>规则：</strong>新表/新列一律 <code>octopos_migrations/053_*.sql</code> + <code>.pg.sql</code> 成对文件（当前已到 059）；不改核心迁移编号。fork 数据库与上游核心迁移并存时，靠旧布局校准让上游编号继续推进。
       </div>
     </section>
 
@@ -486,14 +486,14 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
           <tr>
             <td><strong>App AI 任务</strong><br><code>light_app_tasks</code></td>
             <td><code>status queued→running</code> 条件 UPDATE claim 返回 <code>lease_until</code>；<code>heartbeat</code>、<code>finish</code>（<code>WHERE status='running' AND lease_until=?</code>）、<code>recover_expired</code>（过期的 running 重新排队）</td>
-            <td>task runner 每 tick <code>recover_expired</code> → 对 queued 任务 claim（<code>lease_seconds=300</code>）；<strong>缺口</strong>：<code>task_runner</code> 目前不调用已有 <code>heartbeat</code>，AI 任务也未包 <code>app_llm_slot</code>（WP1-4）</td>
-            <td><span class="status open">部分：WP1-4</span></td>
+            <td>task runner 每 tick <code>recover_expired</code> → 对 queued 任务 claim（<code>lease_seconds=300</code>）→ 每 <code>RENEW_SECONDS</code> 心跳续约，失租取消本地执行；执行前占用 <code>app_llm_slot</code> 并发槽，<code>finish</code> 按 <code>lease_until</code> 围栏</td>
+            <td><span class="status done">已实现</span></td>
           </tr>
           <tr>
             <td><strong>外部事件投递</strong><br><code>external_deliveries</code></td>
             <td><code>status pending/failed → delivering</code> 条件 UPDATE 写 <code>lease_until</code>；<code>list_due</code> + <code>claim</code>（<code>repos/external_deliveries.py:127-150</code>）；<code>requeue_expired</code> 把过期 delivering 置回 failed</td>
-            <td>worker tick：<code>requeue_expired</code> → <code>list_due(20)</code> → claim → 并发执行。<code>LEASE_SECONDS=60</code>（worker 自带常量），expert turn 取 900s / coalesce+grace；poll source 租约 300s。<strong>缺口</strong>：<code>finish</code> 无 lease fencing；同 app 无跨副本串行（全局 <code>_app_sem</code> 仅限进程内并发）（WP1-7a）</td>
-            <td><span class="status open">部分：WP1-7</span></td>
+            <td>worker tick：<code>requeue_expired</code> → <code>list_due(20)</code> → 条件 claim → 心跳续约 → 并发执行。<code>LEASE_SECONDS=60</code>（worker 自带常量），expert turn 取 900s / coalesce+grace；poll source 租约 300s；<code>finish</code> 按 <code>lease_until</code> 围栏并丢弃失租结果；同 target 交付通过事务级 advisory lock 单飞（webhook 与 coalesced expert 例外）；手动 <code>run_source</code> 与调度共用会话级 <code>light_app_ops:{app_id}</code> 锁</td>
+            <td><span class="status done">已实现</span></td>
           </tr>
         </tbody>
       </table>
@@ -528,9 +528,9 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <tbody>
           <tr><td>用户级 WS 帧（notify_ws、dashboard_push、team.task.*、HITL 提示）</td><td>经 <code>realtime_frames</code> + PG <code>LISTEN/NOTIFY</code>（仅 id 唤醒）+ 3s 轮询兜底跨副本转发；120s 后过期</td><td><span class="status done">已实现</span></td></tr>
           <tr><td>对话流 token / 轨迹推送（chat ws）</td><td>只从处理请求的副本推送；换副本输出中断，刷新续聊（线程级帧不跨副本）</td><td><span class="status out">接受（HA-2）</span></td></tr>
-          <tr><td>metrics / 上传会话</td><td>分片上传会话已共享（<code>light_app_upload_sessions</code> / <code>light_app_upload_chunks</code>，<code>apps/upload_sessions.py</code>）；<code>METRICS</code> 计数器仍为每副本各自统计；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额 / 上传会话已实现</span> <span class="status plan">metrics Phase 3</span></td></tr>
-          <tr><td>proactive scheduler、team sweeper</td><td>每副本都会调度/扫描（无跨副本租约）</td><td><span class="status open">Phase 2 · WP2-5</span></td></tr>
-          <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td>内存态 / 进程内单例；多副本不等价</td><td><span class="status open">Phase 2 · WP2-4</span></td></tr>
+          <tr><td>metrics / 上传会话</td><td>分片上传会话已共享（<code>light_app_upload_sessions</code> / <code>light_app_upload_chunks</code>，<code>apps/upload_sessions.py</code>）；<code>METRICS</code> 计数器按增量累加到 <code>metric_counters</code>，gauge 快照写 <code>instance_metrics</code>（每 10s flush，60s TTL），<code>/api/admin/metrics</code> 聚合集群总量与 live gauge 最大值，<code>/api/admin/metrics/instances</code> 给出各副本明细（<code>metrics_cluster.py</code>、<code>repos/metrics.py</code>）；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额 / 上传会话 / 指标聚合已实现</span></td></tr>
+          <tr><td>proactive scheduler、team sweeper</td><td>proactive 用 <code>proactive_care_state</code> 槽位（<code>claim_care_slot</code>）按最小间隔单飞；team sweeper 作为 cron system job 通过 <code>system_job_runs</code> 槽位单飞；knowledge index/graph 与 bridge 使用 <code>job_claims</code> 租约；<code>member_reply</code> wait 只回收失联 owner</td><td><span class="status done">已实现</span></td></tr>
+          <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td><code>OCTOP_HA=1</code> 下明确禁用并报错；使用外部 Ingress/终止 TLS，首次初始化用 <code>octop init</code> 或 <code>OCTOP_DEFAULT_PASSWORD</code></td><td><span class="status done">已实现（HA 模式禁用）</span></td></tr>
           <tr><td>飞书去重库、connector-cli 登录态、sessions JSONL 兜底</td><td>本机文件，故障切换后有短窗口降级</td><td><span class="status out">接受（HA-2）</span></td></tr>
         </tbody>
       </table>
@@ -539,7 +539,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
     <!-- 7 -->
     <section class="card" id="consistency">
       <h2><span class="num">7</span>MiniApp 多实例一致性契约</h2>
-      <p class="lead">fork 的 MiniApp 数据面（<code>light_app_*</code>）在 PG 多副本下需要额外的并发正确性；下表中「已保证」可直接依赖，「待硬化」是 Phase 1 的工作。</p>
+      <p class="lead">fork 的 MiniApp 数据面（<code>light_app_*</code>）在 PG 多副本下的并发正确性契约；下表各项均已在当前实现中保证，完整表述与已知限制见 <code>docs/consistency-contract.md</code>。</p>
 
       <table>
         <thead><tr><th>场景</th><th>机制</th><th>状态</th></tr></thead>
@@ -550,17 +550,21 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
           <tr><td>外部事件去重</td><td><code>external_events</code> <code>ON CONFLICT</code> + 同事务写 deliveries（<code>repos/external_events.py:86-96</code>）</td><td><span class="status done">已保证</span></td></tr>
           <tr><td>Team 事件序号</td><td>per-team <code>pg_advisory_xact_lock</code> + 递增 seq（<code>repos/team_events.py:77-93</code>）</td><td><span class="status done">已保证</span></td></tr>
           <tr><td>扩展写操作幂等</td><td>唯一冲突捕获回查（<code>repos/app_service_operations.py:155-176</code>，<code>is_unique_violation</code>）</td><td><span class="status done">已保证</span></td></tr>
-          <tr><td>追加幂等（<code>client_request_id</code> / <code>source_id+source_key</code> / app inbox 事件）</td><td>当前是 SELECT-then-INSERT；PG 并发同 key 触发未捕获的唯一冲突 → 500。需改 <code>ON CONFLICT DO NOTHING</code> + 回查（复用 <code>is_unique_violation</code> 先例）</td><td><span class="status open">WP1-2</span></td></tr>
-          <tr><td>统计与限额</td><td><code>_adjust_table_stats</code> 读-改-写；<code>MAX_ROWS</code>/<code>MAX_CSV_BYTES</code> 先查后插；char/UTF-8 字节口径混用。需条件增量 UPDATE + 事务内占位 + 统一字节口径</td><td><span class="status open">WP1-3</span></td></tr>
-          <tr><td>结构变更 / 整表 replace</td><td><code>_APP_LOCKS</code> 只是进程内锁；<code>alter_schema</code> 的 <code>set_table_schema</code> + <code>rewrite_data_rows</code> 是两个事务。需 app 级 <code>pg_advisory_xact_lock</code> + 合并单事务 + <code>schema_version</code> CAS</td><td><span class="status open">WP1-5</span></td></tr>
-          <tr><td>状态机转移</td><td><code>_check_transition</code> 事务外预读；不传 <code>expectedVersion</code> 时并发可基于过期状态落库。需校验与写入同事务 + CAS</td><td><span class="status open">WP1-6</span></td></tr>
-          <tr><td>事件平面（顺序 / 收件箱 / 触发事件）</td><td>触发器事件行提交后另事务写（可丢）；收件箱 <code>id &gt; since</code> 游标会漏；delivery <code>finish</code> 无 fencing；同 app 无跨副本串行（<code>_app_sem</code> 为全局信号量）</td><td><span class="status open">WP1-7</span></td></tr>
-          <tr><td>App schedule / task claim</td><td>条件 UPDATE + lease + 心跳 + fenced finish（任务心跳待接，见 5.2）</td><td><span class="status done">已保证</span> <span class="status open">WP1-4</span></td></tr>
+          <tr><td>追加幂等（<code>client_request_id</code> / <code>source_id+source_key</code> / app inbox 事件）</td><td>唯一索引 + 事务内回查 + <code>ON CONFLICT DO NOTHING</code>（<code>repos/apps.py:558-577</code>、<code>repos/app_events.py:96</code>）</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>统计与限额</td><td>校验与写入同一事务；<code>row_count</code>/<code>data_bytes</code> 条件增量 UPDATE；字节统一按 UTF-8 计算</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>结构变更 / 整表 replace</td><td><code>light_app</code> 事务级 advisory lock + <code>schema_version</code> CAS + 单事务重写（<code>repos/apps.py:1479-1490</code>）</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>状态机转移</td><td>校验与写入同事务，服务层把已读版本透传给 repo CAS；更新/导入/upsert 均拒绝过期状态</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>事件平面（顺序 / 收件箱 / 触发事件）</td><td>行写入与 inbox 触发事件同事务；同 <code>(app_id,event_id)</code> 幂等；同 app 写事务持有 <code>light_app:{app_id}</code> 事务锁，<code>list_after(id &gt; since)</code> 不漏事件；delivery 租约 fencing + 同 target 单飞</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>App schedule / task claim</td><td>条件 UPDATE + lease + 心跳续约 + fenced finish（task runner 心跳已接，见 5.2）</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>并发槽位与分钟配额</td><td><code>quota_slots</code>（DB 时钟租约 90s / 30s 续约）+ <code>quota_hits</code>（60s 滑动窗口），事务内按 key 串行；被拒请求不占槽也不消耗分钟配额</td><td><span class="status done">已保证</span></td></tr>
+          <tr><td>Token 配额原子预扣</td><td><code>usage_reservations</code> + 单事务校验 <code>used + reserved</code>（PG 按用户 advisory lock）；失败/取消释放，崩溃预留 600s 过期</td><td><span class="status done">已实现</span></td></tr>
+          <tr><td>MiniApp 每日任务预算原子预扣</td><td><code>app_budget_reservations</code> + 单事务校验当日 <code>usage_log</code> + 未过期预留（PG 按 app advisory lock）；完成后随 <code>usage_log</code> 同事务结算，失败/超时释放，600s 过期回收</td><td><span class="status done">已实现</span></td></tr>
+          <tr><td>分片上传会话</td><td><code>light_app_upload_sessions</code> / <code>light_app_upload_chunks</code>；追加与完成在单事务内校验 <code>next_index</code>/<code>received</code>/<code>size</code>，PG 按 <code>upload:{upload_id}</code> advisory lock 串行，过期 1h 由 <code>cleanup_stale</code> 回收</td><td><span class="status done">已实现</span></td></tr>
         </tbody>
       </table>
 
       <div class="callout">
-        <strong>对客户可承诺：</strong>行级一致性（并发更新一个成功其余 409）、追加幂等（WP1-2 后）、事件至少一次 + 同 app 有序（WP1-7 后）、跨表/跨应用最终一致。<strong>不要承诺：</strong>多实例整体强一致、exactly-once、跨表 ACID、全双活 Agent、in-flight turn 不中断、CRDT 实时协同。
+        <strong>对客户可承诺：</strong>行级一致性（并发更新一个成功其余 409）、追加幂等、事件至少一次 + 同 app 有序、跨表/跨应用最终一致。<strong>不要承诺：</strong>多实例整体强一致、exactly-once、跨表 ACID、全双活 Agent、in-flight turn 不中断、CRDT 实时协同。
       </div>
     </section>
 
@@ -574,17 +578,17 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
           <tr><td>Cron manager</td><td>本地 APScheduler 挂全部启用 job（25s+抖动 reconcile 增删）；触发前 claim run 租约；邮件监听事件也先 claim</td><td>行租约（90s / 30s 续 / 25s 对账）</td></tr>
           <tr><td>Gateway 通道 reconcile</td><td>每 25s+抖动：对账已持有连接（token+generation 续约，失配断开）；未持有的 enabled 通道 claim 后注册</td><td>行租约 + generation</td></tr>
           <tr><td>App source scheduler</td><td>到期数据源调度：claim（300s）→ 执行 → heartbeat → finish（按 lease_until 围栏）</td><td>行租约</td></tr>
-          <tr><td>App task runner</td><td><code>recover_expired</code> → claim queued 任务 → 调 <code>AppTaskService.execute</code> → fenced finish</td><td>行租约（心跳待接 WP1-4）</td></tr>
-          <tr><td>External event worker</td><td>tick：<code>requeue_expired</code> → <code>list_due</code> → claim → 并发投递（app/team/expert/webhook）；定时 poll 数据源（poll 租约 300s）</td><td>行租约（fencing/顺序待补 WP1-7）</td></tr>
-          <tr><td>Proactive care scheduler</td><td>启动时对全部启用 agent <code>start_all</code> 建随机调度循环</td><td><span class="status open">无租约 · WP2-5</span>（每副本都会触发）</td></tr>
-          <tr><td>Team sweeper</td><td>通过 cron system job 周期 <code>run_once</code>，仅本地 <code>_running</code> 防重入</td><td><span class="status open">无租约 · WP2-5</span></td></tr>
+          <tr><td>App task runner</td><td><code>recover_expired</code> → claim queued 任务 → 调 <code>AppTaskService.execute</code> → fenced finish</td><td>行租约（300s / 30s 心跳续约，fenced finish；执行前占 <code>app_llm_slot</code>）</td></tr>
+          <tr><td>External event worker</td><td>tick：<code>requeue_expired</code> → <code>list_due</code> → claim → 并发投递（app/team/expert/webhook）；定时 poll 数据源（poll 租约 300s）</td><td>行租约（60s / expert 900s，心跳 + fenced finish；同 target 事务锁单飞，webhook 除外）</td></tr>
+          <tr><td>Proactive care scheduler</td><td>启动时对全部启用 agent <code>start_all</code> 建随机调度循环</td><td><code>proactive_care_state</code> 槽位（<code>claim_care_slot</code>）跨副本单飞</td></tr>
+          <tr><td>Team sweeper</td><td>通过 cron system job 周期 <code>run_once</code></td><td>cron system job + <code>system_job_runs</code> 槽位单飞；<code>member_reply</code> wait 只回收失联 owner</td></tr>
         </tbody>
       </table>
 
-      <h3>8.2 Worker 内部并发模型（现状）</h3>
+      <h3>8.2 Worker 内部并发模型</h3>
       <ul>
-        <li><code>EventWorker</code>：全局信号量 <code>_app_sem</code>（app 投递并发上限）、<code>_team_sem</code>、按 expert 的 <code>_expert_sems</code>（每 expert 1 并发）。<strong>这些只是进程内限流</strong>，不提供跨副本同 app 串行。</li>
-        <li>Phase 1 补法（WP1-7）：同 app 串行用行租约/条件 claim 实现（同 app 存在未过期 delivering 时不再领下一个）；<code>finish</code> 增加 lease 令牌围栏；手动 <code>run_source</code> 与调度共用 app 级锁。</li>
+        <li><code>EventWorker</code>：全局信号量 <code>_app_sem</code>（app 投递并发上限）、<code>_team_sem</code>、按 expert 的 <code>_expert_sems</code>（每 expert 1 并发）。这些是各副本的进程内并发上限；跨副本同 target 串行与 fencing 由 <code>external_deliveries</code> 条件 claim + 事务级 advisory lock + <code>lease_until</code> 校验提供。</li>
+        <li>已实现：同 target 同时最多一条 delivery 执行（webhook 与 coalesced expert 例外）；<code>finish</code> 校验 lease 令牌并丢弃失租结果；手动 <code>run_source</code> 与调度共用会话级 <code>light_app_ops:{app_id}</code> 锁，忙时返回 <code>APP_BUSY</code>。</li>
       </ul>
     </section>
 
@@ -596,28 +600,28 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <tbody>
           <tr>
             <td>健康接口</td>
-            <td><code>GET /api/health</code> 返回 <code>ok: true</code>、<code>started_at</code>、<code>db: server.database_bound</code>（<code>api/routers/health.py</code>）。Helm 的 <code>startupProbe</code>/<code>readinessProbe</code>/<code>livenessProbe</code> 共用它（<code>deployment.yaml:122-140</code>）</td>
-            <td><span class="status done">已实现</span>：拆 <code>/api/health/live</code>（无依赖恒 200）与 <code>/api/health/ready</code>（DB 已绑定 + core/fork schema <code>current &gt;= expected</code> + 运行时已 boot；否则 503）；Helm startup/readiness → <code>/ready</code>，liveness → <code>/live</code></td>
+            <td><code>GET /api/health/live</code>（不查 DB，恒 200）与 <code>GET /api/health/ready</code>（运行时已 boot、DB 可达、core/fork schema 均 <code>current &gt;= expected</code>，否则 503）；<code>/api/health</code> 保留兼容。Helm 的 startup/readiness 使用 <code>/ready</code>，liveness 使用 <code>/live</code>（<code>api/routers/health.py</code>、<code>deployment.yaml</code>）</td>
+            <td><span class="status done">已实现</span>：滚动升级期间共享库领先旧副本时旧副本保持 ready，schema 落后于本二进制时 503</td>
           </tr>
           <tr>
             <td>真实客户端 IP</td>
-            <td><code>client_ip.py</code>：仅当直连 peer 是 loopback 才信 <code>X-Forwarded-For</code>，取最右一项；LB 在后时拿到的是 LB IP</td>
-            <td><span class="status open">WP2-3</span>：<code>OCTOP_TRUSTED_PROXIES</code>（CIDR 列表），从右往左走可信链</td>
+            <td><code>client_ip.py</code>：<code>OCTOP_TRUSTED_PROXIES</code>（逗号分隔 CIDR，默认 loopback）配置可信代理；从右往左走 XFF 可信链，返回首个不可信地址；<code>launch.py</code> 关闭 uvicorn <code>proxy_headers</code>，setup 与 bridge WS 共用同一解析</td>
+            <td><span class="status done">已实现</span></td>
           </tr>
           <tr>
             <td>TLS / ACME</td>
-            <td>内置 ACME challenge、TLS manager 为进程内状态（<code>infra/setup/tls/challenge.py</code>、<code>manager.py</code>）</td>
-            <td><span class="status open">WP2-4</span>：HA 优先 Ingress/外部终止 TLS；内置 ACME 需租约选唯一 challenge owner</td>
+            <td><code>OCTOP_HA=1</code> 下内置 ACME 与 TLS 续期明确禁用并报错；由外部 Ingress/负载均衡终止 TLS</td>
+            <td><span class="status done">已实现（HA 模式禁用）</span></td>
           </tr>
           <tr>
             <td>Setup wizard</td>
-            <td>token / rebind 在进程内；多副本各自进入向导可能对不上</td>
-            <td><span class="status open">WP2-4</span>：token 落 DB 或 HA 模式下禁用并明确报错；管理员密码需 ≥8 位且含字母数字</td>
+            <td><code>OCTOP_HA=1</code> 下 setup wizard 写入被禁用并返回错误；首次管理员通过 <code>octop init</code> 或 <code>OCTOP_DEFAULT_PASSWORD</code> 初始化</td>
+            <td><span class="status done">已实现（HA 模式禁用）</span></td>
           </tr>
           <tr>
             <td>HA 模式守卫</td>
-            <td>无 <code>OCTOP_HA</code> 处理；<code>--workers &gt; 1</code> 未做提示</td>
-            <td><span class="status open">WP2-7</span>：<code>OCTOP_HA=1</code> 拒绝 SQLite；启动日志打印实例 id/模式/DB 方言；显式声明 <code>--workers&gt;1</code> 不是 HA</td>
+            <td><code>OCTOP_HA=1</code> 拒绝 SQLite 控制面（<code>open_database</code> 与启动/绑定路径均校验）；启动日志打印实例 id/模式/DB 方言；<code>--workers &gt; 1</code> 显式提示不是 HA 机制</td>
+            <td><span class="status done">已实现</span></td>
           </tr>
           <tr>
             <td>核心迁移锁</td>
@@ -671,7 +675,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <div class="mini">
           <h4>HA profile 必须满足</h4>
           <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:13px">
-            <li>控制面 PostgreSQL（<code>OCTOP_HA=1</code> 将拒绝 SQLite，WP2-7）</li>
+            <li>控制面 PostgreSQL（<code>OCTOP_HA=1</code> 拒绝 SQLite；启动日志打印实例 id/模式/DB 方言）</li>
             <li>副本数 ≥2，所有副本同版本</li>
             <li>入口按健康检查摘除不可用副本，并按 cookie 固定浏览器</li>
             <li>专家 workspace 使用可迁移 backend（PG / OpenSandbox / S3 / COS；可用 <code>allowed_backend_types</code> 限制不用本机文件系统）</li>
@@ -696,26 +700,34 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
 
     <!-- 12 -->
     <section class="card" id="roadmap">
-      <h2><span class="num">12</span>已实现 vs 待硬化（Phase 1 / 2）</h2>
+      <h2><span class="num">12</span>工作项与实现状态</h2>
       <p class="lead">详细工作分解、依赖、验收口径见 <code>design/ha-implementation-breakdown.md</code>；决策依据见 <a href="adr/004-high-availability.md">ADR 004</a> 与 <code>design/enterprise-ha-and-solution-plan.md</code>。</p>
       <table>
         <thead><tr><th>ID</th><th>内容</th><th>状态</th></tr></thead>
         <tbody>
-          <tr><td>P1-1</td><td>两实例共享 PG 测试夹具（先跑红）</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P1-2</td><td>追加幂等 <code>ON CONFLICT</code> + 回查</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P1-3</td><td>原子计数 / 限额 / UTF-8 字节口径</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P1-4</td><td>Task heartbeat + <code>app_llm_slot</code></td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P1-5</td><td>结构变更 / replace 互斥 + 单事务</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P1-6</td><td>状态机 CAS</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P1-7</td><td>事件平面：per-app 串行 / fencing / 收件箱 / 触发事件同事务</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P2-1</td><td>health live/ready + Helm probe 切换</td><td><span class="status open">待做</span></td></tr>
+          <tr><td>P1-1</td><td>两实例共享 PG 测试夹具（先跑红）</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P1-2</td><td>追加幂等 <code>ON CONFLICT</code> + 回查</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P1-3</td><td>原子计数 / 限额 / UTF-8 字节口径</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P1-4</td><td>Task heartbeat + <code>app_llm_slot</code></td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P1-5</td><td>结构变更 / replace 互斥 + 单事务</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P1-6</td><td>状态机 CAS</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P1-7</td><td>事件平面：per-app 串行 / fencing / 收件箱 / 触发事件同事务</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P2-1</td><td>health live/ready + Helm probe 切换</td><td><span class="status done">已完成</span></td></tr>
           <tr><td>P2-2</td><td>核心迁移 advisory lock</td><td><span class="status done">已完成 · c9a87bb9</span></td></tr>
-          <tr><td>P2-3</td><td>可信代理 CIDR（<code>OCTOP_TRUSTED_PROXIES</code>）</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P2-4</td><td>TLS/ACME 与 setup 多副本</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P2-5</td><td>proactive / team sweeper 单例租约</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P2-6</td><td>故障演练脚本 + 测试 + RTO/RPO 文档</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P2-7</td><td><code>OCTOP_HA</code> 守卫</td><td><span class="status open">待做</span></td></tr>
-          <tr><td>P3-1..5</td><td>Agent 归属 / 跨副本 WS 广播 / 全局限额 / 角色拆分 / 共享上传会话</td><td><span class="status plan">按需（触发条件见设计文档）</span></td></tr>
+          <tr><td>P2-3</td><td>可信代理 CIDR（<code>OCTOP_TRUSTED_PROXIES</code>）</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P2-4</td><td>TLS/ACME 与 setup 多副本</td><td><span class="status done">已完成（HA 模式禁用）</span></td></tr>
+          <tr><td>P2-5</td><td>proactive / team sweeper 单例租约</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P2-6</td><td>故障演练脚本 + 测试 + RTO/RPO 文档</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P2-7</td><td><code>OCTOP_HA</code> 守卫</td><td><span class="status done">已完成</span></td></tr>
+          <tr><td>P3-1</td><td>Agent 归属 / 分片</td><td><span class="status plan">按需（每副本仍加载全部专家）</span></td></tr>
+          <tr><td>P3-2</td><td>跨副本 WS 广播</td><td><span class="status done">已完成 · 3c6f3cac</span></td></tr>
+          <tr><td>P3-3</td><td>全局限额与限流（配额槽 / 分钟窗口）</td><td><span class="status done">已完成 · 0691afe1</span></td></tr>
+          <tr><td>P3-4</td><td>角色拆分</td><td><span class="status plan">按需</span></td></tr>
+          <tr><td>P3-5</td><td>共享分片上传会话</td><td><span class="status done">已完成 · ba2d4dd8</span></td></tr>
+          <tr><td>增量</td><td>Thread turn 单飞（DB 租约）</td><td><span class="status done">已完成 · 1a5d1a21</span></td></tr>
+          <tr><td>增量</td><td>Token 配额原子预扣</td><td><span class="status done">已完成 · 42628b70</span></td></tr>
+          <tr><td>增量</td><td>MiniApp 每日任务预算原子预扣</td><td><span class="status done">已完成 · 19ca7ed5</span></td></tr>
+          <tr><td>增量</td><td>滚动升级 readiness（<code>current &gt;= expected</code>）</td><td><span class="status done">已完成 · d0ce84ee</span></td></tr>
         </tbody>
       </table>
     </section>
@@ -727,7 +739,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
         <li><strong>不是主备</strong>：不做 standby 只起 HTTP 返回 503，不做全局 leader 选举替代资源租约。</li>
         <li><strong>不是全双活 Agent 运行时</strong>：每个副本加载全部 enabled 专家；每副本仍是单进程（<code>--workers&gt;1</code> 不是 HA）。</li>
         <li><strong>不保证 in-flight turn 恢复</strong>：需要改依赖库 octop-harness，合同强制要求时另立项。</li>
-        <li><strong>不强推新依赖</strong>：只用 PostgreSQL 原生能力（行租约、条件 UPDATE、advisory lock、后续 LISTEN/NOTIFY）；Redis 仅在 ADR 004 HA-3 触发条件出现后评估。</li>
+        <li><strong>不强推新依赖</strong>：只用 PostgreSQL 原生能力（行租约、条件 UPDATE、advisory lock、LISTEN/NOTIFY）；Redis 仅在 ADR 004 HA-3 触发条件出现后评估。</li>
         <li><strong>fork 边界</strong>：新能力优先走 <code>octop.extensions</code> 与扩展迁移，降低上游合并成本；核心默认仍是零依赖（SQLite + 本地存储）。</li>
       </ul>
     </section>
@@ -759,7 +771,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
       </table>
     </section>
 
-    <footer>Octop HA 实现架构 · 基线 master @ 5d441637 · 2026-12-16 · 与 design/enterprise-ha-and-solution-plan.md / design/ha-implementation-breakdown.md 配套</footer>
+    <footer>Octop HA 实现架构 · 基线 feature/ha @ 19ca7ed5 · 2026-12-18 · 与 design/enterprise-ha-and-solution-plan.md / design/ha-implementation-breakdown.md 配套</footer>
   </main>
 </div>
 
