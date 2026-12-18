@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from octop.api.app import build_app
+from octop.api.app import build_app, resolve_intro_html
 from tests.support.app import octop_client
 
 _DASHBOARD = Path(__file__).resolve().parents[2] / "src" / "octop" / "dashboard"
@@ -69,3 +69,33 @@ async def test_path_traversal_is_blocked(tmp_octop_home: Path) -> None:
                 r = c.get(encoded)
                 assert r.status_code in (200, 404)
                 assert "root:" not in r.text
+
+
+async def test_intro_page_is_served_without_dashboard_build(tmp_octop_home: Path) -> None:
+    async with octop_client(tmp_octop_home) as (_client, srv):
+        app = build_app(srv)
+        with TestClient(app) as c:
+            r = c.get("/intro.html")
+            assert r.status_code == 200
+            assert "text/html" in r.headers.get("content-type", "")
+            assert "no-cache" in r.headers.get("cache-control", "")
+            assert "OctopOS" in r.text
+
+
+async def test_intro_override_updates_without_restart(tmp_octop_home: Path) -> None:
+    override = tmp_octop_home / "static" / "intro.html"
+    override.parent.mkdir(parents=True)
+    override.write_text("<!doctype html><title>first</title>", encoding="utf-8")
+    assert resolve_intro_html(tmp_octop_home) == override
+
+    async with octop_client(tmp_octop_home) as (_client, srv):
+        app = build_app(srv)
+        with TestClient(app) as c:
+            r1 = c.get("/intro.html")
+            assert r1.status_code == 200
+            assert "first" in r1.text
+            override.write_text("<!doctype html><title>second</title>", encoding="utf-8")
+            r2 = c.get("/intro.html")
+            assert r2.status_code == 200
+            assert "second" in r2.text
+            assert "first" not in r2.text

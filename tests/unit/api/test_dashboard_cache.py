@@ -10,6 +10,7 @@ def test_shell_files_are_revalidated() -> None:
     assert dashboard_cache_control("index.html") == "no-cache"
     assert dashboard_cache_control("sw.js") == "no-cache"
     assert dashboard_cache_control("manifest.json") == "no-cache"
+    assert dashboard_cache_control("intro.html") == "no-cache"
 
 
 def test_hashed_assets_are_immutable() -> None:

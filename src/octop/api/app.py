@@ -26,6 +26,7 @@ from octop.api.openapi_meta import API_DESCRIPTION, OPENAPI_TAGS, configure_open
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.server import OctopServer
 from octop.infra.utils.locale import resolve_request_locale
+from octop.infra.utils.paths import PathLayout
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ class _RouterMount:
     tags: Sequence[str]
 
 
-_NO_CACHE_DASHBOARD_NAMES = frozenset({"sw.js", "manifest.json", "index.html"})
+_NO_CACHE_DASHBOARD_NAMES = frozenset({"sw.js", "manifest.json", "index.html", "intro.html"})
 
 
 def dashboard_cache_control(full_path: str) -> str | None:
@@ -74,6 +75,22 @@ def _dashboard_fallback(index_file: Path, full_path: str) -> FileResponse:
     if is_dashboard_asset_path(full_path):
         raise HTTPException(status_code=404, detail="Not Found")
     return _dashboard_response(index_file, "")
+
+
+def resolve_intro_html(home: Path | None = None) -> Path | None:
+    """Resolve the standalone intro page without a frontend rebuild.
+
+    Precedence: ``<OCTOP_HOME>/static/intro.html`` (runtime-editable override)
+    then the packaged ``octop/static/intro.html``.
+    """
+    root = home if home is not None else PathLayout.from_env().root
+    override = root / "static" / "intro.html"
+    if override.is_file():
+        return override
+    packaged = Path(__file__).parent.parent / "static" / "intro.html"
+    if packaged.is_file():
+        return packaged
+    return None
 
 
 def _mount_routers(app: FastAPI, mounts: Sequence[_RouterMount]) -> None:
@@ -394,6 +411,14 @@ def build_app(server: OctopServer) -> FastAPI:
     if enable_dashboard:
         dashboard_dir = Path(__file__).parent.parent / "dashboard"
         index_file = dashboard_dir / "index.html"
+
+        @app.get("/intro.html", include_in_schema=False)
+        async def intro_html() -> FileResponse:
+            intro_file = resolve_intro_html(server.paths.root)
+            if intro_file is None:
+                raise HTTPException(status_code=404, detail="Not Found")
+            return _dashboard_response(intro_file, "intro.html")
+
         if index_file.exists():
 
             @app.get("/login/app-accesscode={token}", include_in_schema=False)

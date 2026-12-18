@@ -109,6 +109,7 @@ include = [
     "src/octop/**/*.sh",
     "src/octop/**/*.png",
     "src/octop/dashboard/**/*",
+    "src/octop/static/**/*",
     "src/octop/infra/agents/experts/library/**/*",
     "src/octop/infra/apps/system_templates/**/*",
     "src/octop/infra/agents/plugins/bundled/**/*",
