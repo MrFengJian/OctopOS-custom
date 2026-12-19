@@ -645,11 +645,9 @@ async def cancel_thread_turn(
             steer.mark_cancelling(thread_id)
         with contextlib.suppress(Exception):
             steer.discard(thread_id, reason="turn_cancelled")
-    server.app_runtime.agent_registry.cancel_stream(agent_id, thread_id)
-    executions = getattr(gateway, "session_executions", None)
-    cancel = getattr(executions, "cancel", None)
-    if callable(cancel):
-        cancel(thread_id)
+    from octop.api.routers.chat.cancel import cancel_thread_turn_routed  # noqa: PLC0415
+
+    await cancel_thread_turn_routed(server, agent_id, thread_id)
     return {"thread_id": thread_id, "cancelled": True}
 
 

@@ -68,6 +68,7 @@ import {
   shouldEmitStreamResumeNotice,
   shouldForceSealStream,
   shouldResumeStreamAfterClose,
+  streamResumeDelayMs,
 } from "./wsResumeGate";
 
 function speakerMatchesFinalize(
@@ -3349,7 +3350,7 @@ export async function attachThread(
             resumeAttempt + 1,
             opts,
           );
-        }, 400);
+        }, streamResumeDelayMs(resumeAttempt));
       } else if (
         stillStreaming &&
         !wasIntentional &&
@@ -3673,7 +3674,7 @@ async function sendTurnWebSocket(
               afterUnexpectedDrop: true,
             },
           );
-        }, 400);
+        }, streamResumeDelayMs(0));
         return;
       }
 

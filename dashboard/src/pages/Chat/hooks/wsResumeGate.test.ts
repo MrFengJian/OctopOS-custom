@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_STREAM_RESUME_ATTEMPTS,
+  STREAM_RESUME_RETRY_DELAYS_MS,
   STREAM_STALE_WITHOUT_SOCKET_MS,
   shouldBlockHistoryRefresh,
   shouldEmitStreamResumeNotice,
   shouldForceSealStream,
   shouldProbeActiveTurn,
   shouldResumeStreamAfterClose,
+  streamResumeDelayMs,
 } from "./wsResumeGate";
 
 describe("shouldResumeStreamAfterClose", () => {
@@ -224,5 +226,17 @@ describe("shouldEmitStreamResumeNotice", () => {
     expect(
       shouldEmitStreamResumeNotice({ resumeAttempt: 2, turnActive: false }),
     ).toBe(false);
+  });
+});
+
+
+describe("streamResumeDelayMs", () => {
+  it("covers the LB failover window with exponential backoff", () => {
+    const total = STREAM_RESUME_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
+    expect(total).toBeGreaterThanOrEqual(45_000);
+    expect(streamResumeDelayMs(0)).toBe(500);
+    expect(streamResumeDelayMs(1)).toBe(1000);
+    expect(streamResumeDelayMs(5)).toBe(15_000);
+    expect(streamResumeDelayMs(999)).toBe(15_000);
   });
 });

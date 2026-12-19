@@ -26,7 +26,7 @@
   - 完成 workspace 迁移后设置 `OCTOP_HA_STRICT_WORKSPACE=1`：启动直接失败，`/ready` 返回 503 `workspace_backend_not_migratable`；
   - 创建、更新、启动专家时也按同一模式校验 backend。
 - **启动 / readiness 配置校验**：HA 启动和 `/ready` 会校验 PostgreSQL、`OCTOP_TRUSTED_PROXIES` 格式与 workspace 存储 backend；`/ready` 缓存探测远程 workspace 存储（2s 超时 / 30s 缓存，覆盖 PostgreSQL 与对象存储），不可达返回 503 `workspace_backend_unreachable`。副本 `version` / `default_timezone` 不一致通过 `instance_presence` 元数据告警。
-- **入口**：按 cookie 固定同一浏览器到同一副本；WS 长连接超时足够大；健康检查使用 `/api/health/ready`。
+- **入口**：按 cookie 固定同一浏览器到同一副本；WS 长连接超时足够大；健康检查使用 `/api/health/ready`（HAProxy 用 `option httpchk GET /api/health/ready` + `http-check expect status 200`，不要只做 TCP check）。移动端原生 HTTP/WebSocket 需实测是否携带入口下发的粘滞 cookie；Octop 客户端不注入实例标记。
 - **可信代理**：Helm 通过 `config.trustedProxies`（默认常用集群私网 CIDR + loopback）注入 `OCTOP_TRUSTED_PROXIES`；生产环境应收窄到实际 Ingress/代理网段。仅信任 loopback 会给出配置告警，非法 IP/CIDR 在 HA 启动/ready 直接报错。
 - **时钟**：主机与 PostgreSQL 需要 NTP 同步；租约/抢占/续约在 SQL 内使用 DB 时钟，但业务时间戳（cron/展示）仍依赖节点时钟。
 - **初始化与 TLS**：`OCTOP_HA=1` 禁用内置 ACME 与 setup wizard 写入。使用 Ingress/负载均衡终止 TLS；首次管理员通过 `octop init`（容器 entrypoint 读 `OCTOP_DEFAULT_PASSWORD`）完成，扩副本前先完成引导。
@@ -48,6 +48,7 @@
 - **副本存活**：每副本每 15s 写 `instance_presence`，TTL 60s；优雅退出删除。team `member_reply` wait 记录 `owner_instance_id`，只回收失联 owner 的 wait。
 - **运行时配置收敛**：HA 下每副本每 5s 对 `agents` / `providers` / `settings` / `connectors` 的共享配置摘要对账，按差异 reload/start/stop 专家、同步 provider、应用安全策略/命令护栏/插件/连接器、重载记忆默认值；其他副本修改后无需重启即可生效。`agents.desired_state` 存共享期望启停，`agent_instance_state(agent_id, instance_id, state, last_error, updated_at)` 存每副本运行态，多副本不再互写 `agents.last_state`。
 - **跨副本入站幂等**：在 Octop `GlobalProcessor` 入口增加 `channel_inbound_dedup(channel_id, message_key)` 控制面账本（migration 062），不需要修改 `octop-gateway`。IM 消息进入 turn/slash/HITL 前先按平台消息 ID 原子认领；`processed` 24h 内重投递静默丢弃；`processing` 遇 owner 失联或 90s 租约过期可原子接管；失败/取消释放。飞书 `feishu-dedup.sqlite` 仍作为本节点快速预过滤，其他渠道的进程内去重也由该账本统一兜底（无稳定消息 ID 的消息跳过并计数）。
+- **跨副本控制命令**：`replica_commands` / `replica_command_events`（migration 063）把 dashboard 取消/停止与 HITL resume 从非 owner 副本转发到持有 thread turn 租约或 HITL pending 的 owner；owner 失联时命令过期/返回错误，HITL 审批按既有中断/过期语义收敛。
 - **MiniApp 并发**：同 app 短写事务用事务级 advisory lock 串行；长操作（source run）用会话级锁 `light_app_ops:{app_id}`（PG）；同 target delivery 单飞使用 `(target_type,target_id)` + 事务锁。
 - **全局配额与限流**：MiniApp LLM 并发槽、公开链接、外部服务调用、事件发送、CSP 上报及 webhook/订阅分钟限流使用 `quota_slots`（DB 时钟租约，90s TTL / 30s 续约）与 `quota_hits`（60s 滑动窗口），事务内按 key 串行；多副本合计不超过同一配额。
 - **跨副本 WS 广播**：用户级帧经 `realtime_frames` 短时中转；PG `LISTEN/NOTIFY` 只携带行 id 唤醒，发布事务按全局 advisory lock 串行以保证 id 提交顺序，各副本读表后转发本地 `WebSocketHub`，监听不可用时 3s 轮询兜底，行 120s 过期清理。线程级流式帧仍为副本本地。

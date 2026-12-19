@@ -3279,6 +3279,43 @@ def _ensure_channel_inbound_dedup_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_replica_commands_schema(db: DatabasePool) -> None:
+    """Create v63 cross-replica owner command queue and event relay."""
+    with db.transaction() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS replica_commands (
+              command_id         TEXT PRIMARY KEY,
+              kind               TEXT NOT NULL,
+              target_instance_id TEXT NOT NULL,
+              payload_json       TEXT NOT NULL,
+              status             TEXT NOT NULL,
+              created_at         INTEGER NOT NULL,
+              claimed_at         INTEGER,
+              finished_at        INTEGER,
+              expires_at         INTEGER NOT NULL,
+              error              TEXT
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_replica_commands_target "
+            "ON replica_commands(target_instance_id, status, created_at)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS replica_command_events (
+              command_id   TEXT NOT NULL,
+              seq          INTEGER NOT NULL,
+              event_type   TEXT NOT NULL,
+              payload_json TEXT NOT NULL,
+              created_at   INTEGER NOT NULL,
+              PRIMARY KEY (command_id, seq)
+            )
+            """
+        )
+
+
 def _ensure_cluster_metrics_schema(db: DatabasePool) -> None:
     """Create v59 cross-replica metric counters and instance snapshots."""
     value_type = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
@@ -4973,6 +5010,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     60: _ensure_ha_instance_config_schema,
     61: _ensure_agent_runtime_state_schema,
     62: _ensure_channel_inbound_dedup_schema,
+    63: _ensure_replica_commands_schema,
 }
 
 

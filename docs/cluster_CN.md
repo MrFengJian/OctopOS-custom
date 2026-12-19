@@ -192,13 +192,16 @@ frontend octop
 backend octop
     balance roundrobin
     cookie OCTOP_AFFINITY insert indirect nocache
+    option httpchk GET /api/health/ready
+    http-check expect status 200
+    timeout check 5s
     timeout server 1h
     timeout tunnel 1h
-    server a 10.0.0.11:8088 check cookie a
-    server b 10.0.0.12:8088 check cookie b
+    server a 10.0.0.11:8088 check inter 5s fall 3 rise 2 cookie a
+    server b 10.0.0.12:8088 check inter 5s fall 3 rise 2 cookie b
 ```
 
-`timeout tunnel` 设得长一些，不然对话的 WebSocket 会被代理断开。上传大小和 `OCTOP_MAX_UPLOAD_MB` 保持一致，默认是 100MB。代理如果只能按来源 IP 分流，同一个网络出口后面的用户会进入同一台。用户少的时候可以先这样，用户多了以后改成按 cookie 分流。
+健康检查必须打 `/api/health/ready` 并期望 200，不能用默认 TCP `check`，否则未就绪副本仍可能接到流量。`timeout tunnel` 设得长一些，不然对话的 WebSocket 会被代理断开。上传大小和 `OCTOP_MAX_UPLOAD_MB` 保持一致，默认是 100MB。代理如果只能按来源 IP 分流，同一个网络出口后面的用户会进入同一台。用户少的时候可以先这样，用户多了以后改成按 cookie 分流。
 
 ### 5.4 检查两台是否共用一个库
 

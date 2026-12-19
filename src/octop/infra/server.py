@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import json
 import logging
 import os
 import re
@@ -421,7 +422,9 @@ class OctopServer:
         self._bridge_resume_task: asyncio.Task[None] | None = None
         self._runtime_reconcile_task: asyncio.Task[None] | None = None
         self._hitl_reap_task: asyncio.Task[None] | None = None
+        self._command_loop_task: asyncio.Task[None] | None = None
         self.runtime_reconciler: Any = None
+        self.command_bus: Any = None
         self.metrics_reporter: MetricsReporter | None = None
         self.ha_checker: HAConfigChecker | None = None
         self._draining = False
@@ -1109,6 +1112,29 @@ class OctopServer:
                         self._hitl_reap_loop(),
                         name="hitl-orphan-reap",
                     )
+                if self.command_bus is None:
+                    from octop.infra.db.repos.replica_commands import (  # noqa: PLC0415
+                        ReplicaCommandRepo,
+                    )
+                    from octop.infra.gateway.replica_command_bus import (  # noqa: PLC0415
+                        CMD_CANCEL_TURN,
+                        CMD_HITL_RESUME,
+                        ReplicaCommandBus,
+                    )
+
+                    bus = ReplicaCommandBus(
+                        repo=ReplicaCommandRepo(self.services.db),
+                        db=self.services.db,
+                        instance_id=self.instance_id,
+                    )
+                    bus.register(CMD_CANCEL_TURN, self._handle_cancel_turn_command)
+                    bus.register(CMD_HITL_RESUME, self._handle_hitl_resume_command)
+                    self.command_bus = bus
+                if self._command_loop_task is None or self._command_loop_task.done():
+                    self._command_loop_task = asyncio.create_task(
+                        self.command_bus.run_forever(),
+                        name="replica-commands",
+                    )
         if (
             self.services is not None
             and self.services.db.dialect == "postgresql"
@@ -1136,12 +1162,14 @@ class OctopServer:
             self._bridge_resume_task,
             self._runtime_reconcile_task,
             self._hitl_reap_task,
+            self._command_loop_task,
         ]
         self._presence_task = None
         self._proactive_reconcile_task = None
         self._bridge_resume_task = None
         self._runtime_reconcile_task = None
         self._hitl_reap_task = None
+        self._command_loop_task = None
         for task in tasks:
             if task is not None:
                 task.cancel()
@@ -1153,6 +1181,7 @@ class OctopServer:
         if reporter is not None:
             await reporter.stop()
         self.runtime_reconciler = None
+        self.command_bus = None
         self.ha_checker = None
         if self.services is not None:
             try:
@@ -1205,6 +1234,125 @@ class OctopServer:
             except Exception:
                 logger.warning("HITL orphan reap failed", exc_info=True)
             await asyncio.sleep(HITL_REAP_INTERVAL_SECONDS)
+
+    def _cancel_thread_turn_local(self, agent_id: str, thread_id: str) -> None:
+        rt = self.app_runtime
+        if rt is None:
+            return
+        gateway = rt.gateway
+        steer = getattr(gateway, "steer", None)
+        if steer is not None:
+            with suppress(Exception):
+                steer.mark_cancelling(thread_id)
+            with suppress(Exception):
+                steer.discard(thread_id, reason="turn_cancelled")
+        with suppress(Exception):
+            rt.agent_registry.cancel_stream(agent_id, thread_id)
+        executions = getattr(gateway, "session_executions", None)
+        cancel = getattr(executions, "cancel", None)
+        if callable(cancel):
+            with suppress(Exception):
+                cancel(thread_id)
+
+    async def cancel_thread_turn(self, agent_id: str, thread_id: str) -> None:
+        """Cancel locally and route to the owning replica when a turn lease is remote."""
+        self._cancel_thread_turn_local(agent_id, thread_id)
+        rt = self.app_runtime
+        manager = getattr(rt.gateway, "thread_turn_leases", None) if rt is not None else None
+        if manager is None or not hasattr(manager, "live_owner_instance"):
+            return
+        try:
+            owner = await asyncio.to_thread(manager.live_owner_instance, thread_id)
+        except Exception:
+            owner = None
+        if not owner or owner == self.instance_id or self.command_bus is None:
+            return
+        try:
+            await self.command_bus.enqueue(
+                "cancel_turn",
+                owner,
+                {"agent_id": agent_id, "thread_id": thread_id},
+                ttl_seconds=30,
+            )
+        except Exception:
+            logger.warning(
+                "failed routing cancel command thread=%s owner=%s",
+                thread_id,
+                owner,
+                exc_info=True,
+            )
+
+    async def _handle_cancel_turn_command(self, row: Any) -> None:
+        payload = json.loads(row.payload_json)
+        agent_id = str(payload.get("agent_id") or "")
+        thread_id = str(payload.get("thread_id") or "")
+        if thread_id:
+            self._cancel_thread_turn_local(agent_id, thread_id)
+
+    async def _handle_hitl_resume_command(self, row: Any) -> None:
+        from octop.i18n.domains.slash import tr as slash_tr  # noqa: PLC0415
+        from octop.infra.gateway.hitl.dashboard_resume import (  # noqa: PLC0415
+            iter_dashboard_hitl_resume_chunks,
+        )
+        from octop.infra.utils.locale import normalize_locale  # noqa: PLC0415
+
+        rt = self.app_runtime
+        bus = self.command_bus
+        if rt is None or bus is None:
+            return
+        payload = json.loads(row.payload_json)
+        processor = rt.gateway.processor
+        coordinator = processor.hitl_coordinator
+        agent_id = str(payload.get("agent_id") or "")
+        thread_id = str(payload.get("thread_id") or "")
+        user_id = int(payload.get("user_id") or 0)
+        pending_id = str(payload.get("pending_id") or "")
+        decisions = payload.get("decisions")
+        if not isinstance(decisions, list):
+            decisions = []
+        session_key = str(payload.get("session_key") or "")
+        channel_type = str(payload.get("channel_type") or "dashboard")
+        locale = str(payload.get("locale") or "en")
+        policy = payload.get("policy")
+        if not isinstance(policy, dict):
+            policy = None
+        contributed = bool(payload.get("contributed"))
+        pending = coordinator.store.resolve_pending_for_thread(
+            thread_id,
+            agent_id=agent_id,
+            user_id=None if contributed else user_id,
+            pending_id=pending_id or None,
+        )
+        if pending is None:
+            await bus.append_event(
+                row.command_id,
+                "chunk",
+                {
+                    "type": "error",
+                    "message": slash_tr("hitl.expired", normalize_locale(locale)),
+                },
+            )
+            return
+
+        async def _never_disconnected() -> bool:
+            return False
+
+        async for chunk in iter_dashboard_hitl_resume_chunks(
+            server=self,
+            processor=processor,
+            hitl_coordinator=coordinator,
+            agent_id=agent_id,
+            thread_id=thread_id,
+            user_id=user_id,
+            decisions=decisions,
+            pending=pending,
+            session_key=session_key,
+            channel_type=channel_type,
+            locale=locale,
+            is_disconnected=_never_disconnected,
+            policy=policy,
+        ):
+            await bus.append_event(row.command_id, "chunk", chunk)
 
     async def _bridge_resume_loop(self) -> None:
         while True:

@@ -228,6 +228,16 @@ class ThreadTurnLeaseManager:
                 return True
         return False
 
+    def live_owner_instance(self, thread_id: str) -> str | None:
+        """Return the replica instance id holding this thread's turn lease, if live."""
+        key = thread_turn_key(thread_id)
+        if not self._ha.job_live(key):
+            return None
+        owner = self._ha.job_owner(key)
+        if not owner or ":" not in owner:
+            return None
+        return owner.split(":", 1)[0]
+
 
 __all__ = [
     "AGENT_TURN_KEY_PREFIX",

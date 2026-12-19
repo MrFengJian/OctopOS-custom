@@ -3,8 +3,26 @@
  * keep isStreaming when a real turn is expected, limit reconnect thrash.
  */
 
+/** Backoff schedule for auto re-subscribe after an unexpected WS drop. */
+export const STREAM_RESUME_RETRY_DELAYS_MS = [
+  500, 1000, 2000, 4000, 8000, 15000, 15000, 15000,
+] as const;
+
 /** Max auto re-subscribe attempts after an unexpected WS drop. */
-export const MAX_STREAM_RESUME_ATTEMPTS = 8;
+export const MAX_STREAM_RESUME_ATTEMPTS =
+  STREAM_RESUME_RETRY_DELAYS_MS.length;
+
+/** Delay before resume attempt *attempt* (0-based), capped at the last step. */
+export function streamResumeDelayMs(attempt: number): number {
+  const index = Math.max(
+    0,
+    Math.min(
+      Math.trunc(attempt),
+      STREAM_RESUME_RETRY_DELAYS_MS.length - 1,
+    ),
+  );
+  return STREAM_RESUME_RETRY_DELAYS_MS[index];
+}
 
 /**
  * Seal a sticky local stream when the socket is gone long enough that resume
