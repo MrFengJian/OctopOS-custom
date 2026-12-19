@@ -25,6 +25,7 @@ from octop.api.deps import (
     maybe_sliding_renew_token,
 )
 from octop.infra.errors import OctopError
+from octop.infra.metrics_auth import is_metrics_token_request
 from octop.infra.utils.locale import resolve_request_locale
 
 _INSTALL_ATTR = "_octop_jwt_auth_installed"
@@ -48,6 +49,9 @@ def install(app: Any, server: Any) -> None:
             locale = resolve_request_locale(request)
             return JSONResponse(status_code=exc.status, content=exc.to_envelope(locale=locale))
         if not path.startswith("/api/") or is_jwt_exempt_request(request):
+            return await call_next(request)
+        if is_metrics_token_request(request):
+            request.state.octop_metrics_token = True
             return await call_next(request)
 
         raw = extract_raw_token(

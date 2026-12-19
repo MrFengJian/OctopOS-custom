@@ -16,21 +16,22 @@ def _route_template(scope: Any) -> str:
     if not raw_path:
         return "unmatched"
     params = scope.get("path_params")
-    if not isinstance(params, dict) or not params:
-        return raw_path
-    replacements = {
-        str(value): f"{{{key}}}"
-        for key, value in params.items()
-        if value is not None and str(value) != ""
-    }
-    if not replacements:
-        return raw_path
-    segments = raw_path.split("/")
-    for index, segment in enumerate(segments):
-        replacement = replacements.get(segment)
-        if replacement is not None:
-            segments[index] = replacement
-    return "/".join(segments)
+    if isinstance(params, dict) and params:
+        replacements = {
+            str(value): f"{{{key}}}"
+            for key, value in params.items()
+            if value is not None and str(value) != ""
+        }
+        if replacements:
+            segments = raw_path.split("/")
+            for index, segment in enumerate(segments):
+                replacement = replacements.get(segment)
+                if replacement is not None:
+                    segments[index] = replacement
+            return "/".join(segments)
+    if scope.get("route") is None:
+        return "unmatched"
+    return raw_path
 
 
 def install(app: Any) -> None:

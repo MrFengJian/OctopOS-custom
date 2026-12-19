@@ -1,11 +1,20 @@
 # Octop HA monitoring
 
 Each replica exports Prometheus text metrics at `GET /api/admin/metrics/prometheus`
-(admin JWT required). Metrics carry `instance_id`, `role` and `version` labels;
-do **not** add `thread_id`, `user_id` or `agent_id` labels. Scrape every replica
-separately with the example in `prometheus.yml`; Prometheus performs cross-replica
-aggregation, while `GET /api/admin/metrics` and `/api/admin/metrics/instances`
-remain available for DB-backed cluster counters and live gauge snapshots.
+(admin JWT or the read-only `OCTOP_METRICS_TOKEN` bearer token). Metrics carry
+`instance_id`, `role` and `version` labels; do **not** add `thread_id`, `user_id`
+or `agent_id` labels. Scrape every replica separately with the Pod discovery
+example in `prometheus.yml`; Prometheus performs cross-replica aggregation, while
+`GET /api/admin/metrics` and `/api/admin/metrics/instances` remain available for
+DB-backed cluster counters and live gauge snapshots.
+
+Create the scrape token as a Kubernetes Secret (sample key `token`) and mount
+the same value as Prometheus `credentials_file`; do not use a short-lived admin
+JWT, which expires after `OCTOP_ACCESS_TOKEN_TTL` (default 24h) and makes the
+target disappear. Set `metrics.tokenSecret` in Helm so the token is injected as
+`OCTOP_METRICS_TOKEN` into every replica. Rotate it by updating the Secret and
+the Prometheus credentials file, then restarting the Octop Pods (env is read at
+boot).
 
 Files:
 

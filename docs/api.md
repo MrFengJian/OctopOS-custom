@@ -887,7 +887,7 @@ instead of `streamable_http`.
 | `POST` | `/admin/observability/cls/api-keys` | `observability` | Create a CLS AgentObs API Key (`CreateApiKey`) for an application |
 | `GET` | `/admin/observability/cls/effective` | `observability` | Masked CLS settings, including deployment settings when `active_backend=cls_env` |
 | `POST` | `/admin/observability/cls/effective/test` | `observability` | Probe the configured Trace Topic from the server, using the same source as the effective settings view |
-| `GET` | `/admin/metrics/prometheus` | admin | Per-replica Prometheus text metrics (auth via admin JWT; `instance_id`/`role`/`version` labels; scrape each replica separately) |
+| `GET` | `/admin/metrics/prometheus` | admin / metrics token | Per-replica Prometheus text metrics (auth via admin JWT or read-only `OCTOP_METRICS_TOKEN` Bearer; `instance_id`/`role`/`version` labels; scrape each replica separately) |
 | `GET` | `/admin/metrics` | admin | DB-backed cross-replica counter totals and live gauge maxima |
 | `GET` | `/admin/metrics/instances` | admin | Aggregated snapshot plus each live replica's own counters/gauges |
 | `GET`    | `/admin/security` | admin | global security policy |
@@ -951,7 +951,7 @@ endpoint (public, mounted directly in `api/app.py`).
 | `GET`    | `/admin/audit-log` | admin | recent audit rows |
 | `GET`    | `/admin/metrics` | admin | `{messages_total, stream_errors_total, cron_runs_total, cron_errors_total, agent_active, ...}`；PostgreSQL 多副本下为集群计数器总量 + live gauge 最大值 |
 | `GET`    | `/admin/metrics/instances` | admin | `{aggregated, instances: [{instance_id, role, version, started_at, updated_at, metrics, local}], local_instance_id, ttl_seconds}` |
-| `GET`    | `/admin/metrics/prometheus` | admin | Prometheus text exposition for this replica (`instance_id` / `role` / `version` labels; METRICS, HTTP request counters/histogram, DB HA gauges) |
+| `GET`    | `/admin/metrics/prometheus` | admin / `OCTOP_METRICS_TOKEN` | Prometheus text exposition for this replica (`instance_id` / `role` / `version` labels; METRICS, HTTP request counters/histogram, DB HA gauges) |
 
 ## Envs
 

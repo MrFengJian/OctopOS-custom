@@ -1,5 +1,6 @@
 # Example Prometheus scrape configuration for an Octop HA deployment.
-# Scrape every replica through the same Service/LB; each response carries
+# Discovers every Octop Pod and scrapes each replica directly so a single
+# replica going away is visible as its target going down. Metrics carry
 # instance_id/role/version labels and only that replica's local metrics.
 global:
   scrape_interval: 15s
@@ -11,13 +12,39 @@ rule_files:
 scrape_configs:
   - job_name: octop
     metrics_path: /api/admin/metrics/prometheus
-    scheme: https
+    scheme: http
     authorization:
       type: Bearer
-      # Put an admin JWT in this file or use your platform's secret mount.
-      credentials_file: /etc/prometheus/octop-admin-token
-    static_configs:
-      - targets:
-          - octop.example.com
-        labels:
-          service: octop
+      # Read-only token matching the Secret mounted as OCTOP_METRICS_TOKEN in
+      # the Octop Pods (Helm: metrics.tokenSecret). Do not use a 24h admin JWT.
+      credentials_file: /etc/prometheus/octop-metrics-token
+    kubernetes_sd_configs:
+      - role: pod
+        # Set `namespaces: {names: [octop]}` when Prometheus should only watch
+        # the release namespace (recommended for least-privilege RBAC).
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: octop
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        regex: server
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: http
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_ip, __meta_kubernetes_pod_container_port_number]
+        regex: (.+);(.+)
+        replacement: ${1}:${2}
+        target_label: __address__
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - target_label: service
+        replacement: octop
+# For non-Kubernetes deployments, replace the kubernetes_sd_configs block with
+# one static target per replica (one entry per replica address, not a single
+# load-balanced Service/LB hostname):
+#
+#   static_configs:
+#     - targets: ["10.0.1.11:8088", "10.0.1.12:8088"]

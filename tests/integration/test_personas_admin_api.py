@@ -182,6 +182,33 @@ async def test_admin_metrics_prometheus_export(env: Any) -> None:
     assert denied.status_code == 403
 
 
+async def test_admin_metrics_prometheus_export_accepts_metrics_token(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, srv, _admin_auth, _alice_auth = env
+    monkeypatch.setenv("OCTOP_METRICS_TOKEN", "metrics-scrape-token")
+
+    r = await c.get(
+        "/api/admin/metrics/prometheus",
+        headers={"Authorization": "Bearer metrics-scrape-token"},
+    )
+    assert r.status_code == 200
+    assert f'instance_id="{srv.instance_id}"' in r.text
+
+    wrong = await c.get(
+        "/api/admin/metrics/prometheus",
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert wrong.status_code == 401
+
+    # The scrape token is read-only and scoped to the Prometheus endpoint.
+    other = await c.get(
+        "/api/admin/metrics",
+        headers={"Authorization": "Bearer metrics-scrape-token"},
+    )
+    assert other.status_code == 401
+
+
 async def test_admin_metrics_instances_returns_local_snapshot(env: Any) -> None:
     c, srv, admin_auth, _alice_auth = env
     r = await c.get("/api/admin/metrics/instances", headers=admin_auth)

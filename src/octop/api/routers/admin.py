@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
-from octop.api.deps import get_server, require_permission
+from octop.api.deps import get_server, require_metrics_access, require_permission
 
 logger = logging.getLogger(__name__)
 
@@ -167,9 +167,13 @@ async def metrics(
     response_class=PlainTextResponse,
 )
 async def metrics_prometheus(
-    _: Any = Depends(require_permission("admin_console")), server: Any = Depends(get_server)
+    _: Any = Depends(require_metrics_access), server: Any = Depends(get_server)
 ) -> PlainTextResponse:
-    """Export this replica's metrics in Prometheus text format (admin only)."""
+    """Export this replica's metrics in Prometheus text format.
+
+    Accepts an admin JWT (``admin_console``) or the read-only
+    ``OCTOP_METRICS_TOKEN`` bearer token.
+    """
     from octop import __version__  # noqa: PLC0415
     from octop.infra.ha import ha_enabled  # noqa: PLC0415
     from octop.infra.metrics import METRICS  # noqa: PLC0415

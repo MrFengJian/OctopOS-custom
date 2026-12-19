@@ -535,6 +535,37 @@ def require_any_permission(*keys: str) -> Callable[..., Awaitable[User]]:
     return _dep
 
 
+async def require_metrics_access(
+    request: Request,
+    server: OctopServer = Depends(get_server),
+    authorization: str | None = Header(None),
+    access_token: str | None = Query(None),
+) -> User | None:
+    """Allow the read-only metrics token or an admin JWT with admin_console."""
+    if getattr(request.state, "octop_metrics_token", False):
+        return None
+    cached = getattr(request.state, "octop_user", None)
+    if cached is not None:
+        user = cast("User", cached)
+    else:
+        raw = extract_raw_token(authorization=authorization, access_token=access_token)
+        if not raw:
+            raise OctopError(ErrorCode.MISSING_CREDENTIALS, "missing credentials")
+        user = resolve_user_from_token(
+            server,
+            raw,
+            method=request.method,
+            path=request.url.path,
+        )
+    if getattr(user, "kind", "member") == "guest" or not user_has_permission(user, "admin_console"):
+        raise OctopError(
+            ErrorCode.FORBIDDEN,
+            "permission required",
+            details={"permission": "admin_console"},
+        )
+    return user
+
+
 def require_admin() -> Callable[..., Awaitable[User]]:
     """Dependency factory: require the admin role (no module key)."""
 
