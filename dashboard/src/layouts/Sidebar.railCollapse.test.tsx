@@ -104,9 +104,9 @@ describe("nav rail fold control", () => {
     ).toBeTruthy();
   });
 
-  it("uses the 云湾网安AI管家 app mark when collapsed", () => {
+  it("uses the OctopOS app mark when collapsed", () => {
     renderSidebar({ collapsed: true });
-    const mark = screen.getByAltText("云湾网安AI管家") as HTMLImageElement;
+    const mark = screen.getByAltText("OctopOS") as HTMLImageElement;
     expect(mark.getAttribute("src")).toMatch(
       /logo_vertical_(dark|white)\.svg$/,
     );

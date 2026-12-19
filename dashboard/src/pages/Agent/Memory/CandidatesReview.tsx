@@ -430,7 +430,7 @@ export function CandidateDetailDrawer({
               “{quote}”
             </Typography.Paragraph>
           ))}
-          <Typography.Title level={5}>云湾网安AI管家 的建议</Typography.Title>
+          <Typography.Title level={5}>OctopOS 的建议</Typography.Title>
           <Typography.Paragraph>
             {selected.recommended_action}
             {selected.promotion_reason ? ` — ${selected.promotion_reason}` : ""}

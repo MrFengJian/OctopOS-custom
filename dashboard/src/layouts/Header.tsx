@@ -80,7 +80,7 @@ export default function Header({ onToggle, isMobile }: HeaderProps) {
         )}
         <img
           src={mobileLogoSrc}
-          alt="云湾网安AI管家"
+          alt="OctopOS"
           style={{
             height: 36,
             width: "auto",
