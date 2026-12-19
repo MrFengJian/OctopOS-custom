@@ -13,11 +13,11 @@
 - **不引入新有状态依赖**：继续遵守 ADR 004（不引入 Redis；只用 PostgreSQL 原生能力），除非触发 HA-3 重评条件。
 - **兼容性**：默认单机 SQLite 行为不变；HA 专属行为由 `OCTOP_HA=1` 或部署配置显式开启。
 
-当前基线待收口项：
+当前基线收口状态（M0，2026-12-19 更新）：
 
-- 第 1、3、4 项修复尚未提交（HA 架构文档状态同步、Token 配额 `usage_log` 同事务结算、跨副本 WS 帧发布顺序）。
-- 第 2 项 `design/` 文档死链待处理。
-- 基线存在 `ruff format` 与 i18n 技能标签测试红项，导致 `make all` 暂未全绿。
+- 第 1、3、4 项修复已提交（HA 架构文档状态同步、Token 配额 `usage_log` 同事务结算、跨副本 WS 帧发布顺序）。
+- 第 2 项 `design/` 文档死链已清理，改为指向仓库内 `docs/` 文档。
+- 基线红项已修复：`uv run ruff format --check src tests` 与 `uv run pytest tests/unit/i18n -q` 通过。
 
 已核对的现有能力基线（2026-12-18，避免重复立项）：
 

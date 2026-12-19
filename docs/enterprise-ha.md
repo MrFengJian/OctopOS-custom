@@ -1,6 +1,6 @@
 # 企业高可用部署（多副本共享 PostgreSQL）
 
-> 决策依据：[ADR 004](./adr/004-high-availability.md)；分解与验收：[design/ha-final-execution-plan.md](../design/ha-final-execution-plan.md)；一致性契约：[consistency-contract.md](./consistency-contract.md)。
+> 决策依据：[ADR 004](./adr/004-high-availability.md)；实施与验收：[企业级交付实施计划](./enterprise-readiness-plan.md)；一致性契约：[consistency-contract.md](./consistency-contract.md)。
 > 中文快速上手仍见 [cluster_CN.md](./cluster_CN.md)。
 
 ## 1. 拓扑

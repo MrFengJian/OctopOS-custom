@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-12-14
 
-**Related:** [ADR 001](./001-single-process-model.md)（单进程）、[ADR 002](./002-database-backends.md)（双数据库后端）、[docs/cluster_CN.md](../cluster_CN.md)（多副本部署指南）、[deploy/helm/octop/README.md](../../deploy/helm/octop/README.md)、[design/enterprise-ha-and-solution-plan.md](../../design/enterprise-ha-and-solution-plan.md)
+**Related:** [ADR 001](./001-single-process-model.md)（单进程）、[ADR 002](./002-database-backends.md)（双数据库后端）、[docs/cluster_CN.md](../cluster_CN.md)（多副本部署指南）、[deploy/helm/octop/README.md](../../deploy/helm/octop/README.md)、[docs/enterprise-readiness-plan.md](../enterprise-readiness-plan.md)（实施计划）
 
 ---
 
@@ -12,8 +12,8 @@
 - 单机 SQLite 仍是默认形态（ADR 001 / ADR 002）。HA 是**可选 profile**，不是新的默认部署。
 - 当前分支（OctopOS fork，1.0.3b9）已合入上游多副本能力：Helm chart 默认 2 副本、共享 PostgreSQL 控制面、cron 与 IM channel 的行级租约（90s 租期）、入口 cookie 亲和；`docs/cluster_CN.md` 已对外说明用法与限制。
 - 三份既有文档口径不一致：ADR 001 已允许 K8s 多 Pod + DB lease（`docs/adr/001-single-process-model.md:36`）；ADR 002 仍写 "Single active Octop writer; no multi-instance write promise"（`:44`）；`docs/agent-os-roadmap.md:6-7,33` 把多节点列为非目标。企业客户提出 HA 要求时，需要先固定边界，否则实现会在"主备"和"双活"之间各自发挥。
-- fork 功能（MiniApp / teams v2）给多副本引入了额外的正确性缺口，清单见 `design/enterprise-ha-and-solution-plan.md` 的 Phase 1。
-- 约束：每个 POD 仍是单进程；无外部队列（ADR 001）；fork 迁移在 `src/octop/infra/db/octopos_migrations/` 独立命名空间；需要控制在核心文件上的改动以降低上游合并成本（`design/upstream-upgrade-architecture.md`）。
+- fork 功能（MiniApp / teams v2）给多副本引入了额外的正确性缺口，清单见 [企业级交付实施计划](../enterprise-readiness-plan.md) 的 Phase 1。
+- 约束：每个 POD 仍是单进程；无外部队列（ADR 001）；fork 迁移在 `src/octop/infra/db/octopos_migrations/` 独立命名空间；需要控制在核心文件上的改动以降低上游合并成本。
 
 ## Decision
 
@@ -75,4 +75,4 @@
 
 - `docs/cluster_CN.md` 补充 RTO/RPO 口径与 HA profile 前置条件（可迁移 workspace backend、PG HA 外部责任）。
 - ADR 002 与 `docs/agent-os-roadmap.md` 标注适用边界，消除与 ADR 001 的口径冲突。
-- 按 `design/enterprise-ha-and-solution-plan.md` v2 执行 Phase 0–3。
+- 按 [企业级交付实施计划](../enterprise-readiness-plan.md) 执行 Phase 0–4。
