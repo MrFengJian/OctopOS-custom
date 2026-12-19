@@ -15,11 +15,15 @@ each index is renamed to the destination table before the table enters
 from __future__ import annotations
 
 import re
+import threading
 from typing import Any
+from urllib.parse import parse_qs, urlparse
+from weakref import WeakKeyDictionary
 
 from octop_harness.backends.postgres import PostgresBackend, PostgresConfig
 
 from octop.config import DatabaseConfig
+from octop.infra.db.pg_runtime import connect_postgres
 
 KNOWLEDGE_FILES = "knowledge_files"
 KNOWLEDGE_CHUNKS = "knowledge_chunks"
@@ -32,6 +36,21 @@ _LEGACY_TABLES = (
 )
 _LEGACY_SCHEMAS = ("octop_knowledge", "octop_skill_packages")
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ADOPTED: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
+_ADOPTED_LOCK = threading.Lock()
+_BACKENDS: WeakKeyDictionary[Any, dict[tuple[str, str], PostgresBackend]] = WeakKeyDictionary()
+_BACKENDS_LOCK = threading.Lock()
+
+
+def _effective_sslmode(database: DatabaseConfig) -> str:
+    if database.sslmode:
+        return database.sslmode
+    url = database.direct_url or database.url
+    if url:
+        values = parse_qs(urlparse(url).query).get("sslmode")
+        if values and values[0]:
+            return values[0]
+    return "prefer"
 
 
 def open_postgres_files(
@@ -42,13 +61,20 @@ def open_postgres_files(
 ) -> PostgresBackend:
     """Return a file backend bound to ``schema.table`` on ``database``."""
     adopt_legacy_content_tables(database)
+    key = (schema, table)
+    with _BACKENDS_LOCK:
+        cached = _BACKENDS.get(database)
+        existing = cached.get(key) if cached is not None else None
+        if existing is not None:
+            return existing
     kwargs: dict[str, Any] = {
         "schema": schema,
         "table": table,
-        "sslmode": "prefer",
+        "sslmode": _effective_sslmode(database),
+        "connection_timeout": float(database.connect_timeout_seconds),
     }
-    if database.url:
-        kwargs["connection_string"] = database.url
+    if database.url or database.direct_url:
+        kwargs["connection_string"] = database.postgresql_session_conninfo()
     else:
         kwargs.update(
             host=database.host,
@@ -57,16 +83,22 @@ def open_postgres_files(
             user=database.user,
             password=database.password or "",
         )
-    return PostgresBackend(PostgresConfig.from_kwargs(**kwargs))
+    backend = PostgresBackend(PostgresConfig.from_kwargs(**kwargs))
+    with _BACKENDS_LOCK:
+        bucket = _BACKENDS.setdefault(database, {})
+        return bucket.setdefault(key, backend)
 
 
-def adopt_legacy_content_tables(database: DatabaseConfig) -> None:
+def adopt_legacy_content_tables(database: DatabaseConfig, *, force: bool = False) -> None:
     """Move pre-unification content tables into ``public`` when they exist."""
     if not database.is_postgresql:
         return
-    import psycopg
+    if not force:
+        with _ADOPTED_LOCK:
+            if _ADOPTED.get(database):
+                return
 
-    with psycopg.connect(database.postgresql_conninfo(), autocommit=True) as conn:
+    with connect_postgres(database, autocommit=True, apply_timeouts=False) as conn:
         for schema, old_name, new_name in _LEGACY_TABLES:
             if _relation_exists(conn, "public", new_name):
                 _retarget_storage_names(
@@ -103,6 +135,8 @@ def adopt_legacy_content_tables(database: DatabaseConfig) -> None:
             ).fetchone()
             if left is None:
                 conn.execute(f"DROP SCHEMA {_q(schema)}")
+    with _ADOPTED_LOCK:
+        _ADOPTED[database] = True
 
 
 def _retarget_storage_names(

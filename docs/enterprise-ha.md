@@ -19,7 +19,7 @@
 
 ## 2. 前置条件
 
-- **PostgreSQL 控制面**：`OCTOP_HA=1` 时拒绝 SQLite（`open_database` 与启动/绑定路径均校验，明确报错）。`pyproject`/镜像需带 `psycopg`。
+- **PostgreSQL 控制面**：`OCTOP_HA=1` 时拒绝 SQLite（`open_database` 与启动/绑定路径均校验，明确报错）。`pyproject`/镜像需带 `psycopg`。默认与验证版本为 PostgreSQL 16（Helm 自带 `pgvector/pgvector:pg16`）；数据库需支持 `LISTEN/NOTIFY`、session/transaction advisory lock 与 `GENERATED ... AS IDENTITY`。**PgBouncer/RDS Proxy** 只能使用 session pooling，或按 §10 配置 `OCTOP_DATABASE_POOLING_MODE=transaction` + 直连 `OCTOP_DATABASE_DIRECT_URL`；缺少直连 URL 时启动/readiness 直接失败。
 - **同版本副本**：滚动升级期间新副本启动会执行迁移；旧副本 readiness 变 503 后退出流量（见 §5）。
 - **可迁移 workspace backend**：专家工作区不得依赖本机盘或 Pod `emptyDir`；使用 PostgreSQL、S3/COS/OSS/OBS/TOS、OpenSandbox/CubeSandbox 或持久化 e2b_compat 等可迁移存储。`local_shell`、`filesystem`、`docker` 等节点本地 workspace 在 HA 下不可迁移。
   - 首个 HA 版本默认 `warn`：启动/readiness 成功但输出明确告警（`/api/health/ready` 响应附 `warnings`）；
@@ -30,7 +30,7 @@
 - **可信代理**：Helm 通过 `config.trustedProxies`（默认常用集群私网 CIDR + loopback）注入 `OCTOP_TRUSTED_PROXIES`；生产环境应收窄到实际 Ingress/代理网段。仅信任 loopback 会给出配置告警，非法 IP/CIDR 在 HA 启动/ready 直接报错。
 - **时钟**：主机与 PostgreSQL 需要 NTP 同步；租约/抢占/续约在 SQL 内使用 DB 时钟，但业务时间戳（cron/展示）仍依赖节点时钟。
 - **初始化与 TLS**：`OCTOP_HA=1` 禁用内置 ACME 与 setup wizard 写入。使用 Ingress/负载均衡终止 TLS；首次管理员通过 `octop init`（容器 entrypoint 读 `OCTOP_DEFAULT_PASSWORD`）完成，扩副本前先完成引导。
-- **PostgreSQL HA/备份**：Octop 不负责数据库故障转移；同步复制 RPO=0，异步复制为秒级；定期 `pg_dump`/`pg_restore` 演练。
+- **PostgreSQL HA/备份**：Octop 不负责数据库故障转移；同步复制 RPO=0，异步复制为秒级；定期 `pg_dump`/`pg_restore` 演练。主备切换、提升与 split-brain fencing（避免旧主继续写入）由 DBA/托管服务负责；应用侧连接池恢复、LISTEN 重订阅、advisory lock 释放与游标重同步见 §10。
 - **存量单机 → HA 迁移边界**：HA 从新的 PostgreSQL 控制面与新的可迁移 workspace 开始。本仓库不提供 SQLite→PostgreSQL 自动迁移，也不提供本地 workspace→远程 backend 的自动复制工具；存量专家需在上线前把工作区文件手动复制到目标可迁移 backend（或重新创建/安装），否则只能继续使用节点本地盘（`warn`）或无法满足 HA 前提。可先以 `warn` 过渡并完成迁移，再用 `OCTOP_HA_STRICT_WORKSPACE=1` 强制拒绝本机 backend。
 
 ## 3. 故障切换语义与 RTO/RPO
@@ -126,3 +126,102 @@ bash deploy/docker/ha-drill.sh down
 | Desktop shell / 终端 / 本机浏览器会话 | 降级（节点/进程本地） | 长连接与本地 shell 绑定副本；不要期望故障切换后保持会话 |
 | 管理台 `config.json` / 本地自动备份配置 | 禁用共享写入 | HA 下 `PUT /api/admin/app-config`、`PUT /api/admin/backup/auto` 返回 409；共享配置走 Helm/部署配置，备份走共享远端目标 |
 | 存量单机 SQLite / 本地 workspace | 不自动迁移 | HA 从新 PostgreSQL + 新可迁移 workspace 部署；存量 workspace 需手工复制或重建，见 §2 |
+
+
+## 10. PostgreSQL 运行契约、连接预算与故障转移
+
+### 10.1 连接池与超时
+
+每副本控制面连接池由 `PostgresPool` 管理，默认 `min_size=1` / `max_size=8`，并通过 libpq `connect_timeout` 限制建连时间。可通过环境变量或 `config.json`（`database.*`）调整，Helm 在 `database.pool` / `database.*Timeout*` 暴露同名参数：
+
+| 环境变量 | Helm values | 默认 | 说明 |
+|---|---|---|---|
+| `OCTOP_DATABASE_POOL_MIN_SIZE` | `database.pool.minSize` | `1` | 每副本最小连接数 |
+| `OCTOP_DATABASE_POOL_MAX_SIZE` | `database.pool.maxSize` | `8` | 每副本最大连接数（必须 >= min） |
+| `OCTOP_DATABASE_CONNECT_TIMEOUT` | `database.connectTimeoutSeconds` | `5` | 建连超时秒数（1–300） |
+| `OCTOP_DATABASE_STATEMENT_TIMEOUT_MS` | `database.statementTimeoutMs` | `0` | `statement_timeout`；0 表示不覆盖服务端默认值 |
+| `OCTOP_DATABASE_LOCK_TIMEOUT_MS` | `database.lockTimeoutMs` | `0` | `lock_timeout`；0 表示不覆盖 |
+| `OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `database.idleInTransactionTimeoutMs` | `0` | `idle_in_transaction_session_timeout`；0 表示不覆盖 |
+
+- `statement_timeout` / `lock_timeout` / `idle_in_transaction_session_timeout` 通过连接池 `configure` 在 session pooling/直连下设置到每个池连接；在 transaction pooling 下改为每次事务 `SET LOCAL`，避免会话状态泄漏到其他客户端。
+- 事务池（transaction pooling）会禁用 libpq 自动 prepared statements（`prepare_threshold=None`），避免 PgBouncer/RDS Proxy 下的预处理语句状态错乱。
+- 控制面相关裸连接（会话 advisory lock、迁移锁、LISTEN、内容表/知识库辅助连接）统一走 `infra/db/pg_runtime.py` 的 `connect_postgres`，继承 `connect_timeout` 与直连 DSN；外部 memory DSN 的清洁/统计连接走 `connect_postgres_dsn`（固定 5s connect_timeout）。这些裸连接不参与 `statement_timeout`（锁等待由自身超时/锁释放控制）。知识库向量/图谱查询优先复用控制面连接池，schema 初始化按连接池/配置对象缓存一次，避免热路径重复 DDL；知识/技能包内容 `PostgresBackend` 仍由 `octop-harness` 按操作创建连接（不维护长连接池），其 `sslmode` 与 `connection_timeout` 来自 `database` 配置。
+- 连接池统计继续通过 `/api/admin/metrics/prometheus` 导出 `octop_db_pool_size` / `octop_db_pool_available` / `octop_db_pool_waiting`；`PostgresPool.stats()` 额外返回 `pool_max_size` 便于核对预算。
+
+### 10.2 连接预算
+
+保守公式（所有副本共享同一 PostgreSQL）：
+
+```text
+单副本峰值 = pool_max_size
+           + 1  (realtime LISTEN 专用连接，仅启用 PG WS 中继的副本)
+           + C_session (会话级 advisory lock 并发，默认按 4 计；app_ops_lock 每个进行中的长操作 1 条)
+           + C_raw (内容/记忆/知识库等瞬时裸连接并发，默认按 2 计)
+           + 1  (启动迁移 advisory lock；迁移期间还存在 pool 内连接)
+
+集群峰值 = replicas * 单副本峰值
+建议 max_connections >= 集群峰值 + 管理/监控预留（默认 20）
+```
+
+`infra/db/pg_runtime.py` 的 `estimate_connection_budget()` 实现该公式（默认 `C_session=4`、`C_raw=2`、`admin_reserve=20`），单元测试见 `tests/unit/db/test_postgres_pool_unit.py`。示例：3 副本、`pool_max_size=8` 时单副本按 `8+1+4+2+1=16` 计，集群 48，加预留 20 建议 `max_connections >= 68`；托管 PostgreSQL 默认常见为 100，副本数或 `pool_max_size` 调大时必须重新计算并同步调整数据库 `max_connections`。Helm 默认 2 副本、pool max 8 时建议至少 52。若同时启用多个高并发 Postgres workspace/内容操作，请按实际并发原始连接上调 `C_raw` 后重新核算。
+
+### 10.3 PgBouncer / RDS Proxy
+
+- **session pooling**：兼容。LISTEN、session 级 `pg_advisory_lock`、prepared statements 与 session 设置均保持在同一服务端连接上；按 §10.1 配置 `pooling_mode=session`（默认）。
+- **transaction pooling**：与 session 级 `pg_advisory_lock`、`LISTEN/NOTIFY`、跨事务 session 设置和 prepared statements 不兼容。必须配置直连 DSN：
+
+```text
+OCTOP_DATABASE_URL=postgresql://app:pw@pgbouncer:6432/octop
+OCTOP_DATABASE_POOLING_MODE=transaction
+OCTOP_DATABASE_DIRECT_URL=postgresql://app:pw@postgres:5432/octop
+```
+
+Helm 用 `database.poolingMode=transaction` 与 `database.directUrlSecret=<Secret 名>`（key 默认 `url`，不把口令写进 values）。启动检查与 `/api/health/ready` 会：
+- 拒绝 `pooling_mode=transaction` 但缺少 `direct_url`（`open_database` 启动即失败，HA readiness 返回明确错误）；
+- 拒绝 `direct_url` 与池化 DSN 完全相同（要求绕过 PgBouncer/RDS Proxy 直连 PostgreSQL）；
+- 对已启用 transaction pooling 的副本给出 readiness 警告，提示确认直连 DSN 不经过事务池。
+
+直连 DSN 用于：迁移 advisory lock、启动迁移、`app_ops_lock` 会话锁、realtime LISTEN、内容表 legacy adoption，以及知识库/技能包 PostgreSQL 内容 backend（避免经事务池执行 DDL/多次语句）。普通控制面事务仍走池化 DSN；transaction pooling 下控制面连接池禁用服务端 prepared statements，并把超时改为 `SET LOCAL`。若 workspace 使用 PostgreSQL backend（`octop-harness`），该 backend 每次操作新建连接且不走控制面池；在 transaction pooling 环境中建议为它使用 session pooling 或直连后端。
+
+### 10.4 TLS / CA
+
+- `OCTOP_DATABASE_SSLMODE`（或 `database.sslmode`）统一控制控制面连接池、裸连接、知识库/技能包 Postgres 内容 backend 的 `sslmode`；URL 查询参数中的 `sslmode` 在未显式设置时保留，显式设置时覆盖 URL query 且不丢失其他 query 参数（如 `application_name`）。`db/file_store.py` 不再硬编码 `prefer`。
+- `OCTOP_DATABASE_SSLROOTCERT`（或 `database.sslrootcert`）追加到控制面 DSN（libpq `sslrootcert`），供 `verify-ca`/`verify-full` 使用；容器内必须可读该路径，并同时用于 `pg_dump`/`pg_restore`。若 Postgres workspace/内容 backend 也需要自定义 CA，请把 CA 安装到系统信任路径或在部署中设置 libpq 的 `PGSSLROOTCERT` 环境变量（`octop-harness` 的 PostgresConfig 不转发 `sslrootcert` 字段）。
+- HA 下 `sslmode=disable` 会产生 readiness 警告；生产共享网络建议 `require`/`verify-ca`/`verify-full`。
+
+### 10.5 主备故障切换语义
+
+Octop 不执行 PostgreSQL 提升或 fencing；DBA 必须保证只有一个可写主库（split-brain 时旧主继续接受写入会破坏租约/行锁语义）。应用侧在切换后：
+
+1. **连接池恢复**：失联连接被 `psycopg_pool` 丢弃并重建；readiness 的 DB ping 可能在首个探测周期返回 503，随后恢复 200。`PostgresPool` 的 `connect_timeout` 限制建连不可达时间，超时配置防止悬挂语句拖住恢复。
+2. **LISTEN 重订阅**：`RealtimeRelay` 的 LISTEN 守护线程断线后按 `LISTEN_RETRY_SECONDS`（默认 5s，可调）重连并重新执行 `LISTEN octop_realtime_frames`；即使 LISTEN 尚未恢复，3s 轮询仍会兜底投递。
+3. **session advisory lock**：持有锁的服务端连接断开后 PostgreSQL 自动释放锁；其他副本的 `app_ops_lock` / 迁移锁在锁释放后重新获取。迁移锁仍保证同一时刻只跑一份迁移。
+4. **DB 时钟租约**：`job_claims` / `cron_jobs` / channels 等全部使用数据库 `clock_timestamp()` 判定过期，主备时钟以新主库为准；失联副本的租约到期后由存活副本接管（≤90s）。
+5. **realtime 游标回退**：`realtime_frames.id` 使用 identity 序列；异步复制切换后序列可能回退，副本已读游标高于新序列。中继检测 `sequence_value < 已见序列水位` 时将游标重置为 0，并用最近 4096 条已投递帧的 `(id, created_at, origin, target, frame hash)` 去重后重放重叠窗口，避免跳过新帧，也不会把旧帧重复推给本地 hub。该机制是 at-least-once + 去重窗口；若异步复制本身丢失已提交行/帧，则 RPO 内数据不可恢复（与数据库复制策略一致）。同步复制 RPO=0 由数据库部署实现。
+6. **广播吞吐**：`RealtimeRelay.publish` 将同一事件循环 tick 内并发产生的用户帧合并为一个事务调用 `RealtimeFrameRepo.publish_many`，在保持全局 advisory lock（保证 id 提交顺序与轮询游标安全）的同时摊薄锁与提交开销；单帧路径仍等待写入完成后返回。`tests/integration/test_pg_runtime_contract.py` 覆盖并发发布与批量分配。
+
+### 10.6 故障转移演练
+
+最小演练（真实 PostgreSQL 主备/提升由托管服务或 DBA 操作；可在测试环境用流复制双实例）：
+
+1. 启动两副本 Octop + PostgreSQL 主库（`bash deploy/docker/ha-drill.sh up`）；确认两副本 `/api/health/ready` 200。
+2. 打开 Dashboard/WS，制造跨副本用户通知并验证可达；记录 `GET /api/admin/metrics/instances`。
+3. 由 DBA 停止主库/提升备库并切换连接地址（或执行托管服务 failover）；观察两副本 readiness 在连接恢复后回到 200，`instance_presence`、job 租约在租期到期后由存活副本接管，LISTEN 重连后跨副本通知恢复。
+4. 强杀持有通道/任务/会话锁的副本，确认租约接管与会话锁释放；重跑 `realtime_frames` 游标回退/重放在测试中由 `tests/integration/test_pg_realtime_relay.py::test_relay_resyncs_cursor_after_pg_sequence_rewind` 与 `test_listen_connection_resubscribes_after_failover_drop` 覆盖。
+5. 恢复原拓扑前确认旧主不能继续写入（fencing），避免 split-brain。
+
+自动化本地覆盖（设置 `OCTOP_TEST_DATABASE_URL` 指向一次性测试库，测试按 schema 隔离）：
+
+```bash
+OCTOP_TEST_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:15432/octop_test' \
+  uv run pytest tests/integration/test_pg_runtime_contract.py \
+  tests/integration/test_pg_realtime_relay.py tests/integration/test_ha_failover.py -q
+```
+
+测试覆盖：连接池尺寸/超时与建连恢复、transaction pooling 的 `SET LOCAL` 超时、session advisory lock 在连接被杀后释放与重取、DB 时钟租约接管、LISTEN 断线重订阅、`realtime_frames` 序列回退重同步、并发发布与批量写入。另有容器化 PostgreSQL 流复制主备演练（需要本机 Docker + `pgvector/pgvector:pg16`，默认跳过）：
+
+```bash
+OCTOP_TEST_DOCKER_PG=1 uv run pytest tests/integration/test_pg_failover_container.py -q
+```
+
+该测试实际启动 primary/standby 容器，验证流复制、standby 只读拒绝、promote 后已有连接可写、DB 时钟租约接管、旧主连接死亡后的 session advisory lock 释放、迁移锁重取与 `realtime_frames` 再发布。`tests/integration/test_ha_failover.py` 的双副本租约测试与 `deploy/docker/ha-drill.sh` 的进程级故障演练继续保留；完整主备复制 RPO/split-brain 验证属于 DBA/托管数据库侧演练。

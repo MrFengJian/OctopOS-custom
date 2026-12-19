@@ -540,7 +540,7 @@ def _quote_ident(name: str) -> str:
 
 def _purge_postgres_namespace(store: Any) -> None:
     """Delete this namespace from every shared memory schema on the DSN."""
-    import psycopg
+    from octop.infra.db.pg_runtime import connect_postgres_dsn
 
     ns = str(getattr(store, "_ns", "") or "")
     dsn = str(getattr(store, "_dsn", "") or "")
@@ -549,7 +549,10 @@ def _purge_postgres_namespace(store: Any) -> None:
             ErrorCode.CHECKPOINT_DELETE_FAILED,
             "could not delete agent memory: backend namespace is missing",
         )
-    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+    with (
+        connect_postgres_dsn(dsn, autocommit=True, connect_timeout=5) as conn,
+        conn.cursor() as cur,
+    ):
         cur.execute(
             """
             SELECT table_schema, table_name
@@ -773,9 +776,9 @@ def _sqlite_thread_bytes(path: Path) -> dict[str, int]:
 
 
 def _connect_read_only(dsn: str) -> Any:
-    import psycopg
+    from octop.infra.db.pg_runtime import connect_postgres_dsn
 
-    conn = psycopg.connect(dsn)
+    conn = connect_postgres_dsn(dsn, connect_timeout=5)
     conn.read_only = True
     return conn
 

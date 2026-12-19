@@ -199,6 +199,16 @@ Each variable, when set, takes precedence over the matching key in
 | `OCTOP_DATABASE_NAME` | string | `octop` | PostgreSQL database name |
 | `OCTOP_DATABASE_USER` | string | `octop` | PostgreSQL user |
 | `OCTOP_DATABASE_PASSWORD` | string | empty | PostgreSQL password (overrides file; prefer env in production) |
+| `OCTOP_DATABASE_POOL_MIN_SIZE` | int | `1` | Minimum PostgreSQL control-plane pool connections per replica |
+| `OCTOP_DATABASE_POOL_MAX_SIZE` | int | `8` | Maximum PostgreSQL control-plane pool connections per replica (must be >= min size) |
+| `OCTOP_DATABASE_CONNECT_TIMEOUT` | int (seconds) | `5` | libpq connect timeout for pooled and raw PostgreSQL connections (1–300) |
+| `OCTOP_DATABASE_STATEMENT_TIMEOUT_MS` | int (ms) | `0` | `statement_timeout` applied to PostgreSQL work connections; `0` leaves the server default |
+| `OCTOP_DATABASE_LOCK_TIMEOUT_MS` | int (ms) | `0` | `lock_timeout` applied to PostgreSQL work connections; `0` leaves the server default |
+| `OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` | int (ms) | `0` | `idle_in_transaction_session_timeout`; `0` leaves the server default |
+| `OCTOP_DATABASE_SSLMODE` | libpq sslmode | empty | `disable`/`allow`/`prefer`/`require`/`verify-ca`/`verify-full`; overrides URL query `sslmode` when set |
+| `OCTOP_DATABASE_SSLROOTCERT` | path | empty | CA certificate path added to the libpq DSN (must exist inside the container; also honored by pg_dump/restore) |
+| `OCTOP_DATABASE_POOLING_MODE` | `session` \| `transaction` | `session` | Use `transaction` behind PgBouncer/RDS Proxy transaction pooling; requires `OCTOP_DATABASE_DIRECT_URL` |
+| `OCTOP_DATABASE_DIRECT_URL` | DSN | empty | Direct PostgreSQL DSN for LISTEN, migrations, session advisory locks and content-table adoption when transaction pooling is used |
 | `OCTOP_ADMIN_USERNAME` | string | empty | Pre-fills the first-admin username in `octop init` |
 | `OCTOP_ADMIN_PASSWORD` | string | empty | Pre-fills the first-admin password in `octop init` |
 | `OCTOP_ADMIN_DISPLAY_NAME` | string | empty | Pre-fills the admin display name |
@@ -213,8 +223,20 @@ Each variable, when set, takes precedence over the matching key in
 
 Invalid integer values are logged and ignored — the on-disk default
 remains in effect. `database_env_configured()` returns `True` when any
-`OCTOP_DATABASE_*` is set, which lets `OctopServer.start()` pick the
-configured backend at boot.
+`OCTOP_DATABASE_*` connection key is set, which lets `OctopServer.start()`
+pick the configured backend at boot. The same tuning/TLS keys can be written
+in `config.json` under `database` using snake_case names (`pool_min_size`,
+`pool_max_size`, `connect_timeout_seconds`, `statement_timeout_ms`,
+`lock_timeout_ms`, `idle_in_transaction_timeout_ms`, `sslmode`, `sslrootcert`,
+`pooling_mode`, `direct_url`); environment variables win over the file.
+
+`pooling_mode=transaction` rejects startup unless `direct_url` is set. PostgreSQL
+connection pools running in transaction mode disable libpq prepared statements
+and apply the timeout settings with `SET LOCAL` per transaction. LISTEN/NOTIFY,
+migrations, session-level advisory locks (`app_ops_lock` and the migration
+lock), legacy content-table adoption and the PostgreSQL content backend use
+`direct_url`, so it must bypass PgBouncer/RDS Proxy. Session-level pooling or a
+direct PostgreSQL connection need only `pooling_mode=session`.
 
 **Docker Compose:** put `OCTOP_DATABASE_*` in `deploy/docker/.env` *and* ensure
 they are listed under `environment:` in `deploy/docker/docker-compose.yml`

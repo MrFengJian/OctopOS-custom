@@ -98,6 +98,24 @@ postgresql:
 database:
   host: ""
   port: 5432
+  pool:
+    minSize: 1
+    maxSize: 8
+  connectTimeoutSeconds: 5
+  # 0 disables the server-side timeout (PostgreSQL default).
+  statementTimeoutMs: 0
+  lockTimeoutMs: 0
+  idleInTransactionTimeoutMs: 0
+  # sslmode matches libpq values (prefer/require/verify-ca/verify-full/...).
+  # Empty keeps the DSN behavior (prefer for discrete fields).
+  sslmode: ""
+  # Path to a CA certificate mounted in the container when using verify-ca/full.
+  sslrootcert: ""
+  # session: direct PostgreSQL or PgBouncer session pooling.
+  # transaction: PgBouncer/RDS Proxy transaction pooling; requires directUrlSecret.
+  poolingMode: session
+  directUrlSecret: ""
+  directUrlSecretKey: url
 
 nameOverride: ""
 fullnameOverride: ""

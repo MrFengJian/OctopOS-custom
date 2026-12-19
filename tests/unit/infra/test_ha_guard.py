@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from octop.config import DatabaseConfig, OctopConfig
+from octop.config import DatabaseConfig, OctopConfig, parse_database_config
 from octop.infra.db.factory import open_database
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.ha import assert_ha_database_supported, ha_enabled
@@ -405,3 +405,99 @@ def test_ha_local_capability_matrix_rejects_obsidian_cli(monkeypatch: pytest.Mon
     assert validate_create_credentials("feishu-cli", {"app_id": "cli_x", "app_secret": "sec"})[
         "cli_config_key"
     ]
+
+
+def test_ha_checker_pgbouncer_transaction_pooling_requires_direct_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.ha import HAConfigChecker
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    pg = DatabaseConfig(
+        driver="postgresql",
+        host="pooler.example",
+        database="octop",
+        user="octop",
+        pooling_mode="transaction",
+    )
+    checker = HAConfigChecker(
+        config=OctopConfig(database=pg),
+        services=_services(),
+        instance_id="replica-a",
+        version="1.0.0",
+    )
+    report = checker.validate()
+    assert not report.ok
+    assert report.reason == "ha_postgres_transaction_pooling_requires_direct_url"
+
+    pooled = {
+        "driver": "postgresql",
+        "host": "pooler.example",
+        "database": "octop",
+        "user": "octop",
+        "url": "postgresql://octop:x@pooler.example:6432/octop",
+        "pooling_mode": "transaction",
+        "direct_url": "postgresql://octop:x@pooler.example:6432/octop",
+    }
+    checker = HAConfigChecker(
+        config=OctopConfig(database=parse_database_config(pooled)),
+        services=_services(),
+        instance_id="replica-a",
+        version="1.0.0",
+    )
+    report = checker.validate()
+    assert not report.ok
+    assert report.reason == "ha_postgres_transaction_pooling_direct_url_is_pooled"
+
+
+def test_ha_checker_warns_on_transaction_pooling_and_disabled_tls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.ha import HAConfigChecker
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    monkeypatch.setenv("OCTOP_TRUSTED_PROXIES", "10.0.0.0/8")
+    pg = parse_database_config(
+        {
+            "driver": "postgresql",
+            "host": "pooler.example",
+            "database": "octop",
+            "user": "octop",
+            "url": "postgresql://octop:x@pooler.example:6432/octop",
+            "pooling_mode": "transaction",
+            "direct_url": "postgresql://octop:x@db.example:5432/octop",
+            "sslmode": "disable",
+        }
+    )
+    checker = HAConfigChecker(
+        config=OctopConfig(database=pg),
+        services=_services(),
+        instance_id="replica-a",
+        version="1.0.0",
+    )
+    report = checker.validate()
+    assert report.ok
+    joined = " ".join(report.warnings)
+    assert "transaction pooling" in joined
+    assert "sslmode=disable" in joined
+
+
+def test_open_database_rejects_transaction_pooling_without_direct_url(
+    tmp_path: Path,
+) -> None:
+    paths = PathLayout(tmp_path / ".octop")
+    paths.ensure_root()
+    cfg = OctopConfig(
+        database=DatabaseConfig(
+            driver="postgresql",
+            host="pooler.example",
+            database="octop",
+            user="octop",
+            pooling_mode="transaction",
+        )
+    )
+    with pytest.raises(OctopError) as exc:
+        open_database(cfg, paths)
+    assert exc.value.code is ErrorCode.INTERNAL_ERROR
+    assert "direct_url" in exc.value.message

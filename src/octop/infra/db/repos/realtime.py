@@ -9,6 +9,7 @@ read the row from the table.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from octop.infra.db.lease import unix_now_sql
@@ -52,7 +53,21 @@ class RealtimeFrameRepo:
         target_key: str,
         frame_json: str,
     ) -> int:
+        return self.publish_many([(origin_instance_id, target_kind, target_key, frame_json)])[0]
+
+    def publish_many(
+        self,
+        frames: Sequence[tuple[str, str, str, str]],
+    ) -> list[int]:
+        """Insert a batch of frames in one transaction, preserving id order.
+
+        Batching amortizes the publish advisory lock for concurrent WS pushes:
+        the lock is held for one transaction instead of one commit per frame.
+        """
+        if not frames:
+            return []
         now = unix_now_sql(self._db.dialect)
+        ids: list[int] = []
         with self._db.transaction() as conn:
             if self._db.dialect == "postgresql":
                 # Serialize publishes so identity id order matches commit order;
@@ -62,18 +77,24 @@ class RealtimeFrameRepo:
                     "SELECT pg_advisory_xact_lock(hashtext(?::text))",
                     (REALTIME_PUBLISH_LOCK_KEY,),
                 )
-            row = conn.execute(
+            insert_sql = (
                 "INSERT INTO realtime_frames("
                 "origin_instance_id, target_kind, target_key, frame_json, created_at"
-                f") VALUES (?, ?, ?, ?, {now}) RETURNING id",
-                (origin_instance_id, target_kind, target_key, frame_json),
-            ).fetchone()
-            if row is None:
-                raise RuntimeError("realtime_frames insert returned no id")
-            frame_id = int(row[0])
+                f") VALUES (?, ?, ?, ?, {now}) RETURNING id"
+            )
+            for origin_instance_id, target_kind, target_key, frame_json in frames:
+                row = conn.execute(
+                    insert_sql,
+                    (origin_instance_id, target_kind, target_key, frame_json),
+                ).fetchone()
+                if row is None:
+                    raise RuntimeError("realtime_frames insert returned no id")
+                ids.append(int(row[0]))
             if self._db.dialect == "postgresql":
-                conn.execute("SELECT pg_notify(?, ?)", (REALTIME_CHANNEL, str(frame_id)))
-        return frame_id
+                # LISTEN wakes polling; one notification per batch is enough to
+                # drain all rows (the payload is not used for ordering).
+                conn.execute("SELECT pg_notify(?, ?)", (REALTIME_CHANNEL, str(ids[-1])))
+        return ids
 
     def max_id(self) -> int:
         with self._db.connect() as conn:
@@ -81,6 +102,31 @@ class RealtimeFrameRepo:
                 "SELECT COALESCE(MAX(id), 0) AS max_id FROM realtime_frames"
             ).fetchone()
         return int(row[0]) if row is not None else 0
+
+    def sequence_value(self) -> int:
+        """Last id allocated by the identity/autoincrement sequence.
+
+        Used by consumers to detect a failover that rewound the sequence even
+        after old rows were purged (``MAX(id)`` alone cannot see that).
+        """
+        with self._db.connect() as conn:
+            if self._db.dialect == "postgresql":
+                try:
+                    row = conn.execute(
+                        "SELECT last_value, is_called FROM realtime_frames_id_seq"
+                    ).fetchone()
+                except Exception:
+                    return self.max_id()
+                if row is None or not bool(row[1]):
+                    return 0
+                return int(row[0])
+            try:
+                row = conn.execute(
+                    "SELECT seq FROM sqlite_sequence WHERE name = 'realtime_frames'"
+                ).fetchone()
+            except Exception:
+                return self.max_id()
+            return int(row[0]) if row is not None else 0
 
     def list_after(
         self,

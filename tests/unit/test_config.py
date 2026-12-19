@@ -579,3 +579,99 @@ def test_games_section_rejects_bad_entries(tmp_path: Path):
                 }
             ]
         )
+
+
+def test_database_runtime_settings_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOP_DATABASE_DRIVER", "postgresql")
+    monkeypatch.setenv("OCTOP_DATABASE_HOST", "db.example.com")
+    monkeypatch.setenv("OCTOP_DATABASE_NAME", "octop")
+    monkeypatch.setenv("OCTOP_DATABASE_USER", "octop")
+    monkeypatch.setenv("OCTOP_DATABASE_POOL_MIN_SIZE", "2")
+    monkeypatch.setenv("OCTOP_DATABASE_POOL_MAX_SIZE", "12")
+    monkeypatch.setenv("OCTOP_DATABASE_CONNECT_TIMEOUT", "9")
+    monkeypatch.setenv("OCTOP_DATABASE_STATEMENT_TIMEOUT_MS", "15000")
+    monkeypatch.setenv("OCTOP_DATABASE_LOCK_TIMEOUT_MS", "2000")
+    monkeypatch.setenv("OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", "30000")
+    monkeypatch.setenv("OCTOP_DATABASE_SSLMODE", "verify-full")
+    monkeypatch.setenv("OCTOP_DATABASE_SSLROOTCERT", "/etc/ssl/pg-ca.crt")
+    cfg = load_config(tmp_path / "config.json").database
+    assert cfg.pool_min_size == 2
+    assert cfg.pool_max_size == 12
+    assert cfg.connect_timeout_seconds == 9
+    assert cfg.statement_timeout_ms == 15000
+    assert cfg.lock_timeout_ms == 2000
+    assert cfg.idle_in_transaction_timeout_ms == 30000
+    assert cfg.sslmode == "verify-full"
+    assert cfg.sslrootcert == "/etc/ssl/pg-ca.crt"
+    info = conninfo_to_dict(cfg.postgresql_conninfo())
+    assert info["sslmode"] == "verify-full"
+    assert info["sslrootcert"] == "/etc/ssl/pg-ca.crt"
+
+
+def test_database_ssl_params_override_url_query_without_losing_other_params() -> None:
+    cfg = parse_database_config(
+        {
+            "driver": "postgresql",
+            "host": "db.example",
+            "database": "octop",
+            "user": "u",
+            "url": "postgresql://u:p@db.example:5432/octop?application_name=app&sslmode=prefer",
+            "sslmode": "require",
+            "sslrootcert": "/etc/ssl/ca.crt",
+        }
+    )
+    info = conninfo_to_dict(cfg.postgresql_conninfo())
+    assert info["sslmode"] == "require"
+    assert info["sslrootcert"] == "/etc/ssl/ca.crt"
+    assert info["application_name"] == "app"
+
+
+def test_database_transaction_pooling_uses_direct_url_for_session_conninfo() -> None:
+    cfg = parse_database_config(
+        {
+            "driver": "postgresql",
+            "host": "pooler.example",
+            "database": "octop",
+            "user": "app",
+            "url": "postgresql://app:pw@pooler.example:6432/octop",
+            "pooling_mode": "transaction",
+            "direct_url": "postgresql://app:pw@db.example:5432/octop?sslmode=require",
+        }
+    )
+    assert cfg.pooling_mode == "transaction"
+    assert cfg.postgresql_conninfo() == "postgresql://app:pw@pooler.example:6432/octop"
+    assert cfg.postgresql_session_conninfo() == (
+        "postgresql://app:pw@db.example:5432/octop?sslmode=require"
+    )
+
+
+def test_database_transaction_pooling_requires_direct_url() -> None:
+    with pytest.raises(ValueError, match="direct_url"):
+        parse_database_config(
+            {
+                "driver": "postgresql",
+                "host": "pooler.example",
+                "database": "octop",
+                "user": "octop",
+                "pooling_mode": "transaction",
+            }
+        )
+
+
+def test_database_runtime_settings_are_validated() -> None:
+    base = {
+        "driver": "postgresql",
+        "host": "db.example",
+        "database": "octop",
+        "user": "octop",
+    }
+    with pytest.raises(ValueError, match="pool_max_size"):
+        parse_database_config({**base, "pool_min_size": 4, "pool_max_size": 2})
+    with pytest.raises(ValueError, match="sslmode"):
+        parse_database_config({**base, "sslmode": "bogus"})
+    with pytest.raises(ValueError, match="pooling_mode"):
+        parse_database_config({**base, "pooling_mode": "statement"})
+    with pytest.raises(ValueError, match="scheme"):
+        parse_database_config({**base, "direct_url": "mysql://u@h/db"})

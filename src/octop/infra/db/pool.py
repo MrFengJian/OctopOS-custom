@@ -8,8 +8,11 @@ import sqlite3
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+
+from octop.infra.db.pg_runtime import apply_postgres_timeouts, connect_postgres
 
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
@@ -194,30 +197,105 @@ def _split_sql_statements(sql: str) -> list[str]:
 class PostgresPool:
     dialect: str = "postgresql"
 
-    def __init__(self, conninfo: str, *, min_size: int = 1, max_size: int = 8) -> None:
+    def __init__(
+        self,
+        conninfo: str,
+        *,
+        min_size: int = 1,
+        max_size: int = 8,
+        connect_timeout_seconds: int = 5,
+        statement_timeout_ms: int = 0,
+        lock_timeout_ms: int = 0,
+        idle_in_transaction_timeout_ms: int = 0,
+        pooling_mode: str = "session",
+        session_conninfo: str | None = None,
+    ) -> None:
         from psycopg_pool import ConnectionPool
 
+        if min_size < 1 or max_size < min_size:
+            raise ValueError("PostgreSQL pool requires 1 <= min_size <= max_size")
+        mode = str(pooling_mode or "session").strip().lower()
+        if mode not in {"session", "transaction"}:
+            raise ValueError("PostgreSQL pooling_mode must be session or transaction")
         self.conninfo = conninfo
+        self.session_conninfo = session_conninfo or conninfo
+        self.min_size = int(min_size)
+        self.max_size = int(max_size)
+        self.connect_timeout_seconds = max(1, int(connect_timeout_seconds))
+        self.statement_timeout_ms = max(0, int(statement_timeout_ms))
+        self.lock_timeout_ms = max(0, int(lock_timeout_ms))
+        self.idle_in_transaction_timeout_ms = max(0, int(idle_in_transaction_timeout_ms))
+        self.pooling_mode = mode
+        self._has_timeouts = any(
+            value > 0
+            for value in (
+                self.statement_timeout_ms,
+                self.lock_timeout_ms,
+                self.idle_in_transaction_timeout_ms,
+            )
+        )
+        kwargs: dict[str, Any] = {
+            "row_factory": _compat_row_factory,
+            "connect_timeout": self.connect_timeout_seconds,
+        }
+        configure = None
+        if mode == "transaction":
+            # Prepared statements are session state and break under transaction
+            # pooling (PgBouncer / RDS Proxy). Timeouts are applied per transaction.
+            kwargs["prepare_threshold"] = None
+        elif self._has_timeouts:
+            configure = partial(
+                apply_postgres_timeouts,
+                statement_timeout_ms=self.statement_timeout_ms,
+                lock_timeout_ms=self.lock_timeout_ms,
+                idle_in_transaction_timeout_ms=self.idle_in_transaction_timeout_ms,
+            )
         self._pool = ConnectionPool(
             conninfo=conninfo,
-            min_size=min_size,
-            max_size=max_size,
-            kwargs={"row_factory": _compat_row_factory},
+            min_size=self.min_size,
+            max_size=self.max_size,
+            kwargs=kwargs,
+            configure=configure,
             open=True,
+        )
+
+    def _apply_transaction_timeouts(self, conn: Any) -> None:
+        if self.pooling_mode != "transaction" or not self._has_timeouts:
+            return
+        apply_postgres_timeouts(
+            conn,
+            statement_timeout_ms=self.statement_timeout_ms,
+            lock_timeout_ms=self.lock_timeout_ms,
+            idle_in_transaction_timeout_ms=self.idle_in_transaction_timeout_ms,
+            local=True,
         )
 
     @contextmanager
     def connect(self) -> Iterator[_PgConnectionProxy]:
         with self._pool.connection() as conn:
+            self._apply_transaction_timeouts(conn)
             yield _PgConnectionProxy(conn)
 
     @contextmanager
     def transaction(self) -> Iterator[_PgConnectionProxy]:
         with self._pool.connection() as conn, conn.transaction():
+            self._apply_transaction_timeouts(conn)
             yield _PgConnectionProxy(conn)
 
+    def raw_connect(
+        self, *, autocommit: bool = False, apply_timeouts: bool = False, **kwargs: Any
+    ) -> Any:
+        return connect_postgres(
+            self,
+            autocommit=autocommit,
+            apply_timeouts=apply_timeouts,
+            **kwargs,
+        )
+
     def stats(self) -> dict[str, Any]:
-        return dict(self._pool.get_stats())
+        stats = dict(self._pool.get_stats())
+        stats["pool_max_size"] = self.max_size
+        return stats
 
     def close(self) -> None:
         self._pool.close()

@@ -112,6 +112,30 @@ postgresql:
 database:
   host: ""
   port: 5432
+  # Per-replica control-plane pool. Keep replicas * (maxSize + overhead)
+  # within PostgreSQL max_connections; see docs/enterprise-ha.md.
+  pool:
+    minSize: 1
+    maxSize: 8
+  connectTimeoutSeconds: 5
+  # 0 leaves the PostgreSQL server default. Values are milliseconds.
+  statementTimeoutMs: 0
+  lockTimeoutMs: 0
+  idleInTransactionTimeoutMs: 0
+  # libpq sslmode: disable, allow, prefer, require, verify-ca or verify-full.
+  # Leave empty to keep the DSN setting (prefer for host/port fields).
+  sslmode: ""
+  # CA bundle path visible inside the container for verify-ca / verify-full.
+  sslrootcert: ""
+  # session: direct PostgreSQL or PgBouncer session pooling.
+  # transaction: PgBouncer/RDS Proxy transaction pooling. LISTEN, migrations
+  # and session advisory locks then require a direct PostgreSQL URL secret.
+  poolingMode: session
+  # Name of a Secret with key url (directUrlSecretKey) pointing directly at
+  # PostgreSQL, bypassing PgBouncer/RDS Proxy. Required when poolingMode is
+  # transaction. Do not put the URL itself in this file.
+  directUrlSecret: ""
+  directUrlSecretKey: url
 
 # Usually leave these empty. With release name octop, resource names are octop
 # and octop-pgvector.

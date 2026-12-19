@@ -738,7 +738,9 @@ class KnowledgeService:
         if database is not None:
             from octop.infra.knowledge.pg_index import PgVectorKnowledgeIndex
 
-            PgVectorKnowledgeIndex(kb_id, database).delete_kb()
+            index = open_knowledge_index(self._services, kb_id)
+            if isinstance(index, PgVectorKnowledgeIndex):
+                index.delete_kb()
             open_knowledge_graph(self._services, kb_id).clear()
         self._repo.delete_base(kb_id)
         from octop.infra.users.groups import RESOURCE_KNOWLEDGE_BASE, GroupAccess

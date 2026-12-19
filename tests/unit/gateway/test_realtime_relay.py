@@ -141,3 +141,87 @@ def test_realtime_relay_purges_expired_rows(tmp_path: Path) -> None:
         assert repo.purge_expired(retention_seconds=1) == 1
     finally:
         pool.close()
+
+
+async def test_realtime_relay_resyncs_after_sequence_regression(tmp_path: Path) -> None:
+    pool = SqlitePool(tmp_path / "octop.db")
+    run_migrations(pool)
+    repo = RealtimeFrameRepo(pool)
+    frames_a: list[dict[str, Any]] = []
+    frames_b: list[dict[str, Any]] = []
+
+    async def send_a(frame: dict[str, Any]) -> None:
+        frames_a.append(frame)
+
+    async def send_b(frame: dict[str, Any]) -> None:
+        frames_b.append(frame)
+
+    hub_a = WebSocketHub()
+    hub_b = WebSocketHub()
+    hub_a.register("a1", send_a, user_id=7)
+    hub_b.register("b1", send_b, user_id=7)
+    relay_a = RealtimeRelay(
+        repo=repo,
+        hub=hub_a,
+        instance_id="replica-a",
+        conninfo=None,
+        poll_seconds=0.02,
+        retention_seconds=60,
+    )
+    relay_b = RealtimeRelay(
+        repo=repo,
+        hub=hub_b,
+        instance_id="replica-b",
+        conninfo=None,
+        poll_seconds=0.02,
+        retention_seconds=60,
+    )
+    hub_a.set_relay(relay_a.publish)
+    hub_b.set_relay(relay_b.publish)
+    await relay_a.start()
+    await relay_b.start()
+    try:
+        first = {"type": "dashboard_push", "text": "before"}
+        await hub_a.push_to_user(7, first)
+        await _wait_until(lambda: len(frames_b) == 1)
+        assert frames_b == [first]
+
+        # Simulate asynchronous failover losing rows and rewinding the sequence:
+        # the next insert reuses id=1 while relay_b's cursor is already past 1.
+        with pool.transaction() as conn:
+            conn.execute("DELETE FROM realtime_frames")
+            conn.execute("UPDATE sqlite_sequence SET seq = 0 WHERE name = 'realtime_frames'")
+        await asyncio.sleep(0.15)
+        second = {"type": "dashboard_push", "text": "after"}
+        await hub_a.push_to_user(7, second)
+        await _wait_until(lambda: len(frames_b) == 2)
+        assert frames_b == [first, second]
+        assert frames_a == [first, second]
+    finally:
+        await relay_a.stop()
+        await relay_b.stop()
+        pool.close()
+
+
+async def test_realtime_relay_batches_concurrent_publishes(tmp_path: Path) -> None:
+    pool = SqlitePool(tmp_path / "octop.db")
+    run_migrations(pool)
+    repo = RealtimeFrameRepo(pool)
+    hub = WebSocketHub()
+    relay = RealtimeRelay(
+        repo=repo,
+        hub=hub,
+        instance_id="replica-a",
+        conninfo=None,
+        poll_seconds=0.02,
+        retention_seconds=60,
+    )
+    try:
+        sends = [relay.publish("user", "9", {"n": index}) for index in range(6)]
+        await asyncio.gather(*sends)
+        rows = repo.list_after(0, exclude_origin="nobody", limit=50)
+        assert len(rows) == 6
+        assert [json.loads(row.frame_json)["n"] for row in rows] == list(range(6))
+    finally:
+        await relay.stop()
+        pool.close()

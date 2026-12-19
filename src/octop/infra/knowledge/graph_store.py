@@ -16,14 +16,17 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from octop.config import DatabaseConfig
+from octop.infra.db.pg_runtime import connect_postgres
 from octop.infra.utils.paths import PathLayout
 
 STATUS_PENDING = "pending"
@@ -32,6 +35,19 @@ STATUS_READY = "ready"
 STATUS_FAILED = "failed"
 
 _IN_BATCH = 400
+_GRAPH_SCHEMA_READY: WeakKeyDictionary[Any, set[str]] = WeakKeyDictionary()
+_GRAPH_SCHEMA_LOCK = threading.Lock()
+_GRAPH_SCHEMA_TAG = "knowledge_graph"
+
+
+def _graph_schema_ready(key: Any) -> bool:
+    with _GRAPH_SCHEMA_LOCK:
+        return _GRAPH_SCHEMA_TAG in _GRAPH_SCHEMA_READY.get(key, set())
+
+
+def _mark_graph_schema_ready(key: Any) -> None:
+    with _GRAPH_SCHEMA_LOCK:
+        _GRAPH_SCHEMA_READY.setdefault(key, set()).add(_GRAPH_SCHEMA_TAG)
 
 
 def passage_digest(text: str) -> str:
@@ -598,13 +614,31 @@ class PgKnowledgeGraphStore(KnowledgeGraphStore):
     _chunks = "public.knowledge_graph_chunks"
     _mark = "%s"
 
-    def __init__(self, kb_id: str, database: DatabaseConfig) -> None:
+    def __init__(
+        self,
+        kb_id: str,
+        database: DatabaseConfig,
+        *,
+        db: Any | None = None,
+    ) -> None:
         super().__init__(kb_id)
-        self._conninfo = database.postgresql_conninfo()
-        with self._session() as conn:
-            self._prepare(conn)
+        self._database = database
+        self._db = db
+        self._schema_key = db if db is not None else database
+        if not _graph_schema_ready(self._schema_key):
+            with self._session() as conn:
+                self._prepare(conn)
+            _mark_graph_schema_ready(self._schema_key)
 
-    def _connect(self) -> Any:
-        import psycopg
-
-        return psycopg.connect(self._conninfo)
+    @contextmanager
+    def _session(self) -> Iterator[Any]:
+        if self._db is not None:
+            with self._db.transaction() as conn:
+                yield conn
+            return
+        conn = connect_postgres(self._database)
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()

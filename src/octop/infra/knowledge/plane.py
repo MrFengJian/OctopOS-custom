@@ -29,9 +29,27 @@ def postgres_database(source: Any) -> DatabaseConfig | None:
     return cast(DatabaseConfig, database)
 
 
+def postgres_pool(source: Any) -> Any | None:
+    """Return the shared PostgreSQL pool when *source* exposes one."""
+    db = getattr(source, "db", None)
+    if db is None:
+        services = getattr(source, "services", None)
+        if services is not None:
+            db = getattr(services, "db", None)
+    if db is None:
+        repos = getattr(source, "repos", None)
+        if repos is not None:
+            db = getattr(repos, "db", None)
+    if db is None and getattr(source, "dialect", None) == "postgresql":
+        db = source
+    if db is not None and getattr(db, "dialect", None) == "postgresql":
+        return db
+    return None
+
+
 def open_knowledge_index(services: Any, kb_id: str) -> KnowledgeIndex | PgVectorKnowledgeIndex:
     """SQLite sidecar index, or pgvector when the control plane is PostgreSQL."""
     database = postgres_database(services)
     if database is None:
         return KnowledgeIndex(kb_id)
-    return PgVectorKnowledgeIndex(kb_id, database)
+    return PgVectorKnowledgeIndex(kb_id, database, db=postgres_pool(services))

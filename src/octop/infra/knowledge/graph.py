@@ -34,7 +34,7 @@ from octop.infra.knowledge.graph_store import (
     entity_key,
     passage_digest,
 )
-from octop.infra.knowledge.plane import open_knowledge_index, postgres_database
+from octop.infra.knowledge.plane import open_knowledge_index, postgres_database, postgres_pool
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ def open_knowledge_graph(services: Any, kb_id: str) -> KnowledgeGraphStore:
     database = postgres_database(services)
     if database is None:
         return SqliteKnowledgeGraphStore(kb_id)
-    return PgKnowledgeGraphStore(kb_id, database)
+    return PgKnowledgeGraphStore(kb_id, database, db=postgres_pool(services))
 
 
 def graph_enabled(services: Any) -> bool:

@@ -47,9 +47,9 @@ async def app_ops_lock(
         )
 
     def acquire() -> Any:
-        import psycopg  # noqa: PLC0415
+        from octop.infra.db.pg_runtime import connect_postgres  # noqa: PLC0415
 
-        conn = psycopg.connect(conninfo, autocommit=True)
+        conn = connect_postgres(db, autocommit=True, apply_timeouts=False)
         key = _ops_lock_key(app_id, scope)
         deadline = time.monotonic() + max(0.0, timeout_seconds)
         try:

@@ -152,3 +152,57 @@ def test_postgresql_returns_postgres_pool(tmp_path: Path, monkeypatch: pytest.Mo
     pool = open_database(cfg, paths)
     assert pool.dialect == "postgresql"
     assert "octop" in created["conninfo"]
+
+
+def test_postgresql_factory_applies_pool_runtime_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.db import factory as factory_mod
+    from octop.infra.db.pool import PostgresPool
+
+    created: dict[str, object] = {}
+
+    class FakePool(PostgresPool):
+        def __init__(self, conninfo: str, **kwargs: object) -> None:
+            created["conninfo"] = conninfo
+            created.update(kwargs)
+            self.dialect = "postgresql"
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(factory_mod, "PostgresPool", FakePool)
+    root = tmp_path / ".octop"
+    root.mkdir()
+    (root / "config.json").write_text(
+        json.dumps(
+            {
+                "database": {
+                    "driver": "postgresql",
+                    "host": "db.example",
+                    "database": "octop",
+                    "user": "octop",
+                    "url": "postgresql://octop:pw@pooler.example:6432/octop",
+                    "pool_min_size": 2,
+                    "pool_max_size": 11,
+                    "connect_timeout_seconds": 7,
+                    "statement_timeout_ms": 12000,
+                    "lock_timeout_ms": 1500,
+                    "idle_in_transaction_timeout_ms": 20000,
+                    "pooling_mode": "transaction",
+                    "direct_url": "postgresql://octop:pw@db.example:5432/octop",
+                }
+            }
+        )
+    )
+    paths = PathLayout(root)
+    cfg = load_config(paths.config)
+    open_database(cfg, paths)
+    assert created["min_size"] == 2
+    assert created["max_size"] == 11
+    assert created["connect_timeout_seconds"] == 7
+    assert created["statement_timeout_ms"] == 12000
+    assert created["lock_timeout_ms"] == 1500
+    assert created["idle_in_transaction_timeout_ms"] == 20000
+    assert created["pooling_mode"] == "transaction"
+    assert created["session_conninfo"] == "postgresql://octop:pw@db.example:5432/octop"

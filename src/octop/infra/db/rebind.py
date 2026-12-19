@@ -59,6 +59,23 @@ def persist_database_config(config_path: Path, db_config: DatabaseConfig) -> Oct
             if db_config.password:
                 section["password"] = db_config.password
 
+    existing_section = raw.get("database")
+    existing_db: dict[str, Any] = existing_section if isinstance(existing_section, dict) else {}
+    for runtime_key in (
+        "pool_min_size",
+        "pool_max_size",
+        "connect_timeout_seconds",
+        "statement_timeout_ms",
+        "lock_timeout_ms",
+        "idle_in_transaction_timeout_ms",
+        "sslmode",
+        "sslrootcert",
+        "pooling_mode",
+        "direct_url",
+    ):
+        if runtime_key in existing_db:
+            section[runtime_key] = existing_db[runtime_key]
+
     raw["database"] = section
     _atomic_write_json(config_path, raw)
     return load_config(config_path)

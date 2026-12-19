@@ -205,3 +205,7 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 ```
 
 The `octop-pg` Secret still supplies the database name, user, and password. Octop applies control-plane migrations on startup. Do not apply `*.pg.sql` by hand.
+
+Database connections are tuned under `database` in values: `pool.minSize` / `pool.maxSize`, `connectTimeoutSeconds`, `statementTimeoutMs`, `lockTimeoutMs`, `idleInTransactionTimeoutMs`, `sslmode`, `sslrootcert`, and `poolingMode`. The default control-plane pool is 1–8 connections per replica; size PostgreSQL `max_connections` from the formula in `docs/enterprise-ha.md` §10 (per replica: pool max + 1 LISTEN + session locks + raw connections + 1 migration lock, plus an admin reserve).
+
+TLS: set `database.sslmode` (`require`, `verify-ca`, or `verify-full`) and, for a private CA, mount the CA in the Pod and set `database.sslrootcert`. For PgBouncer or RDS Proxy use session pooling, or set `database.poolingMode=transaction` and `database.directUrlSecret` to a Secret containing key `url` with a direct PostgreSQL DSN (LISTEN, migrations and session advisory locks bypass the pooler). Startup/readiness rejects transaction pooling without that direct DSN. PostgreSQL primary/standby failover is handled by the database operator; see `docs/enterprise-ha.md` §10 for recovery behavior, RPO/fencing, and drills.

@@ -510,7 +510,8 @@ class Gateway:
             repo=self._repos.realtime_frame_repo,
             hub=self._ws_hub,
             instance_id=self._instance_id,
-            conninfo=getattr(db, "conninfo", None),
+            conninfo=(getattr(db, "session_conninfo", None) or getattr(db, "conninfo", None)),
+            connect_timeout_seconds=float(getattr(db, "connect_timeout_seconds", 5)),
         )
         self._realtime_relay = relay
         self._ws_hub.set_relay(relay.publish)

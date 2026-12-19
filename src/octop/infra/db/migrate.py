@@ -5266,9 +5266,9 @@ def _postgres_migration_lock(db: DatabasePool) -> Iterator[None]:
     if db.dialect != "postgresql" or not conninfo:
         yield
         return
-    import psycopg  # noqa: PLC0415
+    from octop.infra.db.pg_runtime import connect_postgres  # noqa: PLC0415
 
-    with psycopg.connect(conninfo, autocommit=True) as lock_conn:
+    with connect_postgres(db, autocommit=True, apply_timeouts=False) as lock_conn:
         lock_conn.execute("SELECT pg_advisory_lock(%s)", (_PG_MIGRATION_LOCK_KEY,))
         try:
             yield

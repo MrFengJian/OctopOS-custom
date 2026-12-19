@@ -77,6 +77,36 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.database }}
                   key: password
+            - name: OCTOP_DATABASE_POOL_MIN_SIZE
+              value: {{ .Values.database.pool.minSize | quote }}
+            - name: OCTOP_DATABASE_POOL_MAX_SIZE
+              value: {{ .Values.database.pool.maxSize | quote }}
+            - name: OCTOP_DATABASE_CONNECT_TIMEOUT
+              value: {{ .Values.database.connectTimeoutSeconds | quote }}
+            - name: OCTOP_DATABASE_STATEMENT_TIMEOUT_MS
+              value: {{ .Values.database.statementTimeoutMs | quote }}
+            - name: OCTOP_DATABASE_LOCK_TIMEOUT_MS
+              value: {{ .Values.database.lockTimeoutMs | quote }}
+            - name: OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS
+              value: {{ .Values.database.idleInTransactionTimeoutMs | quote }}
+            - name: OCTOP_DATABASE_POOLING_MODE
+              value: {{ .Values.database.poolingMode | default "session" | quote }}
+            {{- with .Values.database.sslmode }}
+            - name: OCTOP_DATABASE_SSLMODE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.database.sslrootcert }}
+            - name: OCTOP_DATABASE_SSLROOTCERT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if eq (.Values.database.poolingMode | default "session") "transaction" }}
+            {{- $directSecret := required "database.directUrlSecret is required when database.poolingMode is transaction" .Values.database.directUrlSecret }}
+            - name: OCTOP_DATABASE_DIRECT_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $directSecret | quote }}
+                  key: {{ .Values.database.directUrlSecretKey | default "url" | quote }}
+            {{- end }}
             - name: OCTOP_DEFAULT_PASSWORD
               valueFrom:
                 secretKeyRef:

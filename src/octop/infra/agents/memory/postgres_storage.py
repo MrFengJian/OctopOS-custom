@@ -60,10 +60,15 @@ def _predicates(namespace: str, now: datetime) -> dict[str, tuple[str, tuple[Any
 
 
 def _connect(backend: Any) -> Any:
-    import psycopg
     from psycopg.rows import dict_row
 
-    return psycopg.connect(backend._dsn, connect_timeout=5, row_factory=dict_row)
+    from octop.infra.db.pg_runtime import connect_postgres_dsn
+
+    return connect_postgres_dsn(
+        str(backend._dsn),
+        connect_timeout=5,
+        row_factory=dict_row,
+    )
 
 
 def inspect_postgres_storage(backend: Any, *, blocked_reason: str | None = None) -> dict[str, Any]:

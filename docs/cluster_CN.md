@@ -17,6 +17,7 @@
    2. [启动两台 Octop](#52-启动两台-octop)
    3. [前面的代理](#53-前面的代理)
    4. [检查两台是否共用一个库](#54-检查两台是否共用一个库)
+   5. [连接池、TLS 和 PgBouncer](#55-连接池tls-和-pgbouncer)
 6. [在 Kubernetes 上安装](#6-在-kubernetes-上安装)
    1. [要准备的配置](#61-要准备的配置)
    2. [安装](#62-安装)
@@ -216,6 +217,20 @@ curl -fsS http://127.0.0.1:8089/api/health
 
 增加第三台时，使用同一组数据库变量和新的数据目录，再把这台加到代理的后端列表里。
 
+### 5.5 连接池、TLS 和 PgBouncer
+
+每台 Octop 控制面默认 `pool_min_size=1`、`pool_max_size=8`，可通过 `OCTOP_DATABASE_POOL_MIN_SIZE` / `OCTOP_DATABASE_POOL_MAX_SIZE` 调整；`OCTOP_DATABASE_CONNECT_TIMEOUT`（默认 5s）限制建连，`OCTOP_DATABASE_STATEMENT_TIMEOUT_MS` / `OCTOP_DATABASE_LOCK_TIMEOUT_MS` / `OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`（默认 0 表示用数据库默认）限制工作连接超时。Helm 对应 `database.pool.minSize`、`database.pool.maxSize` 与 `database.*Timeout*`。
+
+连接预算按每副本 `pool_max_size + 1（LISTEN）+ 会话锁并发（默认按 4）+ 裸连接并发（默认按 2）+ 1（启动迁移锁）` 计算，再乘副本数并加管理预留 20。例如 3 副本、pool max 8 建议 PostgreSQL `max_connections >= 3*16+20=68`。聚合 SQLite/内容/记忆等瞬时连接并发很高时按实际值上调；后台任务的 workspace/记忆连接不都来自控制面池。完整公式和默认值见 [enterprise-ha.md](./enterprise-ha.md) 第 10 节。
+
+TLS 统一用 `OCTOP_DATABASE_SSLMODE`（`require`/`verify-ca`/`verify-full` 等）与 `OCTOP_DATABASE_SSLROOTCERT`；显式值会覆盖 `OCTOP_DATABASE_URL` 里的 `sslmode`，并同步到知识库/技能包 PostgreSQL 内容后端（此前 hardcode `prefer`）。CA 文件需挂进容器路径；使用 PostgreSQL workspace backend 时如要自定义 CA，需安装到系统信任或设置 libpq 的 `PGSSLROOTCERT`。
+
+PgBouncer / RDS Proxy：
+- **session pooling** 可直接用，保持默认 `OCTOP_DATABASE_POOLING_MODE=session`。
+- **transaction pooling** 与 session 级 `pg_advisory_lock`、`LISTEN/NOTIFY`、prepared statements 不兼容，必须再提供绕过代理的直连 DSN：`OCTOP_DATABASE_POOLING_MODE=transaction` + `OCTOP_DATABASE_DIRECT_URL=postgresql://...@主库:5432/...`。缺少直连 URL 或直连 URL 与池化 URL 相同会启动/readiness 报错；配置后普通事务走池化 DSN，LISTEN、迁移、会话锁和 legacy 内容表迁移走直连 DSN，控制面池禁用服务端 prepared statements、超时改为每事务 `SET LOCAL`。Helm 用 `database.poolingMode=transaction` 和 `database.directUrlSecret`（Secret 的 `url` key）。
+
+主备切换由 DBA/托管服务负责：同步复制 RPO=0，异步复制 RPO 取决于复制；旧主必须被 fencing，不能继续写入。切换后 Octop 会丢弃坏连接并重连、重新订阅 LISTEN、依赖 PostgreSQL 释放失联连接的 session advisory lock，并按 DB 时钟在租期到期后接管任务；`realtime_frames` 还检测 identity 序列回退并重放/去重最近窗口，避免跳过新帧。演练步骤和自动化测试见 [enterprise-ha.md](./enterprise-ha.md) 第 10 节；容器化主备提升演练可运行 `OCTOP_TEST_DOCKER_PG=1 uv run pytest tests/integration/test_pg_failover_container.py -q`（需要 Docker 与 `pgvector/pgvector:pg16`，默认跳过）。
+
 ## 6. 在 Kubernetes 上安装
 
 机器已经在 Kubernetes 里时，用 Helm 一次装上三部分：带 pgvector 的 PostgreSQL、默认两个副本的 Octop，以及对外的 Ingress。数据库是单副本，数据卷 20Gi，集群需要有默认的 StorageClass。要能拉取 `pgvector/pgvector:pg16` 和 `ghcr.io/tencentcloud/octop:<版本>`。需要 Kubernetes 1.25 或更新版本，以及 Helm 3。参数说明写在 [deploy/helm/octop/README_CN.md](../deploy/helm/octop/README_CN.md)。Chart 不安装 HorizontalPodAutoscaler，副本数只通过 `replicaCount` 修改。
@@ -363,7 +378,7 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 
 - 控制面使用 PostgreSQL，副本数至少 2，所有副本版本相同；入口按健康检查摘除不可用副本，并按 cookie 固定浏览器（见 [第 5.3 节](#53-前面的代理)、[第 6.3 节](#63-更换域名)）。
 - 专家使用可迁移的工作区后端（PostgreSQL、OpenSandbox、S3、COS 等），不要依赖本机目录或 Pod 的 emptyDir；可用用户策略 `allowed_backend_types` 限制新专家不使用本地文件系统（见 [第 3.1 节](#31-专家的文件)）。
-- PostgreSQL 的高可用与备份由部署方负责：使用托管数据库或自建流复制，并定期做 `pg_dump` 恢复演练。Octop 不提供数据库故障转移；同步复制 RPO 为 0，异步复制为秒级。
+- PostgreSQL 的高可用与备份由部署方负责：使用托管数据库或自建流复制，并定期做 `pg_dump` 恢复演练。Octop 不提供数据库故障转移；同步复制 RPO 为 0，异步复制 RPO 取决于复制与切换方式；旧主 fencing/防 split-brain 由部署方负责。切换后 Octop 连接池、LISTEN、session lock、DB 时钟租约与 realtime 游标按 [enterprise-ha.md](./enterprise-ha.md) 第 10 节恢复；事务池需 session pooling 或直连 DSN。
 
 切换目标：
 

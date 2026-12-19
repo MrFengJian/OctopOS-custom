@@ -38,10 +38,22 @@ def open_database(config: OctopConfig, paths: PathLayout) -> DatabasePool:
     env overrides are set, falls back to ``paths.db`` (legacy layout).
     """
     db_cfg = config.database
+    from octop.infra.db.pg_runtime import assert_postgres_runtime_supported  # noqa: PLC0415
     from octop.infra.ha import assert_ha_database_supported  # noqa: PLC0415
 
     assert_ha_database_supported(db_cfg)
+    assert_postgres_runtime_supported(db_cfg)
     if db_cfg.is_postgresql:
-        return PostgresPool(db_cfg.postgresql_conninfo())
+        return PostgresPool(
+            db_cfg.postgresql_conninfo(),
+            min_size=db_cfg.pool_min_size,
+            max_size=db_cfg.pool_max_size,
+            connect_timeout_seconds=db_cfg.connect_timeout_seconds,
+            statement_timeout_ms=db_cfg.statement_timeout_ms,
+            lock_timeout_ms=db_cfg.lock_timeout_ms,
+            idle_in_transaction_timeout_ms=db_cfg.idle_in_transaction_timeout_ms,
+            pooling_mode=db_cfg.pooling_mode,
+            session_conninfo=db_cfg.postgresql_session_conninfo(),
+        )
 
     return SqlitePool(resolve_sqlite_db_path(config, paths))

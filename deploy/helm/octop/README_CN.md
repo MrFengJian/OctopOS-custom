@@ -204,3 +204,7 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 ```
 
 `octop-pg` 这个 Secret 仍然提供库名、用户和口令。控制面迁移由 Octop 启动时执行，不需要手工跑 `*.pg.sql`。
+
+数据库连接参数在 values 的 `database` 下设置：`pool.minSize` / `pool.maxSize`、`connectTimeoutSeconds`、`statementTimeoutMs`、`lockTimeoutMs`、`idleInTransactionTimeoutMs`、`sslmode`、`sslrootcert` 和 `poolingMode`。默认每副本控制面连接池 1–8；数据库 `max_connections` 按 `docs/enterprise-ha.md` 第 10 节公式计算（每副本：pool max + 1 条 LISTEN + 会话锁 + 裸连接 + 1 条迁移锁，再加管理预留）。
+
+TLS：设置 `database.sslmode`（`require` / `verify-ca` / `verify-full`），私有 CA 需挂进 Pod 并设置 `database.sslrootcert`。使用 PgBouncer 或 RDS Proxy 时可选 session pooling，或设置 `database.poolingMode=transaction` 与 `database.directUrlSecret`（Secret 的 `url` key 为绕过代理的直连 PostgreSQL DSN；缺少该直连 DSN 会被启动/readiness 拒绝）。PostgreSQL 主备切换由数据库运维方负责，应用恢复行为、RPO/fencing 与演练见 `docs/enterprise-ha.md` 第 10 节。

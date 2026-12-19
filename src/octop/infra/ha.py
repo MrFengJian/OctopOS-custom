@@ -425,6 +425,9 @@ class HAConfigChecker:
         proxy_fatal, proxy_warnings = _check_trusted_proxies()
         fatal.extend(proxy_fatal)
         warnings.extend(proxy_warnings)
+        pg_fatal, pg_warnings = self._postgres_runtime_checks()
+        fatal.extend(pg_fatal)
+        warnings.extend(pg_warnings)
 
         workspace_fatal, workspace_warnings, targets = self._workspace_checks(strict_mode)
         fatal.extend(workspace_fatal)
@@ -438,6 +441,58 @@ class HAConfigChecker:
             fatal=tuple(fatal),
             warnings=tuple(dict.fromkeys(warnings)),
         )
+
+    def _postgres_runtime_checks(self) -> tuple[list[HAConfigIssue], list[str]]:
+        database = getattr(self._config, "database", None)
+        if database is None or not getattr(database, "is_postgresql", False):
+            return [], []
+        fatal: list[HAConfigIssue] = []
+        warnings: list[str] = []
+        mode = str(getattr(database, "pooling_mode", "session") or "session").strip().lower()
+        direct = str(getattr(database, "direct_url", "") or "").strip()
+        if mode not in {"session", "transaction"}:
+            fatal.append(
+                HAConfigIssue(
+                    "ha_postgres_invalid_pooling_mode",
+                    "database.pooling_mode must be session or transaction",
+                )
+            )
+        elif mode == "transaction":
+            if not direct:
+                fatal.append(
+                    HAConfigIssue(
+                        "ha_postgres_transaction_pooling_requires_direct_url",
+                        "PostgreSQL transaction pooling requires database.direct_url "
+                        "(OCTOP_DATABASE_DIRECT_URL) for LISTEN, migrations and session "
+                        "advisory locks",
+                    )
+                )
+            else:
+                primary = ""
+                try:
+                    primary = str(database.postgresql_conninfo())
+                except Exception:
+                    primary = ""
+                if primary and direct == primary:
+                    fatal.append(
+                        HAConfigIssue(
+                            "ha_postgres_transaction_pooling_direct_url_is_pooled",
+                            "database.direct_url must point directly at PostgreSQL, not "
+                            "at the PgBouncer/RDS Proxy transaction-pooling URL",
+                        )
+                    )
+                else:
+                    warnings.append(
+                        "PostgreSQL transaction pooling mode is enabled; LISTEN, migrations "
+                        "and session advisory locks use OCTOP_DATABASE_DIRECT_URL. Keep that "
+                        "DSN pointed directly at PostgreSQL, bypassing PgBouncer/RDS Proxy."
+                    )
+        if str(getattr(database, "sslmode", "") or "").strip().lower() == "disable":
+            warnings.append(
+                "database.sslmode=disable turns off PostgreSQL TLS; use require, "
+                "verify-ca or verify-full on shared networks"
+            )
+        return fatal, warnings
 
     def _workspace_checks(
         self,

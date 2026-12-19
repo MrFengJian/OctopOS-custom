@@ -9,14 +9,31 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Collection, Sequence
+import threading
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from octop.config import DatabaseConfig
 from octop.infra.db.file_store import KNOWLEDGE_CHUNKS, adopt_legacy_content_tables
+from octop.infra.db.pg_runtime import connect_postgres
 from octop.infra.knowledge.index import Hit
 
 _TABLE = f"public.{KNOWLEDGE_CHUNKS}"
+_SCHEMA_READY: WeakKeyDictionary[Any, set[str]] = WeakKeyDictionary()
+_SCHEMA_LOCK = threading.Lock()
+_SCHEMA_TAG = "knowledge_chunks"
+
+
+def _schema_ready(key: Any) -> bool:
+    with _SCHEMA_LOCK:
+        return _SCHEMA_TAG in _SCHEMA_READY.get(key, set())
+
+
+def _mark_schema_ready(key: Any) -> None:
+    with _SCHEMA_LOCK:
+        _SCHEMA_READY.setdefault(key, set()).add(_SCHEMA_TAG)
 
 
 def _vector_literal(values: Sequence[float]) -> str:
@@ -26,19 +43,36 @@ def _vector_literal(values: Sequence[float]) -> str:
 class PgVectorKnowledgeIndex:
     """Cosine search over ``public.knowledge_chunks`` for one knowledge base."""
 
-    def __init__(self, kb_id: str, database: DatabaseConfig) -> None:
+    def __init__(
+        self,
+        kb_id: str,
+        database: DatabaseConfig,
+        *,
+        db: Any | None = None,
+    ) -> None:
         self._kb_id = kb_id
         self._database = database
-        self._conninfo = database.postgresql_conninfo()
-        self._ensure_schema()
+        self._db = db
+        self._schema_key = db if db is not None else database
+        if not _schema_ready(self._schema_key):
+            self._ensure_schema()
+            _mark_schema_ready(self._schema_key)
 
-    def _connect(self) -> Any:
-        import psycopg
-
-        return psycopg.connect(self._conninfo)
+    @contextmanager
+    def _session(self) -> Iterator[Any]:
+        if self._db is not None:
+            with self._db.transaction() as conn:
+                yield conn
+            return
+        conn = connect_postgres(self._database)
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
 
     def _ensure_schema(self) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             present = conn.execute("SELECT 1 FROM pg_type WHERE typname = 'vector'").fetchone()
             if present is None:
                 raise RuntimeError(
@@ -67,7 +101,6 @@ class PgVectorKnowledgeIndex:
                 ON {_TABLE} (kb_id, doc_id)
                 """
             )
-            conn.commit()
 
     def replace_doc_chunks(
         self,
@@ -102,7 +135,7 @@ class PgVectorKnowledgeIndex:
                     Jsonb(meta),
                 )
             )
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 f"DELETE FROM {_TABLE} WHERE kb_id = %s AND doc_id = %s",
                 (self._kb_id, doc_id),
@@ -117,11 +150,10 @@ class PgVectorKnowledgeIndex:
                         """,
                         rows,
                     )
-            conn.commit()
 
     def list_doc_chunks(self, doc_id: str) -> list[tuple[int, str]]:
         """Return stored slices for one document, in ordinal order."""
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 f"""
                 SELECT ordinal, text FROM {_TABLE}
@@ -134,7 +166,7 @@ class PgVectorKnowledgeIndex:
 
     def first_chunk_texts(self) -> dict[str, str]:
         """Return the first stored slice for every document in this knowledge base."""
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 f"""
                 SELECT doc_id, text FROM {_TABLE}
@@ -146,7 +178,7 @@ class PgVectorKnowledgeIndex:
 
     def read_doc_chunks(self, doc_id: str) -> list[tuple[str, list[float], dict[str, object]]]:
         """Return one document's chunks as ``(text, embedding, metadata)``, in order."""
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 f"""
                 SELECT text, embedding::text, meta_json FROM {_TABLE}
@@ -168,20 +200,18 @@ class PgVectorKnowledgeIndex:
         return chunks
 
     def delete_doc(self, doc_id: str) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 f"DELETE FROM {_TABLE} WHERE kb_id = %s AND doc_id = %s",
                 (self._kb_id, doc_id),
             )
-            conn.commit()
 
     def delete_kb(self) -> None:
-        with self._connect() as conn:
+        with self._session() as conn:
             conn.execute(
                 f"DELETE FROM {_TABLE} WHERE kb_id = %s",
                 (self._kb_id,),
             )
-            conn.commit()
 
     def search(
         self, query_vec: Sequence[float], k: int, *, doc_ids: Collection[str] | None = None
@@ -199,7 +229,7 @@ class PgVectorKnowledgeIndex:
         if doc_ids is not None:
             params.append(list(doc_ids))
         params.extend([literal, k])
-        with self._connect() as conn:
+        with self._session() as conn:
             rows = conn.execute(
                 f"""
                 SELECT chunk_id, doc_id, ordinal, text, meta_json,

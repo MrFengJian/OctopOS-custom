@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,8 @@ MAX_MAX_UPLOAD_MB = 1024
 DEFAULT_BROWSER_IDLE_TIMEOUT_MINUTES = 30
 
 _VALID_DRIVERS = frozenset({"sqlite", "postgresql"})
+_VALID_SSL_MODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+_VALID_POOLING_MODES = frozenset({"session", "transaction"})
 
 _DATABASE_ENV_KEYS = (
     "OCTOP_DATABASE_URL",
@@ -51,6 +53,17 @@ class DatabaseConfig:
     user: str = "octop"
     password: str | None = None
     url: str | None = None  # verbatim OCTOP_DATABASE_URL when set
+    # PostgreSQL runtime tuning (env/Helm/config.json; defaults keep old behavior).
+    pool_min_size: int = 1
+    pool_max_size: int = 8
+    connect_timeout_seconds: int = 5
+    statement_timeout_ms: int = 0
+    lock_timeout_ms: int = 0
+    idle_in_transaction_timeout_ms: int = 0
+    sslmode: str = ""
+    sslrootcert: str = ""
+    pooling_mode: str = "session"
+    direct_url: str | None = field(default=None, repr=False)
 
     @property
     def is_sqlite(self) -> bool:
@@ -66,14 +79,28 @@ class DatabaseConfig:
         return p if p.is_absolute() else octop_root / p
 
     def postgresql_conninfo(self) -> str:
-        """Return a libpq/psycopg conninfo URL for PostgreSQL."""
+        """Return a libpq/psycopg conninfo URL for pooled PostgreSQL connections."""
         if self.driver != "postgresql":
             raise ValueError("postgresql_conninfo() requires driver=postgresql")
         if self.url:
-            return self.url
-        user = quote(self.user, safe="")
-        auth = user if not self.password else f"{user}:{quote(self.password, safe='')}"
-        return f"postgresql://{auth}@{self.host}:{self.port}/{self.database}"
+            base = self.url
+        else:
+            user = quote(self.user, safe="")
+            auth = user if not self.password else f"{user}:{quote(self.password, safe='')}"
+            base = f"postgresql://{auth}@{self.host}:{self.port}/{self.database}"
+        return _with_postgres_ssl_params(base, self.sslmode, self.sslrootcert)
+
+    def postgresql_session_conninfo(self) -> str:
+        """Return the DSN for session-affine operations (LISTEN, session locks, DDL).
+
+        When ``direct_url`` is set (transaction pooling in front of PostgreSQL),
+        these operations bypass the pooler. Otherwise they use the primary DSN.
+        """
+        if self.driver != "postgresql":
+            raise ValueError("postgresql_session_conninfo() requires driver=postgresql")
+        if self.direct_url:
+            return _with_postgres_ssl_params(self.direct_url, self.sslmode, self.sslrootcert)
+        return self.postgresql_conninfo()
 
 
 @dataclass(frozen=True)
@@ -183,8 +210,21 @@ def _defaults_for_file() -> dict[str, Any]:
     data = asdict(OctopConfig())
     data.pop("database_in_file", None)
     db = dict(data["database"])
-    db.pop("password", None)
-    db.pop("url", None)
+    for key in (
+        "password",
+        "url",
+        "direct_url",
+        "pool_min_size",
+        "pool_max_size",
+        "connect_timeout_seconds",
+        "statement_timeout_ms",
+        "lock_timeout_ms",
+        "idle_in_transaction_timeout_ms",
+        "sslmode",
+        "sslrootcert",
+        "pooling_mode",
+    ):
+        db.pop(key, None)
     data["database"] = db
     return data
 
@@ -352,15 +392,33 @@ def parse_optional_int(raw: object, *, field: str) -> int | None:
     raise ValueError(f"{field} must be an integer or null")
 
 
-def _parse_database_url(url: str) -> dict[str, Any]:
+def _with_postgres_ssl_params(url: str, sslmode: str, sslrootcert: str) -> str:
+    overrides: dict[str, str] = {}
+    if sslmode:
+        overrides["sslmode"] = sslmode
+    if sslrootcert:
+        overrides["sslrootcert"] = sslrootcert
+    if not overrides:
+        return url
+    parts = urlsplit(url)
+    pairs = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key not in overrides
+    ]
+    pairs.extend(overrides.items())
+    return urlunsplit(parts._replace(query=urlencode(pairs, quote_via=quote, safe="/")))
+
+
+def _parse_database_url(url: str, *, label: str = "OCTOP_DATABASE_URL") -> dict[str, Any]:
     parsed = urlparse(url)
     if parsed.scheme not in ("postgresql", "postgres"):
-        msg = f"OCTOP_DATABASE_URL scheme must be postgresql, got {parsed.scheme!r}"
+        msg = f"{label} scheme must be postgresql, got {parsed.scheme!r}"
         raise ValueError(msg)
     if not parsed.hostname:
-        raise ValueError("OCTOP_DATABASE_URL missing host")
+        raise ValueError(f"{label} missing host")
     if not parsed.path or parsed.path == "/":
-        raise ValueError("OCTOP_DATABASE_URL missing database name in path")
+        raise ValueError(f"{label} missing database name in path")
     out: dict[str, Any] = {
         "driver": "postgresql",
         "host": parsed.hostname,
@@ -420,6 +478,54 @@ def parse_database_config(merged: dict[str, Any]) -> DatabaseConfig:
     raw_url = merged.get("url")
     url = str(raw_url).strip() if raw_url is not None and str(raw_url).strip() else None
 
+    def _int_value(key: str, default: int, *, minimum: int, maximum: int | None = None) -> int:
+        raw = merged.get(key, default)
+        if raw is None:
+            raw = default
+        if isinstance(raw, bool):
+            raise ValueError(f"database.{key} must be an integer")
+        try:
+            value = int(str(raw).strip())
+        except ValueError:
+            raise ValueError(f"database.{key} must be an integer") from None
+        if value < minimum or (maximum is not None and value > maximum):
+            bound = f"{minimum}-{maximum}" if maximum is not None else f">= {minimum}"
+            raise ValueError(f"database.{key} must be {bound}, got {value}")
+        return value
+
+    pool_min_size = _int_value("pool_min_size", 1, minimum=1)
+    pool_max_size = _int_value("pool_max_size", 8, minimum=1)
+    if pool_max_size < pool_min_size:
+        raise ValueError("database.pool_max_size must be >= database.pool_min_size")
+    connect_timeout_seconds = _int_value("connect_timeout_seconds", 5, minimum=1, maximum=300)
+    statement_timeout_ms = _int_value("statement_timeout_ms", 0, minimum=0)
+    lock_timeout_ms = _int_value("lock_timeout_ms", 0, minimum=0)
+    idle_in_transaction_timeout_ms = _int_value("idle_in_transaction_timeout_ms", 0, minimum=0)
+
+    sslmode = str(merged.get("sslmode") or "").strip().lower()
+    if sslmode and sslmode not in _VALID_SSL_MODES:
+        allowed = ", ".join(sorted(_VALID_SSL_MODES))
+        raise ValueError(f"database.sslmode must be one of {allowed}, got {sslmode!r}")
+    sslrootcert = str(merged.get("sslrootcert") or "").strip()
+
+    pooling_mode = str(merged.get("pooling_mode") or "session").strip().lower()
+    if pooling_mode not in _VALID_POOLING_MODES:
+        allowed = ", ".join(sorted(_VALID_POOLING_MODES))
+        raise ValueError(f"database.pooling_mode must be one of {allowed}, got {pooling_mode!r}")
+
+    raw_direct = merged.get("direct_url")
+    direct_url = (
+        str(raw_direct).strip() if raw_direct is not None and str(raw_direct).strip() else None
+    )
+    if direct_url is not None:
+        _parse_database_url(direct_url, label="database.direct_url")
+    if pooling_mode == "transaction" and not direct_url:
+        raise ValueError(
+            "database.direct_url (OCTOP_DATABASE_DIRECT_URL) is required when "
+            "database.pooling_mode=transaction: LISTEN, migrations and session advisory "
+            "locks require a direct PostgreSQL connection"
+        )
+
     return DatabaseConfig(
         driver=driver,
         host=host,
@@ -428,6 +534,16 @@ def parse_database_config(merged: dict[str, Any]) -> DatabaseConfig:
         user=user,
         password=password,
         url=url,
+        pool_min_size=pool_min_size,
+        pool_max_size=pool_max_size,
+        connect_timeout_seconds=connect_timeout_seconds,
+        statement_timeout_ms=statement_timeout_ms,
+        lock_timeout_ms=lock_timeout_ms,
+        idle_in_transaction_timeout_ms=idle_in_transaction_timeout_ms,
+        sslmode=sslmode,
+        sslrootcert=sslrootcert,
+        pooling_mode=pooling_mode,
+        direct_url=direct_url,
     )
 
 
@@ -449,6 +565,32 @@ def _apply_database_env(merged_db: dict[str, Any]) -> dict[str, Any]:
         out["user"] = v
     if v := os.environ.get("OCTOP_DATABASE_PASSWORD"):
         out["password"] = v
+    for key, env_name in (
+        ("pool_min_size", "OCTOP_DATABASE_POOL_MIN_SIZE"),
+        ("pool_max_size", "OCTOP_DATABASE_POOL_MAX_SIZE"),
+        ("connect_timeout_seconds", "OCTOP_DATABASE_CONNECT_TIMEOUT"),
+        ("statement_timeout_ms", "OCTOP_DATABASE_STATEMENT_TIMEOUT_MS"),
+        ("lock_timeout_ms", "OCTOP_DATABASE_LOCK_TIMEOUT_MS"),
+        (
+            "idle_in_transaction_timeout_ms",
+            "OCTOP_DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS",
+        ),
+    ):
+        if v := os.environ.get(env_name):
+            default = 1 if key == "pool_min_size" else 0
+            if key == "pool_max_size":
+                default = 8
+            elif key == "connect_timeout_seconds":
+                default = 5
+            out[key] = _coerce_int(env_name, v, int(out.get(key, default)))
+    if v := os.environ.get("OCTOP_DATABASE_SSLMODE"):
+        out["sslmode"] = v.strip().lower()
+    if v := os.environ.get("OCTOP_DATABASE_SSLROOTCERT"):
+        out["sslrootcert"] = v
+    if v := os.environ.get("OCTOP_DATABASE_POOLING_MODE"):
+        out["pooling_mode"] = v.strip().lower()
+    if v := os.environ.get("OCTOP_DATABASE_DIRECT_URL"):
+        out["direct_url"] = v
     return out
 
 
