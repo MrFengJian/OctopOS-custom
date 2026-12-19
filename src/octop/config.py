@@ -17,6 +17,7 @@ DEFAULT_MAX_UPLOAD_MB = 100
 MIN_MAX_UPLOAD_MB = 1
 MAX_MAX_UPLOAD_MB = 1024
 DEFAULT_BROWSER_IDLE_TIMEOUT_MINUTES = 30
+DEFAULT_LOGIN_RECORD_RETENTION_DAYS = 15
 
 _VALID_DRIVERS = frozenset({"sqlite", "postgresql"})
 
@@ -148,6 +149,7 @@ class OctopConfig:
     access_token_ttl_seconds: int = 86400
     login_max_attempts: int = 5
     login_lockout_seconds: int = 900
+    login_record_retention_days: int = DEFAULT_LOGIN_RECORD_RETENTION_DAYS
     cors_origins: list[str] = field(default_factory=list)
     default_timezone: str = "Asia/Shanghai"
     enable_dashboard: bool = True
@@ -301,6 +303,34 @@ def _coerce_int(name: str, value: str, default: int) -> int:
         # Do not log the raw env value — names like OCTOP_*_PASSWORD can flow here.
         logger.warning("env %s is not int; using %s", name, default)
         return default
+
+
+def _parse_login_record_retention_days(raw: object) -> int:
+    if isinstance(raw, bool):
+        days: int | None = None
+    elif isinstance(raw, int):
+        days = raw
+    elif isinstance(raw, str):
+        try:
+            days = int(raw.strip())
+        except ValueError:
+            days = None
+    else:
+        days = None
+    if days is None:
+        logger.warning(
+            "login_record_retention_days is not int; using %s",
+            DEFAULT_LOGIN_RECORD_RETENTION_DAYS,
+        )
+        return DEFAULT_LOGIN_RECORD_RETENTION_DAYS
+    if days < 1:
+        logger.warning(
+            "login_record_retention_days %s is < 1; using %s",
+            days,
+            DEFAULT_LOGIN_RECORD_RETENTION_DAYS,
+        )
+        return DEFAULT_LOGIN_RECORD_RETENTION_DAYS
+    return days
 
 
 def _coerce_bool(name: str, value: str, default: bool) -> bool:
@@ -541,6 +571,12 @@ def load_config(path: Path) -> OctopConfig:
         merged["login_lockout_seconds"] = _coerce_int(
             "OCTOP_LOGIN_LOCKOUT_SECONDS", v, merged.get("login_lockout_seconds", 900)
         )
+    retention_raw = (
+        os.environ["OCTOP_LOGIN_RECORD_RETENTION_DAYS"]
+        if "OCTOP_LOGIN_RECORD_RETENTION_DAYS" in os.environ
+        else merged.get("login_record_retention_days", DEFAULT_LOGIN_RECORD_RETENTION_DAYS)
+    )
+    login_record_retention_days = _parse_login_record_retention_days(retention_raw)
     if (v := os.environ.get("OCTOP_DEFAULT_TIMEZONE")) or (
         v := os.environ.get("OCTOP_CRON_TIMEZONE")
     ):
@@ -667,6 +703,7 @@ def load_config(path: Path) -> OctopConfig:
         access_token_ttl_seconds=int(merged["access_token_ttl_seconds"]),
         login_max_attempts=int(merged.get("login_max_attempts", 5)),
         login_lockout_seconds=int(merged.get("login_lockout_seconds", 900)),
+        login_record_retention_days=login_record_retention_days,
         cors_origins=list(merged.get("cors_origins") or []),
         default_timezone=str(merged.get("default_timezone") or "Asia/Shanghai"),
         enable_dashboard=bool(merged["enable_dashboard"]),

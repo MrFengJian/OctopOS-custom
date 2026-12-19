@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from octop.api.common.client_ip import resolve_client_ip
 from octop.api.common.public_base import resolve_public_base
 from octop.api.common.sso_cookie import (
     cookie_state,
@@ -60,12 +61,18 @@ def _login_error_redirect(server: Any, public_base: str) -> str:
     return _service(server).login_error_frontend(public_base)
 
 
-async def exchange_login_code_response(code: str, server: Any) -> dict[str, Any]:
+async def exchange_login_code_response(
+    code: str,
+    server: Any,
+    *,
+    client_ip: str,
+) -> dict[str, Any]:
     """Exchange a one-time SSO login code for the standard JWT login response."""
     try:
         user = await _service(server).exchange_login_code(code)
     except ValueError as exc:
         raise _bad_request(exc) from exc
+    server.user_manager.record_login(user.id, client_ip)
     secret = server.services.secret_repo.get("jwt")
     ttl = server.services.config.access_token_ttl_seconds
     return {
@@ -139,10 +146,14 @@ async def oidc_callback(
 
 @router.post("/oidc/exchange", summary="Exchange OIDC login code")
 async def oidc_exchange(
-    body: OidcExchangeBody, server: Any = Depends(get_server)
+    body: OidcExchangeBody,
+    request: Request,
+    server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Exchange a short-lived browser login code for the standard JWT login response."""
-    return await exchange_login_code_response(body.code, server)
+    return await exchange_login_code_response(
+        body.code, server, client_ip=resolve_client_ip(request)
+    )
 
 
 @router.get("/oidc/config", summary="Get OIDC provider configuration")

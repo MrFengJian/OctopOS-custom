@@ -80,13 +80,21 @@ async def test_oidc_public_routes_and_exchange_return_login_shape(
     assert callback_response.headers["location"].endswith("#code=one-time")
     assert callback_states == ["browser-state"]
 
-    exchange_response = await c.post("/api/auth/oidc/exchange", json={"code": "one-time"})
+    exchange_response = await c.post(
+        "/api/auth/oidc/exchange",
+        json={"code": "one-time"},
+        headers={"X-Forwarded-For": "203.0.113.77"},
+    )
     assert exchange_response.status_code == 200
     body = exchange_response.json()
     assert body["token_type"] == "Bearer"
     assert body["expires_in"] == srv.services.config.access_token_ttl_seconds
     assert body["user"]["username"] == "admin"
     assert body["access_token"]
+
+    users = await c.get("/api/users", headers=bearer(body["access_token"]))
+    admin_row = next(u for u in users.json() if u["username"] == "admin")
+    assert admin_row["last_login_ip"] == "203.0.113.77"
 
 
 async def test_oidc_config_requires_admin_and_returns_public_callback_url(

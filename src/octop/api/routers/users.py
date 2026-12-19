@@ -90,7 +90,13 @@ class UserBatchResponse(BaseModel):
     failed: int
 
 
-def _row_to_dict(r: Any, policy: Any | None = None, server: Any = None) -> dict[str, Any]:
+def _row_to_dict(
+    r: Any,
+    policy: Any | None = None,
+    server: Any = None,
+    *,
+    login: Any | None = None,
+) -> dict[str, Any]:
     now = int(time.time())
     locked_until = int(getattr(r, "login_locked_until", 0) or 0)
     locked = locked_until > now and not bool(r.disabled)
@@ -108,6 +114,8 @@ def _row_to_dict(r: Any, policy: Any | None = None, server: Any = None) -> dict[
         "login_locked": locked,
         "login_locked_until": locked_until if locked else 0,
         "login_retry_after_seconds": retry_after,
+        "last_login_at": int(login.ts) if login is not None else None,
+        "last_login_ip": str(login.ip) if login is not None and login.ip else None,
         "created_at": int(r.created_at),
         "permissions": list(getattr(r, "permissions", None) or []),
         "role_name": getattr(r, "role_name", None) or None,
@@ -273,7 +281,8 @@ async def list_users(
 ) -> list[dict[str, Any]]:
     rows = server.user_manager.list_all(include_disabled=True)
     policy_map = server.services.user_policy_repo.list_by_user_ids([r.id for r in rows])
-    return [_row_to_dict(r, policy_map.get(r.id), server) for r in rows]
+    logins = server.user_manager.latest_logins([r.id for r in rows])
+    return [_row_to_dict(r, policy_map.get(r.id), server, login=logins.get(r.id)) for r in rows]
 
 
 @router.post("", status_code=201)
@@ -438,7 +447,12 @@ async def get_user(
     row = server.user_manager.get_row(user_id)
     if row is None:
         raise OctopError(ErrorCode.NOT_FOUND, "user not found")
-    return _row_to_dict(row, server.services.user_policy_repo.list_for_user(row.id), server)
+    return _row_to_dict(
+        row,
+        server.services.user_policy_repo.list_for_user(row.id),
+        server,
+        login=server.user_manager.latest_login(row.id),
+    )
 
 
 @router.patch("/{user_id}")
@@ -510,6 +524,7 @@ async def patch_user(
         updated,
         server.services.user_policy_repo.list_for_user(updated.id),
         server,
+        login=server.user_manager.latest_login(updated.id),
     )
 
 

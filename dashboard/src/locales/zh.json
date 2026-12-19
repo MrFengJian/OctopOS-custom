@@ -7448,6 +7448,8 @@
     "colEmail": "邮箱",
     "colAuth": "登录方式",
     "colCreatedAt": "创建时间",
+    "colLastLogin": "最近登录",
+    "colLastLoginIp": "最近登录 IP",
     "colRole": "账号类型",
     "colRoleName": "角色名称",
     "colLoginLock": "登录锁定",

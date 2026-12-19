@@ -7448,6 +7448,8 @@
     "colEmail": "Email",
     "colAuth": "Sign-in methods",
     "colCreatedAt": "Created",
+    "colLastLogin": "Last login",
+    "colLastLoginIp": "Last login IP",
     "colRole": "Account type",
     "colRoleName": "Role",
     "colLoginLock": "Login lock",

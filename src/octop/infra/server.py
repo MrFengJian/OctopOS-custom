@@ -716,6 +716,9 @@ class OctopServer:
 
         user_mgr = UserManager(self.services)
         await user_mgr.boot()
+        from octop.infra.users.login_history import install_login_record_cleanup_job
+
+        install_login_record_cleanup_job(cron_mgr, user_manager=user_mgr)
         await proactive_scheduler.start_all()
 
         from octop.infra.auth.tokens import sign_token

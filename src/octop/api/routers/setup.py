@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field
 
+from octop.api.common.client_ip import resolve_client_ip
 from octop.api.deps import get_server, require_database, resolve_user_from_token, sign_token
 from octop.infra.agents.providers.presets import load_provider_presets
 from octop.infra.agents.providers.probe import make_probe_provider_row, probe_provider_row
@@ -366,6 +367,7 @@ async def initial_admin(
         locale=locale,
         role_name=admin_role.user_role_name if admin_role is not None else "管理员",
     )
+    server.user_manager.record_login(user.id, resolve_client_ip(request))
     secret = server.services.secret_repo.get("jwt")
     ttl = server.services.config.access_token_ttl_seconds
     access_token = sign_token(

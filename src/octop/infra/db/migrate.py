@@ -2294,6 +2294,29 @@ def _ensure_workspace_file_versions_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_login_records_schema(db: DatabasePool) -> None:
+    """Create the v60 login-record table and indexes (additive)."""
+    if not _table_exists(db, "users"):
+        return
+    pk = _integer_pk_sql(db)
+    with db.connect() as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS login_records (
+              id {pk},
+              user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              ip TEXT NOT NULL,
+              ts INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_login_records_user_ts "
+            "ON login_records(user_id, ts DESC)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_login_records_ts ON login_records(ts)")
+
+
 def _ensure_workspace_memory_schema(db: DatabasePool) -> None:
     """Create the v55 workspace-memory table and its search index."""
     pk = _integer_pk_sql(db)
@@ -4696,6 +4719,14 @@ def run_migrations(db: DatabasePool) -> None:
                 else:
                     conn.execute("UPDATE _schema_version SET version = ?", (version,))
             continue
+        if version == 60:
+            _ensure_login_records_schema(db)
+            with db.connect() as conn:
+                if db.dialect == "postgresql":
+                    conn.execute("UPDATE _schema_version SET version = %s", (version,))
+                else:
+                    conn.execute("UPDATE _schema_version SET version = ?", (version,))
+            continue
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
@@ -4743,6 +4774,7 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_workspace_schema(db)
     _ensure_workspace_files_invites_schema(db)
     _ensure_workspace_file_versions_schema(db)
+    _ensure_login_records_schema(db)
     _ensure_workspace_memory_schema(db)
     _ensure_entity_center_schema(db)
     _ensure_miniapp_boards_schema(db)

@@ -154,7 +154,8 @@ async def redeem_invite(
     Also bootstraps the same default ``general-assistant`` expert as the setup
     wizard (auto-allocated agent id; setup pins ``main`` for the first admin).
     """
-    check_invite_rate_limit(_client_id(request))
+    client_ip = _client_id(request)
+    check_invite_rate_limit(client_ip)
     locale = resolve_request_locale(request)
     user = await server.user_manager.create_from_invite(
         code=body.code,
@@ -164,6 +165,7 @@ async def redeem_invite(
         email=body.email,
         locale=locale,
     )
+    server.user_manager.record_login(user.id, client_ip)
     from octop.infra.agents.experts.default_agent import try_bootstrap_default_agent
 
     await try_bootstrap_default_agent(server, user_id=user.id, locale=user.locale)

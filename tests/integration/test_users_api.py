@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 
 async def test_create_list_get_delete(env):
     c, srv, auth = env
@@ -24,6 +26,8 @@ async def test_create_list_get_delete(env):
     assert r.json()["sso_linked"] is False
     assert r.json()["login_locked"] is False
     assert r.json()["login_retry_after_seconds"] == 0
+    assert r.json()["last_login_at"] is None
+    assert r.json()["last_login_ip"] is None
     assert isinstance(r.json()["created_at"], int)
     assert r.json()["created_at"] > 0
 
@@ -423,3 +427,71 @@ async def test_admin_can_set_max_agents_and_block_create(env):
         json={"name": "expert-three"},
     )
     assert third.status_code == 201, third.text
+
+
+async def test_users_list_reports_latest_login_time_and_ip(env):
+    c, _srv, auth = env
+    created = await c.post(
+        "/api/users",
+        headers=auth,
+        json={"username": "tracked", "password": "TestPass12", "role": "user"},
+    )
+    uid = created.json()["id"]
+
+    first = await c.post(
+        "/api/auth/login",
+        json={"username": "tracked", "password": "TestPass12"},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert first.status_code == 200
+    users = (await c.get("/api/users", headers=auth)).json()
+    row = next(u for u in users if u["id"] == uid)
+    assert isinstance(row["last_login_at"], int)
+    assert row["last_login_at"] > 0
+    assert row["last_login_ip"] == "203.0.113.10"
+
+    second = await c.post(
+        "/api/auth/login",
+        json={"username": "tracked", "password": "TestPass12"},
+        headers={"X-Forwarded-For": "198.51.100.20"},
+    )
+    assert second.status_code == 200
+    single = await c.get(f"/api/users/{uid}", headers=auth)
+    assert single.json()["last_login_ip"] == "198.51.100.20"
+    assert single.json()["last_login_at"] >= row["last_login_at"]
+
+    patched = await c.patch(
+        f"/api/users/{uid}",
+        headers=auth,
+        json={"display_name": "Tracked"},
+    )
+    assert patched.json()["last_login_ip"] == "198.51.100.20"
+
+
+async def test_login_records_outside_retention_are_hidden_and_pruned(env):
+    c, srv, auth = env
+    created = await c.post(
+        "/api/users",
+        headers=auth,
+        json={"username": "stale_user", "password": "TestPass12", "role": "user"},
+    )
+    uid = created.json()["id"]
+    now = int(time.time())
+    old_ts = now - 16 * 86400
+    with srv.services.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO login_records(user_id, ip, ts) VALUES (?, ?, ?)",
+            (uid, "192.0.2.1", old_ts),
+        )
+
+    users = (await c.get("/api/users", headers=auth)).json()
+    row = next(u for u in users if u["id"] == uid)
+    assert row["last_login_at"] is None
+    assert row["last_login_ip"] is None
+
+    assert srv.user_manager.purge_expired_login_records(now=now) == 1
+    with srv.services.db.connect() as conn:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM login_records WHERE user_id = ?", (uid,)
+        ).fetchone()[0]
+    assert remaining == 0

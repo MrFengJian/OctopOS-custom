@@ -101,6 +101,7 @@ on each start. Schema (`OctopConfig` in `octop/config.py`):
   "access_token_ttl_seconds": 86400,
   "login_max_attempts": 5,
   "login_lockout_seconds": 900,
+  "login_record_retention_days": 15,
   "cors_origins": [],
   "default_timezone": "Asia/Shanghai",
   "enable_dashboard": true,
@@ -148,6 +149,10 @@ Notes:
 - `require_setup_password=true` adds the wizard password gate to the
   first-run setup flow; set `false` for unattended bootstraps via
   `OCTOP_ADMIN_USERNAME` / `OCTOP_ADMIN_PASSWORD`.
+- `login_record_retention_days` controls how long successful login records
+  (timestamp and client IP) are kept; the admin Users page shows each user's
+  latest login within that window (default 15). Login records older than the
+  window are filtered out on read and pruned at boot and daily at 03:30.
 - `max_upload_mb` is the process-wide ceiling for dashboard chat
   attachments, IM inbound files, and knowledge-base documents (default
   100). Existing `config.json` files that omit the key pick up the
@@ -177,6 +182,7 @@ Each variable, when set, takes precedence over the matching key in
 | `OCTOP_ACCESS_TOKEN_TTL` | int (seconds) | `86400` | JWT access-token lifetime |
 | `OCTOP_LOGIN_MAX_ATTEMPTS` | int | `5` | Failed-login attempts before lockout |
 | `OCTOP_LOGIN_LOCKOUT_SECONDS` | int | `900` | Lockout duration after `OCTOP_LOGIN_MAX_ATTEMPTS` failures |
+| `OCTOP_LOGIN_RECORD_RETENTION_DAYS` | int | `15` | Days to keep successful login records (time + client IP) for the admin Users page |
 | `OCTOP_CAPTCHA_PROVIDER` | slug | `slider` | Login captcha (`slider`, `turnstile`, `hcaptcha`, `recaptcha-v3`, `tencent`, `geetest-v4`; `recaptcha` v2 stays resolvable for existing configs but is unlisted). Boot snapshot; restart after change |
 | `OCTOP_CAPTCHA_SITE_KEY` | string | empty | Public site key (Tencent: CaptchaAppId; required when the env snapshot is a strong provider) |
 | `OCTOP_CAPTCHA_SECRET` | string | empty | Siteverify secret (Tencent: AppSecretKey; never logged; `GET /api/envs` redacts it) |

@@ -45,6 +45,7 @@ from octop.infra.db.repos.goal_deliverables import GoalDeliverableRepo
 from octop.infra.db.repos.hitl import HitlPendingRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
+from octop.infra.db.repos.login_records import LoginRecordRepo
 from octop.infra.db.repos.notifications import NotificationRepo
 from octop.infra.db.repos.ontology import OntologyRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
@@ -86,6 +87,7 @@ class RepoBundle:
 
     user_repo: UserRepo
     user_policy_repo: UserPolicyRepo
+    login_record_repo: LoginRecordRepo
     invite_repo: InviteRepo
     agent_repo: AgentRepo
     provider_repo: ProviderRepo
@@ -160,6 +162,7 @@ class RepoBundle:
             db=db,
             user_repo=UserRepo(db),
             user_policy_repo=UserPolicyRepo(db),
+            login_record_repo=LoginRecordRepo(db),
             invite_repo=InviteRepo(db),
             agent_repo=AgentRepo(db),
             provider_repo=ProviderRepo(db),
@@ -247,6 +250,10 @@ class SharedServices:
     @property
     def user_policy_repo(self) -> UserPolicyRepo:
         return self.repos.user_policy_repo
+
+    @property
+    def login_record_repo(self) -> LoginRecordRepo:
+        return self.repos.login_record_repo
 
     @property
     def invite_repo(self) -> InviteRepo:

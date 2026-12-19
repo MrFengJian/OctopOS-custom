@@ -115,6 +115,8 @@ interface UserRow {
   login_locked?: boolean;
   login_locked_until?: number;
   login_retry_after_seconds?: number;
+  last_login_at?: number | null;
+  last_login_ip?: string | null;
   created_at?: number;
   permissions?: string[];
   role_name?: string | null;
@@ -1077,6 +1079,11 @@ function UserCardGrid({
                   ? ` · ${formatUserTs(row.created_at, timeZone)}`
                   : ""}
               </p>
+              <p className={styles.userCardDesc}>
+                {t("adminUsers.colLastLogin")}:{" "}
+                {formatUserTs(row.last_login_at ?? undefined, timeZone)}
+                {row.last_login_ip ? ` · ${row.last_login_ip}` : ""}
+              </p>
               <div className={styles.userCardQuiet}>
                 <PermissionSummary row={row} permLabelByKey={permLabelByKey} />
                 {row.sso_linked ? (
@@ -2021,7 +2028,7 @@ export default function UsersListPanel() {
           loading={loading}
           dataSource={filteredRows}
           pagination={false}
-          scroll={{ x: 1360 }}
+          scroll={{ x: 1660 }}
           rowSelection={{
             selectedRowKeys: selectedIds,
             onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
@@ -2148,6 +2155,24 @@ export default function UsersListPanel() {
                 <span className={styles.userCellMuted}>
                   {formatUserTs(ts, timeZone)}
                 </span>
+              ),
+            },
+            {
+              title: t("adminUsers.colLastLogin"),
+              dataIndex: "last_login_at",
+              width: 156,
+              render: (ts: number | null | undefined) => (
+                <span className={styles.userCellMuted}>
+                  {formatUserTs(ts ?? undefined, timeZone)}
+                </span>
+              ),
+            },
+            {
+              title: t("adminUsers.colLastLoginIp"),
+              dataIndex: "last_login_ip",
+              width: 140,
+              render: (ip: string | null | undefined) => (
+                <span className={styles.userCellMuted}>{ip || "—"}</span>
               ),
             },
             {

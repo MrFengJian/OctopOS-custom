@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - optional PostgreSQL driver
 
 from octop.infra.db.repos._base import UNSET
 from octop.infra.db.repos.audit import ACTOR_ADMIN
+from octop.infra.db.repos.login_records import LoginRecordRow
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, OctopError
@@ -114,6 +115,7 @@ class UserManager:
                     kind=str(row.kind or "member"),
                 )
                 self._users[row.username] = user
+            self.purge_expired_login_records()
 
     async def shutdown_all(self) -> None:
         async with self._lock:
@@ -259,6 +261,29 @@ class UserManager:
 
     def count_by_kind(self, kind: str) -> int:
         return self._services.user_repo.count(kind=kind)
+
+    # ----- login records -----
+
+    def login_retention_cutoff(self, *, now: int | None = None) -> int:
+        days = max(1, int(self._services.config.login_record_retention_days))
+        current = int(time.time()) if now is None else int(now)
+        return current - days * 86400
+
+    def record_login(self, user_id: int, ip: str) -> None:
+        address = (ip or "").strip() or "unknown"
+        self._services.login_record_repo.record(user_id=user_id, ip=address)
+
+    def latest_login(self, user_id: int) -> LoginRecordRow | None:
+        return self.latest_logins([user_id]).get(user_id)
+
+    def latest_logins(self, user_ids: builtins.list[int]) -> dict[int, LoginRecordRow]:
+        return self._services.login_record_repo.latest_by_user(
+            user_ids,
+            since_ts=self.login_retention_cutoff(),
+        )
+
+    def purge_expired_login_records(self, *, now: int | None = None) -> int:
+        return self._services.login_record_repo.delete_before(self.login_retention_cutoff(now=now))
 
     # ----- auth -----
 

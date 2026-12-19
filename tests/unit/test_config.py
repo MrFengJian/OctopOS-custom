@@ -16,6 +16,7 @@ def test_defaults_when_missing(tmp_path: Path):
     assert cfg.bind_host == "127.0.0.1"
     assert cfg.port == 8088
     assert cfg.access_token_ttl_seconds == 86400
+    assert cfg.login_record_retention_days == 15
     assert cfg.enable_dashboard is True
     assert cfg.enable_api_docs is False
     assert cfg.require_setup_password is True
@@ -92,6 +93,28 @@ def test_backup_env_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert cfg.backup.include_skill_packages is False
     assert cfg.backup.include_plugins is False
     assert cfg.backup.include_knowledge is False
+
+
+def test_login_record_retention_days_config_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"login_record_retention_days": 7}))
+    assert load_config(cfg_path).login_record_retention_days == 7
+
+    monkeypatch.setenv("OCTOP_LOGIN_RECORD_RETENTION_DAYS", "30")
+    assert load_config(cfg_path).login_record_retention_days == 30
+
+
+def test_login_record_retention_days_invalid_falls_back_to_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"login_record_retention_days": 0}))
+    assert load_config(cfg_path).login_record_retention_days == 15
+
+    monkeypatch.setenv("OCTOP_LOGIN_RECORD_RETENTION_DAYS", "not-a-number")
+    assert load_config(cfg_path).login_record_retention_days == 15
 
 
 def test_loads_existing(tmp_path: Path):

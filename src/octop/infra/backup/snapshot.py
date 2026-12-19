@@ -18,6 +18,7 @@ _OWNERSHIP_TABLES = (
     "channels",
     "cron_jobs",
     "sessions",
+    "login_records",
     "threads",
     "connectors",
     "connector_oauth_states",

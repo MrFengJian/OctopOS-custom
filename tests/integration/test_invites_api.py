@@ -42,6 +42,7 @@ async def test_invite_create_list_redeem_and_one_time(env) -> None:
             "password": "InvitePass12",
             "display_name": "Bob",
         },
+        headers={"X-Forwarded-For": "203.0.113.88"},
     )
     assert redeem.status_code == 200, redeem.text
     body = redeem.json()
@@ -49,6 +50,10 @@ async def test_invite_create_list_redeem_and_one_time(env) -> None:
     assert body["user"]["username"] == "bob_invitee"
     assert body["user"]["role"] == "user"
     assert body["user"]["permissions"] == []
+
+    users = await c.get("/api/users", headers=auth)
+    bob_row = next(u for u in users.json() if u["username"] == "bob_invitee")
+    assert bob_row["last_login_ip"] == "203.0.113.88"
 
     me = await c.get(
         "/api/auth/me",

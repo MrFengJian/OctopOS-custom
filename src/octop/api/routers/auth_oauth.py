@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from octop.api.common.client_ip import resolve_client_ip
 from octop.api.common.public_base import resolve_public_base
 from octop.api.common.sso_cookie import (
     cookie_state,
@@ -128,10 +129,14 @@ async def oauth_callback(
 
 @router.post("/oauth/exchange", summary="Exchange OAuth login code")
 async def oauth_exchange(
-    body: OauthExchangeBody, server: Any = Depends(get_server)
+    body: OauthExchangeBody,
+    request: Request,
+    server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Exchange a short-lived browser login code for the standard JWT login response."""
-    return await exchange_login_code_response(body.code, server)
+    return await exchange_login_code_response(
+        body.code, server, client_ip=resolve_client_ip(request)
+    )
 
 
 @router.post("/oauth/bind/start", summary="Begin OAuth account linking")
