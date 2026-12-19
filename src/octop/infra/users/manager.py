@@ -765,7 +765,9 @@ class UserManager:
                 if current is None:
                     raise OctopError(ErrorCode.NOT_FOUND, "role not found")
 
-                all_users = self._services.user_repo.list(include_disabled=True, kind="member", conn=conn)
+                all_users = self._services.user_repo.list(
+                    include_disabled=True, kind="member", conn=conn
+                )
                 if keys is not None:
                     self._assert_role_permission_sync_safe_rows(
                         role_id,
@@ -857,7 +859,9 @@ class UserManager:
 
         async with self._lock:
             with self._services.db.transaction() as conn:
-                all_users = self._services.user_repo.list(include_disabled=True, kind="member", conn=conn)
+                all_users = self._services.user_repo.list(
+                    include_disabled=True, kind="member", conn=conn
+                )
                 if keys is not None:
                     self._assert_role_permission_sync_safe_rows(
                         role_id,
