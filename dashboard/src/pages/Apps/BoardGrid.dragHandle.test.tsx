@@ -98,3 +98,80 @@ describe("BoardGrid drag configuration", () => {
     expect(captured.props?.isBounded).toBeUndefined();
   });
 });
+
+const secondApp: AppSummary = {
+  ...app,
+  app_id: "app_2",
+  name: "Second tracker",
+};
+
+const overlapping = [
+  { app_id: "app_1", x: 0, y: 0, w: 6, h: 4 },
+  { app_id: "app_2", x: 2, y: 2, w: 6, h: 4 },
+];
+
+type EditCallback = (
+  layout: unknown,
+  oldItem: { i: string } | null,
+  newItem: { i: string } | null,
+) => void;
+
+describe("BoardGrid overlapping cells", () => {
+  it("lets cells overlap instead of pushing neighbours away", () => {
+    render(<BoardGrid items={overlapping} apps={[app, secondApp]} editable />);
+    expect(captured.props?.allowOverlap).toBe(true);
+  });
+
+  it("raises a dragged cell above the cell it covers", () => {
+    const onCommit = vi.fn();
+    render(
+      <BoardGrid
+        items={overlapping}
+        apps={[app, secondApp]}
+        editable
+        onCommit={onCommit}
+      />,
+    );
+
+    const layout = captured.props?.layout;
+    const start = captured.props?.onDragStart as EditCallback;
+    const stop = captured.props?.onDragStop as EditCallback;
+    start(layout, { i: "app_1" }, { i: "app_1" });
+    stop(layout, { i: "app_1" }, { i: "app_1" });
+
+    const next = onCommit.mock.calls.at(-1)?.[0] as Array<{
+      app_id: string;
+      z?: number;
+    }>;
+    expect(next.find((item) => item.app_id === "app_1")?.z).toBe(1);
+    expect(next.find((item) => item.app_id === "app_2")?.z).toBeUndefined();
+  });
+
+  it("keeps the layout unchanged when the cell overlaps nothing", () => {
+    const apart = [
+      { app_id: "app_1", x: 0, y: 0, w: 4, h: 4 },
+      { app_id: "app_2", x: 8, y: 0, w: 4, h: 4 },
+    ];
+    const onCommit = vi.fn();
+    render(
+      <BoardGrid
+        items={apart}
+        apps={[app, secondApp]}
+        editable
+        onCommit={onCommit}
+      />,
+    );
+
+    const layout = captured.props?.layout;
+    const start = captured.props?.onDragStart as EditCallback;
+    const stop = captured.props?.onDragStop as EditCallback;
+    start(layout, { i: "app_1" }, { i: "app_1" });
+    stop(layout, { i: "app_1" }, { i: "app_1" });
+
+    const next = onCommit.mock.calls.at(-1)?.[0] as Array<{
+      app_id: string;
+      z?: number;
+    }>;
+    expect(next.every((item) => item.z === undefined)).toBe(true);
+  });
+});

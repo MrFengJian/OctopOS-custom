@@ -70,9 +70,15 @@ function DoctorCheckRow({ check }: { check: DoctorCheck }) {
       }}
     >
       {check.passed ? (
-        <CheckCircle size={14} style={{ color: "#52c41a", marginTop: 2 }} />
+        <CheckCircle
+          size={14}
+          style={{ color: "var(--fn-color-success)", marginTop: 2 }}
+        />
       ) : (
-        <XCircle size={14} style={{ color: "#ff4d4f", marginTop: 2 }} />
+        <XCircle
+          size={14}
+          style={{ color: "var(--fn-color-danger)", marginTop: 2 }}
+        />
       )}
       <div>
         <Text strong>{check.name}</Text>
@@ -259,7 +265,7 @@ export default function MigrateMemory({ agentId }: Props) {
         <Paragraph>
           {t(
             "memory.migrate.exportDesc",
-            "将当前 OctopOS 的全部记忆打包为 .hmpkg 文件并下载到本地。你可以在其他宿主（openclaw / hermes）上导入此文件继续使用。",
+            "将当前 云湾网安AI管家 的全部记忆打包为 .hmpkg 文件并下载到本地。你可以在其他宿主（openclaw / hermes）上导入此文件继续使用。",
           )}
         </Paragraph>
         {error ? <Alert type="error" message={error} showIcon /> : null}
@@ -503,7 +509,7 @@ export default function MigrateMemory({ agentId }: Props) {
               <Paragraph>
                 {t(
                   "memory.migrate.doctorDesc",
-                  "对当前 OctopOS 的记忆库执行健康检查，验证 schema、索引、外键完整性等。",
+                  "对当前 云湾网安AI管家 的记忆库执行健康检查，验证 schema、索引、外键完整性等。",
                 )}
               </Paragraph>
               <Form layout="vertical">

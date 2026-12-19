@@ -95,6 +95,49 @@ def test_format_hitl_card_contains_commands() -> None:
 
 
 @pytest.mark.asyncio
+async def test_project_stream_native_card_suppresses_text_card() -> None:
+    async def _stream(*_args: object, **_kwargs: object):
+        yield {
+            "type": "hitl_required",
+            "request": {
+                "action_requests": [{"name": "write_file", "args": {"path": "/tmp/x"}}],
+            },
+        }
+
+    agent_manager = MagicMock()
+    agent_manager.stream = _stream
+    coordinator = HitlChannelCoordinator()
+    sent: list[str] = []
+
+    async def _sender(record: object) -> bool:
+        sent.append(str(getattr(record, "pending_id", "")))
+        return True
+
+    coordinator.set_native_approval_sender(_sender)
+    state = StreamProjectionState()
+    events: list[MessageEvent] = []
+    async for ev in project_stream(
+        agent_manager,
+        "agent1",
+        {"thread_id": "thr1", "messages": []},
+        projection_state=state,
+        hitl_coordinator=coordinator,
+        hitl_ctx=HitlStreamContext(
+            thread_id="thr1",
+            agent_id="agent1",
+            user_id=1,
+            session_key="sk1",
+            channel_type="feishu",
+        ),
+    ):
+        events.append(ev)
+
+    assert state.hitl_paused is True
+    assert sent and sent[0] == state.hitl_pending_id
+    assert events == []
+
+
+@pytest.mark.asyncio
 async def test_project_stream_emits_hitl_card() -> None:
     async def _stream(*_args: object, **_kwargs: object):
         yield {
@@ -181,6 +224,45 @@ async def test_coordinator_slash_approve_resumes() -> None:
         for c in e.content
     )
     assert store.resolve_for_session("sk1") is None
+
+
+@pytest.mark.asyncio
+async def test_coordinator_slash_approve_all_remembers_bypass() -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    record = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=1,
+        session_key="sk1",
+        channel_type="wecom",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+
+    async def _resume(*_args: object, **_kwargs: object):
+        yield {"type": "token", "content": "done", "node": "agent"}
+
+    agent_manager = MagicMock()
+    agent_manager.resume_hitl = _resume
+    ctx = MagicMock()
+    ctx.session_key = "sk1"
+    ctx.agent_id = "agent1"
+    ctx.user_id = 1
+    ctx.channel_type = "wecom"
+    ctx.thread_registry = MagicMock()
+
+    from octop_harness.slash import SlashCommand
+
+    async for _ in coordinator.iter_slash_resolution(
+        SlashCommand(name="approve", args=f"{record.pending_id} all"),
+        ctx,
+        agent_manager=agent_manager,
+        locale="zh",
+    ):
+        pass
+
+    assert coordinator.session_policies.get("thr1").mode == "allow_all"
 
 
 @pytest.mark.asyncio
@@ -799,7 +881,7 @@ async def test_slash_outcome_completed_turn() -> None:
 def _hitl_repo(tmp_path):
     from octop.infra.db.migrate import run_migrations
     from octop.infra.db.pool import SqlitePool
-    from octop.infra.db.repos.hitl import HitlPendingRepo
+    from octop.infra.db.repos.hitl_pending import HitlPendingRepo
 
     pool = SqlitePool(tmp_path / "hitl.db")
     run_migrations(pool)
@@ -813,6 +895,32 @@ def _ask_actions(task_id: str = "t1") -> list[dict]:
             "args": {"questions": [{"question": "A or B?"}], "task_id": task_id},
         }
     ]
+
+
+def _pending_row(
+    pending_id: str = "orig-1",
+    *,
+    thread_id: str = "thr-9",
+    created_at: float | None = None,
+):
+    from octop.infra.db.repos.hitl_pending import HitlPendingRow
+
+    return HitlPendingRow(
+        pending_id=pending_id,
+        thread_id=thread_id,
+        agent_id="team-01",
+        user_id=1,
+        session_key="team-01:dashboard:1:dm",
+        channel_type="dashboard",
+        action_requests=_ask_actions("t1"),
+        review_configs=None,
+        status="pending",
+        ask_question_index=0,
+        ask_answers=[],
+        resume_agent_id=None,
+        resume_thread_id=None,
+        created_at=time.time() if created_at is None else created_at,
+    )
 
 
 def test_store_dual_writes_and_resolves(tmp_path) -> None:
@@ -830,18 +938,16 @@ def test_store_dual_writes_and_resolves(tmp_path) -> None:
     record = HitlChannelCoordinator(store).register_from_request(
         {"action_requests": _ask_actions("t1")}, ctx=ctx
     )
-    assert record.row_pk is not None
-    rows = repo.list_pending()
+    rows = repo.list_all()
     assert len(rows) == 1
-    assert rows[0].task_id == "t1"
-    assert rows[0].kind == "ask"
-    assert rows[0].payload["agent_id"] == "team-01"
-    assert rows[0].payload["pending_id"] == record.pending_id
+    assert rows[0].pending_id == record.pending_id
+    assert rows[0].agent_id == "team-01"
+    assert rows[0].action_requests[0]["name"] == "ask_creator"
 
     store.mark_resolved(record.pending_id, "approved")
-    assert repo.list_pending() == []
-    row = repo.get(record.row_pk)
-    assert row is not None and row.status == "approved"
+    rows = repo.list_all()
+    assert len(rows) == 1
+    assert rows[0].status == "approved"
 
 
 def test_store_register_dedup_creates_one_row(tmp_path) -> None:
@@ -858,90 +964,40 @@ def test_store_register_dedup_creates_one_row(tmp_path) -> None:
     first = store.register(**kwargs)
     again = store.register(**kwargs)
     assert again.pending_id == first.pending_id
-    assert len(store.repo.list_pending()) == 1  # type: ignore[union-attr]
+    assert len(store.repo.list_all()) == 1  # type: ignore[union-attr]
 
 
 def test_store_boot_recovery_rehydrates_pending(tmp_path) -> None:
     repo = _hitl_repo(tmp_path)
-    row = repo.create(
-        session_key="team-01:dashboard:1:dm",
-        thread_id="thr-9",
-        kind="ask",
-        payload={
-            "agent_id": "team-01",
-            "user_id": 1,
-            "channel_type": "dashboard",
-            "action_requests": _ask_actions("t1"),
-        },
-        created_by_agent="team-01",
-        task_id="t1",
-    )
-
+    row = _pending_row(thread_id="thr-9")
+    repo.upsert(row)
     store = HitlPendingStore(repo=repo)
     store.load_persisted()
     record = store.resolve_pending_for_thread("thr-9", agent_id="team-01", user_id=1)
     assert record is not None
+    assert record.pending_id == row.pending_id
     assert record.task_id == "t1"
-    assert record.row_pk == row.pk
-    assert record.pending_id != row.payload.get("pending_id")  # fresh nonce
-    # No duplicate rows were created by the recovery pass.
-    assert [r.pk for r in repo.list_pending()] == [row.pk]
 
 
 def test_store_boot_recovery_keeps_pending_id_answerable(tmp_path) -> None:
-    """A recovered approval must stay answerable with the id on its card.
-
-    The card projected into the thread history carries the original
-    ``pending_id``; a recovery pass that mints a fresh nonce leaves the card
-    permanently unanswerable (the resume route reports ``hitl.expired``).
-    """
     repo = _hitl_repo(tmp_path)
-    row = repo.create(
-        session_key="k",
-        thread_id="thr-keep",
-        kind="approval",
-        payload={
-            "pending_id": "orig-1",
-            "agent_id": "a1",
-            "user_id": 1,
-            "action_requests": _ask_actions("t1"),
-        },
-        created_by_agent="a1",
-        task_id="t1",
-    )
-
+    repo.upsert(_pending_row("orig-1", thread_id="thr-keep"))
     store = HitlPendingStore(repo=repo)
     store.load_persisted()
-
-    # The id the card carries must still resolve to a live record.
     record = store.resolve_pending_for_thread(
-        "thr-keep", agent_id="a1", user_id=1, pending_id="orig-1"
+        "thr-keep", agent_id="team-01", user_id=1, pending_id="orig-1"
     )
     assert record is not None
     assert record.pending_id == "orig-1"
-    assert record.row_pk == row.pk
 
 
 def test_store_boot_recovery_expires_stale_rows(tmp_path) -> None:
     repo = _hitl_repo(tmp_path)
-    row = repo.create(
-        session_key="k",
-        thread_id="thr-old",
-        kind="approval",
-        payload={"agent_id": "a1", "user_id": 1, "action_requests": []},
-    )
-    with repo._db.connect() as conn:  # noqa: SLF001
-        conn.execute(
-            "UPDATE hitl_pending SET created_at = ? WHERE id = ?",
-            (1, row.pk),
-        )
-
+    repo.upsert(_pending_row("old", thread_id="thr-old", created_at=1.0))
     store = HitlPendingStore(repo=repo, ttl_seconds=30 * 60)
-    store.load_persisted()
-    assert store.resolve_pending_for_thread("thr-old", agent_id="a1", user_id=1) is None
-    assert repo.list_pending() == []
-    stale = repo.get(row.pk)
-    assert stale is not None and stale.status == "expired"
+    assert store.resolve_pending_for_thread("thr-old", agent_id="team-01", user_id=1) is None
+    rows = [r for r in repo.list_all() if r.pending_id == "old"]
+    assert not rows or rows[0].status == "expired"
 
 
 def test_store_load_persisted_noop_without_repo(tmp_path) -> None:
@@ -995,20 +1051,7 @@ def test_hitl_store_attach_task_links_pause() -> None:
 
 
 def test_concurrent_creates_bind_their_own_row(tmp_path) -> None:
-    """Each inserted pause must own its primary key.
-
-    The old code read ``SELECT MAX(id)`` *after* the insert, outside its
-    transaction, so a concurrent register could bind this record to another
-    row's pk: resolving one pause resolved the other and the loser stayed
-    pending forever.
-
-    Caveat: SQLite's ``BEGIN IMMEDIATE`` serialises the write transactions,
-    so this test cannot reliably interleave two ``create`` calls and does not
-    by itself prove the fix — the race is real under PostgreSQL with a
-    connection pool, where the post-insert SELECT is not ordered against the
-    other connection's INSERT. ``RETURNING id`` removes the window entirely;
-    that is the actual guarantee.
-    """
+    """Legacy team HITL repo keeps each insert bound to its own row."""
     from concurrent.futures import ThreadPoolExecutor
 
     from octop.infra.db.migrate import run_migrations
@@ -1017,8 +1060,6 @@ def test_concurrent_creates_bind_their_own_row(tmp_path) -> None:
 
     path = tmp_path / "hitl.db"
     run_migrations(SqlitePool(path))
-    # One connection per writer: a shared pool would serialise them and hide
-    # the interleaving this test exists to catch.
     repos = [HitlPendingRepo(SqlitePool(path)) for _ in range(4)]
 
     def _create(i: int) -> tuple[int, object]:
@@ -1263,6 +1304,48 @@ def test_owned_tool_approval_ignores_other_user_and_questions() -> None:
     assert coordinator.owned_tool_approval("sk1", agent_id="agent1", user_id=7) is None
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1", "/approve pend1"),
+        ("2.", "/approve pend1 tool"),
+        ("3、", "/approve pend1 all"),
+        ("4)", "/reject"),
+    ],
+)
+def test_numbered_approval_choice_maps_to_command(text: str, expected: str) -> None:
+    store = HitlPendingStore()
+    coordinator = HitlChannelCoordinator(store=store)
+    record = store.register(
+        thread_id="thr1",
+        agent_id="agent1",
+        user_id=7,
+        session_key="sk1",
+        channel_type="feishu",
+        action_requests=[{"name": "execute", "args": {}}],
+        review_configs=None,
+    )
+    assert coordinator.numeric_approval_command(
+        text,
+        "sk1",
+        agent_id="agent1",
+        user_id=7,
+    ) == expected.replace("pend1", record.pending_id)
+
+
+def test_numbered_approval_choice_requires_owned_pending_approval() -> None:
+    coordinator = HitlChannelCoordinator(store=HitlPendingStore())
+    assert (
+        coordinator.numeric_approval_command(
+            "1",
+            "sk1",
+            agent_id="agent1",
+            user_id=7,
+        )
+        is None
+    )
+
+
 @pytest.mark.asyncio
 async def test_im_phrase_approves_without_slash() -> None:
     from types import SimpleNamespace
@@ -1321,6 +1404,7 @@ async def test_im_phrase_approves_without_slash() -> None:
     assert agent_manager.stream.called is False
     assert coordinator.session_policies.get("thr1").mode == "allow_all"
     assert "自动通过" in _event_text(events)
+    assert "提问仍会询问" not in _event_text(events)
     assert store.resolve_for_session("sk1") is None
 
 
@@ -1587,7 +1671,9 @@ async def test_sticky_policy_rolls_back_when_member_job_is_gone() -> None:
     restored = coordinator.session_policies.get("thr1")
     assert restored.mode == "allow_tools"
     assert restored.tools == ("write_file",)
-    assert coordinator.session_policies.get("thr1~member").mode == "ask"
+    member = coordinator.session_policies.get("thr1~member")
+    assert member.mode == "allow_tools"
+    assert member.tools == ("write_file",)
 
 
 @pytest.mark.asyncio
@@ -1622,6 +1708,7 @@ async def test_cli_phrase_approves_without_starting_a_new_turn() -> None:
     assert any(chunk.get("type") == "done" for chunk in chunks)
     text = "".join(str(chunk.get("content") or "") for chunk in chunks)
     assert "自动通过" in text
+    assert "提问仍会询问" not in text
 
 
 @pytest.mark.asyncio

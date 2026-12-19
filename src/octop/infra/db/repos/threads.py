@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 
 from octop.infra.db.pool import DatabasePool
@@ -54,6 +54,9 @@ class ThreadRow:
     pending_plan_path: str | None = None
     hitl_policy: str | None = None
     contributed: bool = False
+    # ``"cron"`` marks a conversation opened by a scheduled task; those stay out
+    # of the chat history and are listed as run records on the Automation page.
+    source: str | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> ThreadRow:
@@ -77,6 +80,10 @@ class ThreadRow:
             contributed = bool(r["contributed"])
         except (KeyError, IndexError):
             contributed = False
+        try:
+            source = str(r["source"]) if r["source"] else None
+        except (KeyError, IndexError):
+            source = None
         return cls(
             id=r["id"],
             thread_id=r["thread_id"],
@@ -96,6 +103,7 @@ class ThreadRow:
             pending_plan_path=str(pending_plan_path) if pending_plan_path else None,
             hitl_policy=str(hitl_policy) if hitl_policy else None,
             contributed=contributed,
+            source=source,
         )
 
 
@@ -281,24 +289,54 @@ class ThreadRepo:
             ).fetchall()
         return map_rows(rows, ThreadRow)
 
-    def list_visible(self, *, agent_id: str, user_id: int, limit: int = 50) -> list[ThreadRow]:
-        """Own threads plus conversations contributed to this shared expert."""
+    def list_visible(
+        self,
+        *,
+        agent_id: str,
+        user_id: int,
+        limit: int = 50,
+        include_thread_id: str | None = None,
+    ) -> list[ThreadRow]:
+        """Own threads plus conversations contributed to this shared expert.
+
+        Conversations opened by scheduled tasks (``source='cron'``) are run
+        records, not chat history. ``include_thread_id`` keeps one of them when
+        it is being opened directly (the record's "open conversation" link).
+        """
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM threads WHERE agent_id = ? "
                 "AND (user_id = ? OR contributed = 1) "
+                "AND (COALESCE(source, '') != 'cron' OR thread_id = ?) "
                 "ORDER BY pinned DESC, "
                 "CASE WHEN last_active > 0 THEN last_active ELSE created_at END DESC, "
                 "thread_id DESC LIMIT ?",
-                (agent_id, user_id, limit),
+                (agent_id, user_id, include_thread_id or "", limit),
             ).fetchall()
-        return map_rows(rows, ThreadRow)
+            out = map_rows(rows, ThreadRow)
+            if include_thread_id and all(r.thread_id != include_thread_id for r in out):
+                # Still reachable when it sorts beyond the page window.
+                pinned = conn.execute(
+                    "SELECT * FROM threads WHERE thread_id = ? AND agent_id = ? "
+                    "AND (user_id = ? OR contributed = 1)",
+                    (include_thread_id, agent_id, user_id),
+                ).fetchone()
+                if pinned is not None:
+                    out.append(ThreadRow.from_row(pinned))
+        return out
 
     def set_contributed(self, thread_id: str, contributed: bool) -> None:
         with self._db.transaction() as conn:
             conn.execute(
                 "UPDATE threads SET contributed = ? WHERE thread_id = ?",
                 (bool_int(contributed), thread_id),
+            )
+
+    def set_source(self, thread_id: str, source: str | None) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE threads SET source = ? WHERE thread_id = ?",
+                (source, thread_id),
             )
 
     def list_by_session(self, *, session_key: str, limit: int = 50) -> list[ThreadRow]:
@@ -421,6 +459,69 @@ class ThreadRepo:
                     thread_id,
                 ),
             )
+
+    def list_persisted_model_refs(self) -> list[tuple[str, str | None, str]]:
+        """Return ``(thread_id, title, model_ref)`` for threads that pinned a model."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT thread_id, title, model_ref FROM threads "
+                "WHERE model_ref IS NOT NULL AND TRIM(model_ref) != ''"
+            ).fetchall()
+        found: list[tuple[str, str | None, str]] = []
+        for row in rows:
+            thread_id = str(row["thread_id"] or "")
+            model_ref = str(row["model_ref"] or "").strip()
+            if not thread_id or not model_ref:
+                continue
+            title = row["title"]
+            found.append((thread_id, title if isinstance(title, str) else None, model_ref))
+        return found
+
+    def clear_model_ref(self, thread_id: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE threads SET model_ref = NULL WHERE thread_id = ?",
+                (thread_id,),
+            )
+
+    def clear_stale_model_refs(
+        self,
+        *,
+        is_valid: Callable[[int, str], bool],
+        provider_name: str | None = None,
+        user_ids: Collection[int] | None = None,
+    ) -> int:
+        """Clear persisted ``threads.model_ref`` entries failing ``is_valid(user_id, ref)``."""
+        prefix = f"{provider_name}/" if provider_name else None
+        user_filter = {int(uid) for uid in user_ids} if user_ids is not None else None
+        stale_ids: list[str] = []
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT thread_id, user_id, model_ref FROM threads "
+                "WHERE model_ref IS NOT NULL AND TRIM(model_ref) != ''"
+            ).fetchall()
+        for row in rows:
+            tid = str(row["thread_id"] or "")
+            raw_ref = str(row["model_ref"] or "").strip()
+            uid = int(row["user_id"] or 0)
+            if not tid or not raw_ref:
+                continue
+            if user_filter is not None and uid not in user_filter:
+                continue
+            if prefix is not None and not raw_ref.lower().startswith(prefix.lower()):
+                continue
+            if not is_valid(uid, raw_ref):
+                stale_ids.append(tid)
+        if not stale_ids:
+            return 0
+        with self._db.transaction() as conn:
+            for offset in range(0, len(stale_ids), 400):
+                chunk = stale_ids[offset : offset + 400]
+                conn.execute(
+                    f"UPDATE threads SET model_ref = NULL WHERE thread_id IN ({sql_in_placeholders(len(chunk))})",
+                    list(chunk),
+                )
+        return len(stale_ids)
 
     def delete(self, thread_id: str) -> None:
         with self._db.transaction() as conn:

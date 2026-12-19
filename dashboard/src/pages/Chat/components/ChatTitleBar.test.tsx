@@ -54,6 +54,9 @@ describe("ChatTitleBar", () => {
 
     const open = screen.getByRole("button", { name: "打开小程序侧栏" });
     expect(open).toHaveAttribute("aria-pressed", "false");
+    expect(open.querySelector("svg")?.getAttribute("class")).toContain(
+      "brain-circuit",
+    );
     fireEvent.click(open);
     expect(onToggleApps).toHaveBeenCalledTimes(1);
 
@@ -69,9 +72,11 @@ describe("ChatTitleBar", () => {
         onToggleApps={onToggleApps}
       />,
     );
-    expect(
-      screen.getByRole("button", { name: "收起小程序侧栏" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    const close = screen.getByRole("button", { name: "收起小程序侧栏" });
+    expect(close).toHaveAttribute("aria-pressed", "true");
+    expect(close.querySelector("svg")?.getAttribute("class")).toContain(
+      "brain-circuit",
+    );
   });
 
   it("shows a team badge next to the title for group chats", () => {

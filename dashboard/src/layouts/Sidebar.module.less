@@ -347,10 +347,10 @@
   box-sizing: border-box;
 }
 
-/* logo_mark.svg's circle sits left of the view box. Nudge it onto the
-   traffic-light center line; the expanded wordmark stays put. */
+/* The OctopOS app mark is a centered square tile; keep it from shrinking
+   in the collapsed rail. */
 .brandMarkCollapsed {
-  transform: translateX(2px);
+  flex: 0 0 auto;
 }
 
 /* Version badges shrink before the wordmark does. */

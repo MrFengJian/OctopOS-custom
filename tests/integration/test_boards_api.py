@@ -116,6 +116,39 @@ async def test_layout_round_trips_locked_cells(
     assert r.json()["layout"]["items"][0]["locked"] is True
 
 
+async def test_layout_round_trips_stack_order(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    first_app = _app_id(srv, "alice", agent_id, "Tracker")
+    second_app = _app_id(srv, "alice", agent_id, "Second tracker")
+
+    r = await client.post("/api/boards", headers=alice_auth, json={"name": "Home"})
+    board_id = r.json()["board_id"]
+
+    # Overlapping rectangles are valid; z decides which one draws on top.
+    r = await client.put(
+        f"/api/boards/{board_id}/layout",
+        headers=alice_auth,
+        json={
+            "version": 1,
+            "items": [
+                {**_item(first_app, x=0, y=0, w=6, h=4), "z": 1},
+                {**_item(second_app, x=2, y=1, w=6, h=4), "z": 4},
+            ],
+        },
+    )
+    assert r.status_code == 200
+    saved = {item["app_id"]: item for item in r.json()["layout"]["items"]}
+    assert saved[first_app]["z"] == 1
+    assert saved[second_app]["z"] == 4
+
+    r = await client.get(f"/api/boards/{board_id}", headers=alice_auth)
+    fetched = {item["app_id"]: item for item in r.json()["layout"]["items"]}
+    assert fetched[first_app]["z"] == 1
+    assert fetched[second_app]["z"] == 4
+
+
 async def test_board_is_private_to_its_owner(
     env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
 ) -> None:

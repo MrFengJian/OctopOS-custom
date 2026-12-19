@@ -1,0 +1,18 @@
+.split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+
+  /* The MiniApp views keep their own scroll container beside the assistant. */
+  > :first-child {
+    min-width: 0;
+  }
+
+  @media (max-width: 767px) {
+    flex: none;
+    flex-direction: column;
+    overflow: visible;
+  }
+}

@@ -24,11 +24,21 @@ class BoardItemIn(BaseModel):
         default=False,
         description="Keep this cell out of auto-arrange and disable drag/resize.",
     )
+    z: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Stacking order. Cells may overlap; a higher z draws on top. "
+            "Raised when an overlapping cell is dragged, resized or clicked."
+        ),
+    )
 
 
 class BoardLayoutOut(BaseModel):
     version: int = Field(description="Layout schema version (currently 1).")
-    items: list[BoardItemIn] = Field(description="Cells sorted by row, then column.")
+    items: list[BoardItemIn] = Field(
+        description="Cells sorted by row, then column; rectangles may overlap."
+    )
 
 
 class BoardSummaryOut(BaseModel):
@@ -43,7 +53,7 @@ class BoardSummaryOut(BaseModel):
 
 class BoardOut(BoardSummaryOut):
     layout: BoardLayoutOut = Field(
-        description="Frozen board layout: {version, items: [{app_id, x, y, w, h}]}.",
+        description=("Frozen board layout: {version, items: [{app_id, x, y, w, h, locked, z}]}."),
     )
 
 
@@ -175,8 +185,9 @@ async def delete_board(
     response_model=BoardOut,
     summary="Replace a board layout",
     description=(
-        "Replaces every cell on the board. Send the version from the last read; "
-        "a stale version returns 409 so two tabs do not overwrite each other."
+        "Replaces every cell on the board. Cells may overlap; keep their `z` "
+        "values to preserve the stacking order. Send the version from the last "
+        "read; a stale version returns 409 so two tabs do not overwrite each other."
     ),
 )
 async def set_board_layout(

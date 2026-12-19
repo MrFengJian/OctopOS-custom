@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppAssistantEvent } from "../../../api/modules/apps";
-import AppAssistantDrawer from "./AppAssistantDrawer";
+import AppAssistantPanel from "./AppAssistantPanel";
 
 const api = vi.hoisted(() => ({
   history: vi.fn(),
@@ -65,18 +65,17 @@ const historyMessage = {
   citations: [{ table: "main", row_id: "r1" }],
 };
 
-function renderDrawer() {
+function renderPanel() {
   return render(
-    <AppAssistantDrawer
+    <AppAssistantPanel
       appId="app_1"
-      open
       onClose={vi.fn()}
       onOpenCitation={vi.fn()}
     />,
   );
 }
 
-describe("AppAssistantDrawer process history", () => {
+describe("AppAssistantPanel process history", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     api.history.mockResolvedValue({
@@ -88,7 +87,7 @@ describe("AppAssistantDrawer process history", () => {
   });
 
   it("shows persisted thinking and tool calls with arguments and result", async () => {
-    renderDrawer();
+    renderPanel();
 
     expect(await screen.findByText("有一个客户表。")).toBeInTheDocument();
     const summary = screen.getByText("已调用 1 次工具，1 次深度思考");
@@ -142,7 +141,7 @@ describe("AppAssistantDrawer process history", () => {
       },
     );
 
-    renderDrawer();
+    renderPanel();
     await screen.findByText("可以询问关于该应用数据的任何问题。");
     const input = screen.getByPlaceholderText("询问数据相关的问题…");
     fireEvent.change(input, { target: { value: "查一下" } });
@@ -154,5 +153,24 @@ describe("AppAssistantDrawer process history", () => {
     expect(screen.getByText("先查询数据")).toBeInTheDocument();
     expect(screen.getByText("查询数据")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("已完成")).toBeInTheDocument());
+  });
+
+  it("pops out as a drawer with width presets and docks back", async () => {
+    api.history.mockResolvedValue({ messages: [] });
+    renderPanel();
+    await screen.findByText("可以询问关于该应用数据的任何问题。");
+
+    fireEvent.click(screen.getByRole("button", { name: "弹出为抽屉" }));
+    expect(screen.getByRole("button", { name: "最大宽度" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "半屏宽度" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "最小宽度" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "停靠到右侧" }));
+    expect(
+      screen.queryByRole("button", { name: "最大宽度" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "弹出为抽屉" }),
+    ).toBeInTheDocument();
   });
 });

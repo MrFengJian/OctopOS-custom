@@ -520,6 +520,11 @@ SOURCE_STATUS_ERROR = "error"
 MAX_SCHEDULE_SECONDS = 30 * 24 * 3600
 MAX_BACKOFF_SECONDS = 24 * 3600
 """Auto-sync failure backoff cap (a day between retries, however often it fails)."""
+# External data sources reach a third-party service; keep the cadence sane.
+MIN_EXTERNAL_SOURCE_SCHEDULE_SECONDS = 300
+# After this many consecutive failures the mirrored schedule is disabled and
+# an audit row is written, so a broken source cannot retry forever.
+MAX_SOURCE_FAILURES = 5
 MAX_SCHEDULES_PER_APP = 20
 
 SCHEDULE_ACTION_SYNC_SOURCE = "sync_source"
@@ -9672,6 +9677,13 @@ class AppService:
                 ErrorCode.APP_SOURCE_INVALID,
                 f"schedule_seconds must be 0..{MAX_SCHEDULE_SECONDS}",
             )
+        if kind == SOURCE_KIND_EXTERNAL and 0 < schedule < MIN_EXTERNAL_SOURCE_SCHEDULE_SECONDS:
+            # 0 stays valid: manual-only sources never call out on their own.
+            raise _invalid(
+                ErrorCode.APP_SOURCE_INVALID,
+                "schedule_seconds for external sources must be 0 or at least "
+                f"{MIN_EXTERNAL_SOURCE_SCHEDULE_SECONDS}",
+            )
         clean_params = self._validate_source_params(kind, params or {})
         clean_mapping = {
             str(src).strip(): str(dst).strip()
@@ -10063,6 +10075,47 @@ class AppService:
                 failure_count=fail_count,
                 error=error,
             )
+        if (
+            status == SOURCE_STATUS_ERROR
+            and item.schedule_seconds > 0
+            and fail_count >= MAX_SOURCE_FAILURES
+        ):
+            self._auto_disable_source(item, fail_count=fail_count, error=error)
+
+    def _auto_disable_source(self, item: LightAppSourceRow, *, fail_count: int, error: str) -> None:
+        """Stop a repeatedly failing schedule instead of retrying forever."""
+        schedule_id = f"sch_src_{item.source_id}"
+        if self._schedule_repo is not None:
+            self._schedule_repo.update(
+                schedule_id,
+                interval_seconds=max(item.schedule_seconds, 1),
+                enabled=False,
+            )
+        logger.warning(
+            "disabling app source %s after %d consecutive failures: %s",
+            item.source_id,
+            fail_count,
+            error[:200],
+        )
+        if self._audit_repo is None:
+            return
+        try:
+            self._audit_repo.write(
+                actor="system",
+                action="app.source.auto_disabled",
+                target=item.app_id,
+                payload=json.dumps(
+                    {
+                        "source_id": item.source_id,
+                        "table_key": item.table_key,
+                        "fail_count": fail_count,
+                        "error": error[:500],
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        except Exception:  # noqa: BLE001 - audit must never break the run
+            logger.warning("source auto-disable audit failed", exc_info=True)
 
     async def _run_external_source(
         self,

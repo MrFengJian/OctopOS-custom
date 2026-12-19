@@ -54,6 +54,8 @@ EXPERT_TURN_LEASE_SECONDS = 900
 EXPERT_COALESCE_GRACE_SECONDS = 60
 POLL_SCAN_SECONDS = 30
 POLL_LEASE_SECONDS = 300
+# A poll that keeps failing is disabled instead of backing off forever.
+MAX_POLL_FAILURES = 5
 RETENTION_SECONDS = 30 * 24 * 3600
 CLEANUP_INTERVAL_SECONDS = 6 * 3600
 
@@ -305,6 +307,7 @@ class ExternalEventWorker:
                 error=str(exc),
                 next_run_at=now + max(30, delay),
             )
+            self._maybe_disable_failed_poll(source, error=str(exc))
             from octop.infra.metrics import METRICS  # noqa: PLC0415
 
             METRICS.inc("external_poll_error_total")
@@ -325,6 +328,35 @@ class ExternalEventWorker:
         METRICS.inc("external_poll_total")
         if result.events:
             self.wake()
+
+    def _maybe_disable_failed_poll(self, source: ExternalSourceRow, *, error: str) -> None:
+        """Disable a connector poll that keeps failing instead of retrying forever."""
+        row = self._repos.external_source_repo.get(source.source_id)
+        if row is None or row.fail_count < MAX_POLL_FAILURES:
+            return
+        self._repos.external_source_repo.update(source.source_id, enabled=False)
+        logger.warning(
+            "disabling connector poll %s after %d consecutive failures: %s",
+            source.source_id,
+            row.fail_count,
+            error[:200],
+        )
+        try:
+            self._repos.audit_repo.write(
+                actor="system",
+                action="external.source.auto_disabled",
+                target=source.source_id,
+                payload=json.dumps(
+                    {
+                        "name": source.name,
+                        "fail_count": row.fail_count,
+                        "error": error[:500],
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        except Exception:  # noqa: BLE001 - audit must never break polling
+            logger.warning("connector poll auto-disable audit failed", exc_info=True)
 
     def cleanup(self, *, now: int | None = None) -> int:
         current = now_ts() if now is None else now

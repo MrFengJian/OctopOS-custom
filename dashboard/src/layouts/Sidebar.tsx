@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -21,8 +29,9 @@ import {
   isChatPath,
 } from "./chatHistoryRail";
 import type { MinimalNavPane } from "./layoutModeStorage";
-import MinimalRecordsHost from "./MinimalRecordsHost";
 import SidebarCollapsedIconNav from "./SidebarCollapsedIconNav";
+
+const MinimalRecordsHost = lazy(() => import("./MinimalRecordsHost"));
 import SidebarMinimalPaneToggle from "./SidebarMinimalPaneToggle";
 import { useChatSidebarOpen } from "../pages/Chat/hooks/useChatSidebarState";
 import {
@@ -479,6 +488,9 @@ export default function Sidebar({
   const wordmarkSrc = isDark
     ? publicUrl("logo_horizontal_white.png")
     : publicUrl("logo_horizontal_dark.png");
+  const collapsedMarkSrc = isDark
+    ? publicUrl("logo_vertical_white.svg")
+    : publicUrl("logo_vertical_dark.svg");
 
   const selectMinimalPane = useCallback(
     (pane: MinimalNavPane, opts?: { expand?: boolean }) => {
@@ -520,8 +532,8 @@ export default function Sidebar({
   const brandInner = (
     <>
       <img
-        src={isRailCollapsed ? publicUrl("logo_mark.svg") : wordmarkSrc}
-        alt="OctopOS"
+        src={isRailCollapsed ? collapsedMarkSrc : wordmarkSrc}
+        alt="云湾网安AI管家"
         className={isRailCollapsed ? styles.brandMarkCollapsed : undefined}
         style={{
           height: isRailCollapsed ? 26 : isMobile ? 38 : 36,
@@ -711,7 +723,11 @@ export default function Sidebar({
         className={styles.minimalRecordsPane}
         hidden={isRailCollapsed || minimalPane !== "records"}
       >
-        {!onChatPath ? <MinimalRecordsHost /> : null}
+        {!onChatPath ? (
+          <Suspense fallback={null}>
+            <MinimalRecordsHost />
+          </Suspense>
+        ) : null}
       </div>
     </div>
   );

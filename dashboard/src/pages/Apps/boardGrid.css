@@ -7,6 +7,13 @@
   opacity: 0.14;
 }
 
+/* Cells carry their saved stacking order as an inline z-index. The cell being
+   dragged or resized must win over it even when its saved z is lower. */
+.react-grid-item.react-draggable-dragging,
+.react-grid-item.resizing {
+  z-index: 100000 !important;
+}
+
 .react-grid-item > .react-resizable-handle {
   width: 22px;
   height: 22px;

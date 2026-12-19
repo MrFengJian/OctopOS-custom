@@ -2,6 +2,9 @@ import type { BoardItem } from "../../api/modules/boards";
 
 /** Grid geometry shared by the board canvas and its tests. */
 export const BOARD_GRID_COLS = 12;
+/** Smallest cell allowed by dragging, resizing and keyboard nudging. */
+export const BOARD_MIN_ITEM_W = 2;
+export const BOARD_MIN_ITEM_H = 2;
 export const BOARD_MARGIN_Y = 12;
 export const BOARD_MIN_ROW_HEIGHT = 48;
 /** Row height before the canvas has been measured (also the jsdom default). */
@@ -18,9 +21,14 @@ export function fitBoardRowHeight(
 ): number {
   if (fillHeight <= 0) return BOARD_FALLBACK_ROW_HEIGHT;
   const rows = Math.max(1, rowCount);
+  // Whole pixels, floored: an exact fractional fit makes the grid as tall as
+  // the scrollport, so the native scrollbar appears, shaves the measured
+  // height, the grid shrinks until the bar disappears, and the ResizeObserver
+  // loop repeats every frame (the board visibly twitches). Floored rows keep
+  // the content strictly inside the port, so the bar never toggles.
   return Math.max(
     BOARD_MIN_ROW_HEIGHT,
-    (fillHeight - (rows - 1) * BOARD_MARGIN_Y) / rows,
+    Math.floor((fillHeight - (rows - 1) * BOARD_MARGIN_Y) / rows),
   );
 }
 
@@ -58,9 +66,9 @@ function sortByPosition(items: BoardItem[]): BoardItem[] {
 }
 
 /**
- * Resize one cell to a preset, keeping it as close to its current position as
- * possible. If the new rectangle would overlap a neighbour it moves down until
- * it fits; RGL then compacts it upward normally.
+ * Resize one cell to a preset in place. Cells may overlap, so a larger
+ * rectangle is allowed to cover its neighbours instead of being pushed down;
+ * {@link raiseBoardItem} then brings the resized cell to the front.
  */
 export function placeBoardItem(
   items: BoardItem[],
@@ -73,14 +81,71 @@ export function placeBoardItem(
   const nextW = Math.min(BOARD_GRID_COLS, Math.max(1, Math.round(w)));
   const nextH = Math.min(BOARD_GRID_COLS, Math.max(1, Math.round(h)));
   const x = Math.max(0, Math.min(target.x, BOARD_GRID_COLS - nextW));
-  const others = items.filter((item) => item.app_id !== appId);
-  let y = Math.max(0, target.y);
-  let candidate: BoardItem = { ...target, x, y, w: nextW, h: nextH };
-  while (others.some((other) => overlaps(candidate, other))) {
-    y += 1;
-    candidate = { ...candidate, y };
-  }
-  return items.map((item) => (item.app_id === appId ? candidate : item));
+  return items.map((item) =>
+    item.app_id === appId ? { ...item, x, w: nextW, h: nextH } : item,
+  );
+}
+
+/**
+ * Bring one cell to the front when it overlaps a neighbour. Boards allow
+ * overlap, so the stacking order is part of the layout: the raised cell gets
+ * a z above every sibling. A cell that sits alone is left untouched, so a
+ * plain click does not rewrite the board.
+ */
+export function raiseBoardItem(
+  items: BoardItem[],
+  appId: string | null | undefined,
+): BoardItem[] {
+  if (!appId) return items;
+  const target = items.find((item) => item.app_id === appId);
+  if (!target) return items;
+  const covered = items.some(
+    (other) => other.app_id !== appId && overlaps(target, other),
+  );
+  if (!covered) return items;
+  const top = items.reduce((max, item) => Math.max(max, item.z ?? 0), 0);
+  return items.map((item) =>
+    item.app_id === appId ? { ...item, z: top + 1 } : item,
+  );
+}
+
+/** Bottom-to-top paint order: z first, then the layout's own cell order. */
+function stackOrder(items: BoardItem[]): BoardItem[] {
+  const indexById = new Map(items.map((item, index) => [item.app_id, index]));
+  return [...items].sort(
+    (left, right) =>
+      (left.z ?? 0) - (right.z ?? 0) ||
+      (indexById.get(left.app_id) ?? 0) - (indexById.get(right.app_id) ?? 0),
+  );
+}
+
+/** Layer position per cell (0 = bottom), used to enable the layer menu. */
+export function boardLayerPositions(items: BoardItem[]): Map<string, number> {
+  return new Map(
+    stackOrder(items).map((item, position) => [item.app_id, position]),
+  );
+}
+
+/**
+ * Move one cell a single layer up (+1) or down (-1). The cell swaps places
+ * with its immediate neighbour in the stacking order. The result normalizes
+ * every cell to an explicit z (0 = bottom) so the new order survives a save
+ * even when the old layout mixed explicit and implicit layers.
+ */
+export function moveBoardItemLayer(
+  items: BoardItem[],
+  appId: string,
+  direction: 1 | -1,
+): BoardItem[] {
+  const ordered = stackOrder(items);
+  const index = ordered.findIndex((item) => item.app_id === appId);
+  const nextIndex = index + direction;
+  if (index < 0 || nextIndex < 0 || nextIndex >= ordered.length) return items;
+  [ordered[index], ordered[nextIndex]] = [ordered[nextIndex], ordered[index]];
+  const nextZ = new Map(
+    ordered.map((item, position) => [item.app_id, position] as const),
+  );
+  return items.map((item) => ({ ...item, z: nextZ.get(item.app_id) ?? 0 }));
 }
 
 function clampSize(item: BoardItem): BoardItem {
@@ -148,4 +213,49 @@ export function autoArrangeBoardLayout(items: BoardItem[]): BoardItem[] {
     placed.push({ ...item, ...firstFreeSpot(placed, item.w, item.h) });
   }
   return sortByPosition(placed);
+}
+
+/** One keyboard nudge step; omitted fields stay unchanged. */
+export interface BoardItemDelta {
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+}
+
+/**
+ * Apply one keyboard step to a cell, clamped to the 12-column grid. Locked
+ * cells never move. Overlap is allowed, so nudging neither pushes neighbours
+ * nor changes the stacking order — use the layer menu for that.
+ */
+export function nudgeBoardItem(
+  items: BoardItem[],
+  appId: string,
+  delta: BoardItemDelta,
+): BoardItem[] {
+  const target = items.find((item) => item.app_id === appId);
+  if (!target || target.locked) return items;
+  // Legacy cells may be smaller than the current minimum; a shrink step must
+  // never grow them just to hit the minimum.
+  const minW = Math.min(BOARD_MIN_ITEM_W, target.w);
+  const minH = Math.min(BOARD_MIN_ITEM_H, target.h);
+  const w = Math.min(
+    Math.max(minW, target.w + (delta.w ?? 0)),
+    BOARD_GRID_COLS - target.x,
+  );
+  const h = Math.min(
+    Math.max(minH, target.h + (delta.h ?? 0)),
+    BOARD_GRID_COLS,
+  );
+  const x = Math.min(
+    Math.max(0, target.x + (delta.x ?? 0)),
+    BOARD_GRID_COLS - w,
+  );
+  const y = Math.max(0, target.y + (delta.y ?? 0));
+  if (x === target.x && y === target.y && w === target.w && h === target.h) {
+    return items;
+  }
+  return items.map((item) =>
+    item.app_id === appId ? { ...item, x, y, w, h } : item,
+  );
 }

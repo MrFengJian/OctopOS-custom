@@ -110,6 +110,35 @@ def test_validate_layout_rejects_non_boolean_lock(env: dict[str, object]) -> Non
     assert _code(exc) is ErrorCode.BOARD_LAYOUT_INVALID
 
 
+def test_validate_layout_allows_overlapping_rectangles(env: dict[str, object]) -> None:
+    layout = validate_layout(
+        [
+            _item(str(env["alice_app"]), x=0, y=0, w=6, h=4),
+            _item(str(env["bob_app"]), x=2, y=1, w=6, h=4),
+        ]
+    )
+    assert [item["app_id"] for item in layout["items"]] == [
+        env["alice_app"],
+        env["bob_app"],
+    ]
+
+
+def test_validate_layout_preserves_stack_order(env: dict[str, object]) -> None:
+    layout = validate_layout([{**_item(str(env["alice_app"])), "z": 3}])
+    assert layout["items"][0]["z"] == 3
+
+
+def test_validate_layout_rejects_negative_stack_order(env: dict[str, object]) -> None:
+    with pytest.raises(OctopError) as exc:
+        validate_layout([{**_item(str(env["alice_app"])), "z": -1}])
+    assert _code(exc) is ErrorCode.BOARD_LAYOUT_INVALID
+
+
+def test_parse_layout_preserves_stack_order() -> None:
+    layout = parse_layout('{"version":1,"items":[{"app_id":"a","x":0,"y":0,"w":4,"h":4,"z":5}]}')
+    assert layout["items"][0]["z"] == 5
+
+
 def test_parse_layout_preserves_locked_cells() -> None:
     layout = parse_layout(
         '{"version":1,"items":[{"app_id":"a","x":0,"y":0,"w":4,"h":4,"locked":true}]}'

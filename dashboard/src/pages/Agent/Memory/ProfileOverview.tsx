@@ -238,7 +238,7 @@ export default function ProfileOverview({
           )}
           emptyHint={t(
             "memory.terminal.emptyAboutMe",
-            "OctopOS 还在了解你，多聊几次就会补上",
+            "云湾网安AI管家 还在了解你，多聊几次就会补上",
           )}
           onViewAll={onViewAll}
         />
@@ -262,7 +262,7 @@ export default function ProfileOverview({
           title={t("memory.terminal.toldMe", "你提到的事实")}
           subtitle={t(
             "memory.terminal.toldMeDesc",
-            "最近被 OctopOS 记下的关键内容",
+            "最近被 云湾网安AI管家 记下的关键内容",
           )}
           loading={firstLoading}
           total={state.toldMe.length}
@@ -386,7 +386,7 @@ function ProfileGroup({
                 onViewAll
                   ? t(
                       "memory.overview.rowHintToLibrary",
-                      "如有误，可在记忆库中弃用",
+                      "如有误，可在记忆树中弃用",
                     )
                   : undefined
               }
@@ -410,7 +410,7 @@ function ProfileGroup({
                         hoveredId === it.id && styles.rowGoLibraryLabelVisible,
                       )}
                     >
-                      {t("memory.overview.rowGoLibrary", "去记忆库 →")}
+                      {t("memory.overview.rowGoLibrary", "去记忆树 →")}
                     </span>
                   </span>
                 </button>

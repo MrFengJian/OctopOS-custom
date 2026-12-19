@@ -223,7 +223,34 @@ class AppTaskService:
         offset: int = 0,
     ) -> list[AppTaskRow]:
         self._require_app_view(row, user_id)
-        return self._task_repo.list_for_app(row.app_id, status=status, limit=limit, offset=offset)
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        if self._app_service.is_admin(user_id) or row.owner_user_id == user_id:
+            return self._task_repo.list_for_app(
+                row.app_id, status=status, limit=limit, offset=offset
+            )
+        # Non-owners only see tasks whose target row they can view, matching get().
+        visible: list[AppTaskRow] = []
+        skipped = 0
+        scan = 0
+        page = 200
+        while len(visible) < limit:
+            batch = self._task_repo.list_for_app(row.app_id, status=status, limit=page, offset=scan)
+            if not batch:
+                break
+            scan += len(batch)
+            for task in batch:
+                if not self._can_view(row, user_id, task):
+                    continue
+                if skipped < offset:
+                    skipped += 1
+                    continue
+                visible.append(task)
+                if len(visible) >= limit:
+                    break
+            if len(batch) < page:
+                break
+        return visible
 
     def cancel(self, row: AppRecord, task_id: str, *, user_id: int) -> AppTaskRow:
         task = self._task_for_app(row, task_id)
@@ -591,7 +618,7 @@ class AppTaskService:
         if not decision.allowed:
             raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
 
-    def _require_view(self, row: AppRecord, user_id: int, task: AppTaskRow) -> None:
+    def _can_view(self, row: AppRecord, user_id: int, task: AppTaskRow) -> bool:
         row_record = self._app_repo.get_data_row(row.app_id, task.row_id)
         decision = self._app_service.authorize_actor(
             user_id,
@@ -601,6 +628,13 @@ class AppTaskService:
             row_record=row_record,
         )
         if not decision.allowed:
+            return False
+        if row_record is not None and decision.row_scope == "own":
+            return app_access.row_owner_id(row_record) == user_id
+        return True
+
+    def _require_view(self, row: AppRecord, user_id: int, task: AppTaskRow) -> None:
+        if not self._can_view(row, user_id, task):
             raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
 
     def _record_usage(

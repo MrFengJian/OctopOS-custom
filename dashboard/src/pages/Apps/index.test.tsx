@@ -233,6 +233,13 @@ describe("workbench board", () => {
     expect(await screen.findByTestId("board-gallery")).toBeInTheDocument();
   });
 
+  it("opens the board operations help", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "操作提示" }));
+    expect(await screen.findByText("看板操作提示")).toBeInTheDocument();
+    expect(screen.getByText(/Shift\+方向键逐格调整大小/)).toBeInTheDocument();
+  });
+
   it("loads the selected board and lists every MiniApp", async () => {
     renderPage();
     expect(await screen.findByText("工作台")).toBeInTheDocument();
@@ -385,6 +392,104 @@ describe("workbench board", () => {
       expect(boardsApi.setLayout).toHaveBeenCalledWith("board_1", {
         version: 1,
         items: [{ app_id: "app_1", x: 0, y: 0, w: 6, h: 4 }],
+      }),
+    );
+  });
+
+  it("raises a cell enlarged over its neighbour", async () => {
+    const pinned = savedBoard(
+      [
+        { app_id: "app_1", x: 0, y: 0, w: 2, h: 2 },
+        { app_id: "app_2", x: 4, y: 0, w: 4, h: 4 },
+      ],
+      1,
+    );
+    vi.mocked(boardsApi.get).mockResolvedValue(pinned);
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("mini-app-frame")).toHaveLength(2),
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: "尺寸" })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "大 6×4" }));
+
+    await waitFor(() =>
+      expect(boardsApi.setLayout).toHaveBeenCalledWith("board_1", {
+        version: 1,
+        items: [
+          { app_id: "app_1", x: 0, y: 0, w: 6, h: 4, z: 1 },
+          { app_id: "app_2", x: 4, y: 0, w: 4, h: 4 },
+        ],
+      }),
+    );
+  });
+
+  it("moves a cell one layer through the layer menu", async () => {
+    const pinned = savedBoard(
+      [
+        { app_id: "app_1", x: 0, y: 0, w: 4, h: 4, z: 0 },
+        { app_id: "app_2", x: 2, y: 2, w: 4, h: 4, z: 1 },
+      ],
+      1,
+    );
+    vi.mocked(boardsApi.get).mockResolvedValue(pinned);
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("mini-app-frame")).toHaveLength(2),
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: "层级" })[0]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "上调一层" }));
+
+    await waitFor(() =>
+      expect(boardsApi.setLayout).toHaveBeenCalledWith("board_1", {
+        version: 1,
+        items: [
+          { app_id: "app_1", x: 0, y: 0, w: 4, h: 4, z: 1 },
+          { app_id: "app_2", x: 2, y: 2, w: 4, h: 4, z: 0 },
+        ],
+      }),
+    );
+  });
+
+  it("nudges a focused cell with the arrow keys", async () => {
+    const pinned = savedBoard([{ app_id: "app_1", x: 2, y: 2, w: 4, h: 4 }], 1);
+    vi.mocked(boardsApi.get).mockResolvedValue(pinned);
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("mini-app-frame")).toHaveLength(1),
+    );
+
+    const cell = document.querySelector(
+      '[data-app-id="app_1"]:not([data-testid])',
+    ) as HTMLElement;
+    fireEvent.keyDown(cell, { key: "ArrowRight" });
+
+    await waitFor(() =>
+      expect(boardsApi.setLayout).toHaveBeenCalledWith("board_1", {
+        version: 1,
+        items: [{ app_id: "app_1", x: 3, y: 2, w: 4, h: 4 }],
+      }),
+    );
+  });
+
+  it("resizes a focused cell with Shift+arrow keys", async () => {
+    const pinned = savedBoard([{ app_id: "app_1", x: 2, y: 2, w: 4, h: 4 }], 1);
+    vi.mocked(boardsApi.get).mockResolvedValue(pinned);
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("mini-app-frame")).toHaveLength(1),
+    );
+
+    const cell = document.querySelector(
+      '[data-app-id="app_1"]:not([data-testid])',
+    ) as HTMLElement;
+    fireEvent.keyDown(cell, { key: "ArrowDown", shiftKey: true });
+
+    await waitFor(() =>
+      expect(boardsApi.setLayout).toHaveBeenCalledWith("board_1", {
+        version: 1,
+        items: [{ app_id: "app_1", x: 2, y: 2, w: 4, h: 5 }],
       }),
     );
   });

@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Popover, Tooltip, Typography } from "antd";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { Button, Dropdown, Popover, Tooltip, Typography } from "antd";
 import {
   AppWindow,
+  ArrowDown,
+  ArrowUp,
   ExternalLink,
+  Layers,
   Lock,
   MoveDiagonal2,
   Unlock,
@@ -20,8 +30,13 @@ import {
   BOARD_FALLBACK_ROW_HEIGHT,
   BOARD_GRID_COLS,
   BOARD_MARGIN_Y,
+  BOARD_MIN_ITEM_H,
+  BOARD_MIN_ITEM_W,
   BOARD_SIZE_PRESETS,
+  boardLayerPositions,
   fitBoardRowHeight,
+  raiseBoardItem,
+  type BoardItemDelta,
   type BoardSizePreset,
 } from "./boardLayout";
 import styles from "./index.module.less";
@@ -30,8 +45,6 @@ import "./boardGrid.css";
 const { Text } = Typography;
 
 const MARGIN: readonly [number, number] = [12, BOARD_MARGIN_Y];
-const MIN_W = 2;
-const MIN_H = 2;
 /** Below this width the 12-column grid is too dense; stack cells instead. */
 const NARROW_PX = 640;
 
@@ -47,6 +60,10 @@ interface Props {
   onEditStart?: () => void;
   onResizeApp?: (appId: string, w: number, h: number) => void;
   onToggleLock?: (appId: string) => void;
+  /** Move one cell a single layer in the stacking order. */
+  onMoveLayer?: (appId: string, direction: 1 | -1) => void;
+  /** Move or resize one cell by a keyboard step. */
+  onNudge?: (appId: string, delta: BoardItemDelta) => void;
   onOpenApp?: (appId: string) => void;
   onRemoveApp?: (appId: string) => void;
   onComposeMessage?: (agentId: string, text: string) => void;
@@ -61,21 +78,29 @@ function toLayout(items: BoardItem[]): Layout {
     y: item.y,
     w: item.w,
     h: item.h,
-    minW: MIN_W,
-    minH: MIN_H,
+    minW: BOARD_MIN_ITEM_W,
+    minH: BOARD_MIN_ITEM_H,
     static: Boolean(item.locked),
   }));
 }
 
-function fromLayout(layout: Layout, locked: Set<string>): BoardItem[] {
-  return layout.map((item) => ({
-    app_id: item.i,
-    x: item.x,
-    y: item.y,
-    w: item.w,
-    h: item.h,
-    ...(locked.has(item.i) ? { locked: true } : {}),
-  }));
+function fromLayout(
+  layout: Layout,
+  locked: Set<string>,
+  zById: Map<string, number>,
+): BoardItem[] {
+  return layout.map((item) => {
+    const z = zById.get(item.i);
+    return {
+      app_id: item.i,
+      x: item.x,
+      y: item.y,
+      w: item.w,
+      h: item.h,
+      ...(locked.has(item.i) ? { locked: true } : {}),
+      ...(z !== undefined ? { z } : {}),
+    };
+  });
 }
 
 const SIZE_FALLBACKS: Record<string, string> = {
@@ -102,8 +127,12 @@ function BoardCell({
   h,
   locked,
   editable,
+  canMoveUp = false,
+  canMoveDown = false,
   onResize,
   onToggleLock,
+  onMoveLayer,
+  onNudge,
   onOpenApp,
   onRemoveApp,
   onComposeMessage,
@@ -113,8 +142,12 @@ function BoardCell({
   h: number;
   locked: boolean;
   editable: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
   onResize?: (appId: string, w: number, h: number) => void;
   onToggleLock?: (appId: string) => void;
+  onMoveLayer?: (appId: string, direction: 1 | -1) => void;
+  onNudge?: (appId: string, delta: BoardItemDelta) => void;
   onOpenApp?: (appId: string) => void;
   onRemoveApp?: (appId: string) => void;
   onComposeMessage?: (agentId: string, text: string) => void;
@@ -122,6 +155,32 @@ function BoardCell({
   const { t } = useTranslation();
   const [sizeOpen, setSizeOpen] = useState(false);
   const cellStatic = !editable || locked;
+  // Arrow keys move a focused cell by one grid step; Shift+arrows resize it.
+  // Header buttons keep their own keyboard behaviour.
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!onNudge || !editable || locked) return;
+    if (event.target !== event.currentTarget) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    let delta: BoardItemDelta;
+    switch (event.key) {
+      case "ArrowLeft":
+        delta = event.shiftKey ? { w: -1 } : { x: -1 };
+        break;
+      case "ArrowRight":
+        delta = event.shiftKey ? { w: 1 } : { x: 1 };
+        break;
+      case "ArrowUp":
+        delta = event.shiftKey ? { h: -1 } : { y: -1 };
+        break;
+      case "ArrowDown":
+        delta = event.shiftKey ? { h: 1 } : { y: 1 };
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    onNudge(app.app_id, delta);
+  };
   const sizeMenu = (
     <div className={styles.sizeMenu}>
       {BOARD_SIZE_PRESETS.map((preset) => {
@@ -149,7 +208,12 @@ function BoardCell({
     </div>
   );
   return (
-    <div className={styles.cell} data-app-id={app.app_id}>
+    <div
+      className={styles.cell}
+      data-app-id={app.app_id}
+      tabIndex={editable && !locked && onNudge ? 0 : undefined}
+      onKeyDown={handleKeyDown}
+    >
       <span
         className={[styles.notchZone, cellStatic ? styles.notchZoneStatic : ""]
           .filter(Boolean)
@@ -188,6 +252,37 @@ function BoardCell({
               icon={<MoveDiagonal2 size={13} />}
             />
           </Popover>
+        )}
+        {editable && onMoveLayer && (
+          <Dropdown
+            trigger={["click"]}
+            placement="bottomRight"
+            menu={{
+              items: [
+                {
+                  key: "up",
+                  icon: <ArrowUp size={13} />,
+                  label: t("apps.board.layerUp", "Move up one layer"),
+                  disabled: !canMoveUp,
+                },
+                {
+                  key: "down",
+                  icon: <ArrowDown size={13} />,
+                  label: t("apps.board.layerDown", "Move down one layer"),
+                  disabled: !canMoveDown,
+                },
+              ],
+              onClick: ({ key }) =>
+                onMoveLayer(app.app_id, key === "up" ? 1 : -1),
+            }}
+          >
+            <Button
+              type="text"
+              size="small"
+              aria-label={t("apps.board.layer", "Layer")}
+              icon={<Layers size={13} />}
+            />
+          </Dropdown>
         )}
         {editable && onToggleLock && (
           <Tooltip
@@ -266,6 +361,8 @@ export default function BoardGrid({
   onEditStart,
   onResizeApp,
   onToggleLock,
+  onMoveLayer,
+  onNudge,
   onOpenApp,
   onRemoveApp,
   onComposeMessage,
@@ -284,9 +381,25 @@ export default function BoardGrid({
       new Set(items.filter((item) => item.locked).map((item) => item.app_id)),
     [items],
   );
+  // 0 = bottom layer. Used to enable the per-cell layer menu.
+  const layerPositions = useMemo(() => boardLayerPositions(items), [items]);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [fill, setFill] = useState({ width: 0, height: 0 });
+
+  // Stacking order per cell. Drag callbacks run between renders, so keep the
+  // latest map in a ref: a commit may raise a cell before the parent applies
+  // the new items.
+  const zById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of items) {
+      if (item.z !== undefined) map.set(item.app_id, item.z);
+    }
+    return map;
+  }, [items]);
+  const zByIdRef = useRef(zById);
+  zByIdRef.current = zById;
+  const activeIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const element = canvasRef.current;
@@ -306,8 +419,37 @@ export default function BoardGrid({
   }, []);
 
   const handleLayoutChange = useCallback(
-    (layout: Layout) => onLayoutChange?.(fromLayout(layout, lockedIds)),
+    (layout: Layout) =>
+      onLayoutChange?.(fromLayout(layout, lockedIds, zByIdRef.current)),
     [lockedIds, onLayoutChange],
+  );
+
+  // A drag, resize or plain click on a cell header raises the cell when it
+  // overlaps a neighbour. Running the raise on stop keeps the persisted
+  // stacking order in sync with the final rectangle.
+  const handleEditStart = useCallback(
+    (appId: string | null | undefined) => {
+      activeIdRef.current = appId ?? null;
+      onEditStart?.();
+    },
+    [onEditStart],
+  );
+
+  const handleEditStop = useCallback(
+    (layout: Layout) => {
+      const next = raiseBoardItem(
+        fromLayout(layout, lockedIds, zByIdRef.current),
+        activeIdRef.current,
+      );
+      activeIdRef.current = null;
+      const nextZ = new Map<string, number>();
+      for (const item of next) {
+        if (item.z !== undefined) nextZ.set(item.app_id, item.z);
+      }
+      zByIdRef.current = nextZ;
+      onCommit?.(next);
+    },
+    [lockedIds, onCommit],
   );
 
   const narrow = fill.width > 0 && fill.width < NARROW_PX;
@@ -356,6 +498,9 @@ export default function BoardGrid({
             margin={MARGIN}
             containerPadding={[0, 0]}
             layout={toLayout(cells.map((cell) => cell.item))}
+            // Free canvas: cells may cover each other; `z` keeps the stacking
+            // order, so overlapping does not push neighbours away.
+            allowOverlap
             compactType="vertical"
             isDraggable={editable}
             isResizable={editable}
@@ -365,21 +510,34 @@ export default function BoardGrid({
             draggableHandle={`.${styles.notchZone}, .${styles.cellHead}`}
             draggableCancel="button,a,input,textarea,select"
             onLayoutChange={handleLayoutChange}
-            onDragStart={() => onEditStart?.()}
-            onResizeStart={() => onEditStart?.()}
-            onDragStop={(layout) => onCommit?.(fromLayout(layout, lockedIds))}
-            onResizeStop={(layout) => onCommit?.(fromLayout(layout, lockedIds))}
+            onDragStart={(_layout, oldItem) => handleEditStart(oldItem?.i)}
+            onResizeStart={(_layout, oldItem) => handleEditStart(oldItem?.i)}
+            onDragStop={handleEditStop}
+            onResizeStop={handleEditStop}
           >
             {cells.map(({ item, app }) => (
-              <div key={app.app_id}>
+              <div
+                key={app.app_id}
+                style={item.z !== undefined ? { zIndex: item.z } : undefined}
+              >
                 <BoardCell
                   app={app}
                   w={item.w}
                   h={item.h}
                   locked={Boolean(item.locked)}
                   editable={editable}
+                  canMoveUp={
+                    items.length > 1 &&
+                    (layerPositions.get(app.app_id) ?? 0) < items.length - 1
+                  }
+                  canMoveDown={
+                    items.length > 1 &&
+                    (layerPositions.get(app.app_id) ?? 0) > 0
+                  }
                   onResize={onResizeApp}
                   onToggleLock={onToggleLock}
+                  onMoveLayer={items.length > 1 ? onMoveLayer : undefined}
+                  onNudge={onNudge}
                   onOpenApp={onOpenApp}
                   onRemoveApp={onRemoveApp}
                   onComposeMessage={onComposeMessage}

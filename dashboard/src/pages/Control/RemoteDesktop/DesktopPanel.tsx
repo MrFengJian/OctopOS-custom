@@ -450,7 +450,7 @@ export default function DesktopPanel({
         message.warning(
           t(
             "remoteDesktop.connectDisabledPerms",
-            "请先在系统设置中开启屏幕录制与辅助功能权限，然后重启 OctopOS",
+            "请先在系统设置中开启屏幕录制与辅助功能权限，然后重启 云湾网安AI管家",
           ),
         );
         return;
@@ -863,7 +863,7 @@ export default function DesktopPanel({
             >
               {t(
                 "common.askOctopHint",
-                "若安装失败，可复制下方错误信息发给 OctopOS 排查。",
+                "若安装失败，可复制下方错误信息发给 云湾网安AI管家 排查。",
               )}
             </div>
           </div>
@@ -1014,7 +1014,7 @@ export default function DesktopPanel({
   const pageTitle = t("nav.remoteDesktop", "远程桌面");
   const pageSubtitle = t(
     "pageShell.desktop.subtitle",
-    "查看并操控 OctopOS 主机操作系统桌面，远程完成桌面操作",
+    "查看并操控 云湾网安AI管家 主机操作系统桌面，远程完成桌面操作",
   );
   const setupMascot = <OctopEmptyMascot />;
 
@@ -1089,7 +1089,7 @@ export default function DesktopPanel({
       : needsMacPermissions
       ? t(
           "remoteDesktop.connectDisabledPerms",
-          "请先在系统设置中开启屏幕录制与辅助功能权限，然后重启 OctopOS",
+          "请先在系统设置中开启屏幕录制与辅助功能权限，然后重启 云湾网安AI管家",
         )
       : t("remoteDesktop.connectDisabled"),
   };
@@ -1185,7 +1185,7 @@ export default function DesktopPanel({
                       )
                     : t(
                         "remoteDesktop.subtitle",
-                        "控制 OctopOS 主机操作系统桌面",
+                        "控制 云湾网安AI管家 主机操作系统桌面",
                       )
                 }
                 description={
@@ -1242,7 +1242,7 @@ export default function DesktopPanel({
                               t("remoteDesktop.permJoin", "、"),
                             ),
                             defaultValue:
-                              "在「{{permissions}}」里勾选正在运行 Octop 的终端或应用。",
+                              "在「{{permissions}}」里勾选正在运行 云湾网安AI管家 的终端或应用。",
                           }),
                         },
                         {
@@ -1252,7 +1252,7 @@ export default function DesktopPanel({
                           ),
                           detail: t(
                             "remoteDesktop.macPermStep3Detail",
-                            "重启 OctopOS（octop run），回到本页点击「重新检测」。",
+                            "重启 云湾网安AI管家（octop run），回到本页点击「重新检测」。",
                           ),
                         },
                       ]

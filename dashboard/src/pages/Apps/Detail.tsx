@@ -91,7 +91,7 @@ import {
 import { effectiveCapabilities } from "../../components/MiniAppFrame/capabilities";
 import { useMiniAppDataVersion } from "../../components/MiniAppFrame/useMiniAppDataVersion";
 import AppAccessRequestsModal from "./detail/AppAccessRequestsModal";
-import AppAssistantDrawer from "./detail/AppAssistantDrawer";
+import AppAssistantPanel from "./detail/AppAssistantPanel";
 import AppDataTab, {
   ACTIONS_COLUMN_WIDTH,
   SOURCE_COLUMN_WIDTH,
@@ -105,6 +105,7 @@ import AppPublishModal from "./detail/AppPublishModal";
 import AppShareModal from "./detail/AppShareModal";
 import RowHistoryDrawer from "./detail/RowHistoryDrawer";
 import MembersPanel from "./MembersPanel";
+import styles from "./Detail.module.less";
 import { permissionLabel } from "./detail/shared";
 import type { ShareDraft } from "./detail/types";
 
@@ -1692,7 +1693,8 @@ export default function AppDetailPage({
               type="text"
               icon={<Sparkles size={16} />}
               aria-label={t("apps.assistant")}
-              onClick={() => setAssistantOpen(true)}
+              aria-pressed={assistantOpen}
+              onClick={() => setAssistantOpen((open) => !open)}
             >
               {isMobile ? null : t("apps.assistant")}
             </Button>
@@ -1734,7 +1736,8 @@ export default function AppDetailPage({
         </Space>
       }
     >
-      <div className={pageShellStyles.fillTabs}>
+      <div className={styles.split}>
+        <div className={pageShellStyles.fillTabs}>
         {canManage && accessRequests.length > 0 && (
           <Alert
             type="warning"
@@ -1863,6 +1866,17 @@ export default function AppDetailPage({
             },
           ]}
         />
+        </div>
+        {assistantOpen && (
+          <AppAssistantPanel
+            appId={appId}
+            onClose={() => setAssistantOpen(false)}
+            onOpenCitation={(table) => {
+              setDataTable(table);
+              setActiveView("data");
+            }}
+          />
+        )}
       </div>
 
       <Modal
@@ -2289,17 +2303,6 @@ export default function AppDetailPage({
         rowId={historyRowId ?? ""}
         columns={dataColumns}
         canSeePii={detail?.permission !== "view"}
-      />
-
-      <AppAssistantDrawer
-        appId={appId}
-        open={assistantOpen}
-        onClose={() => setAssistantOpen(false)}
-        onOpenCitation={(table) => {
-          setDataTable(table);
-          setActiveView("data");
-          setAssistantOpen(false);
-        }}
       />
 
       <Modal

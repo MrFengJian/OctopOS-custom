@@ -77,6 +77,7 @@ export interface OctopCronRow {
   task_type: "text" | "agent" | "script";
   model: string | null;
   mcp_servers?: string[];
+  knowledge_base_ids?: string[];
   allow_all?: boolean;
   script_lang?: "python" | "bash" | "powershell" | null;
   script_source?: "inline" | "file" | null;
@@ -84,6 +85,18 @@ export interface OctopCronRow {
   last_run_at: number | null;
   last_status: string | null;
   last_error: string | null;
+}
+
+/** One execution record — returned by GET /api/agents/:id/cron/:cronId/runs */
+export interface OctopCronRunRow {
+  run_id: string;
+  cron_id: string;
+  name: string;
+  thread_id: string | null;
+  status: "running" | "ok" | "error" | string;
+  error: string | null;
+  started_at: number;
+  finished_at: number | null;
 }
 
 /** Body sent to POST /api/agents/:id/cron */
@@ -97,6 +110,7 @@ export interface OctopCronCreateBody {
   model?: string | null;
   task_type?: "text" | "agent" | "script";
   mcp_servers?: string[];
+  knowledge_base_ids?: string[];
   allow_all?: boolean;
   script_lang?: "python" | "bash" | "powershell" | null;
   script_source?: "inline" | "file" | null;
@@ -114,6 +128,7 @@ export interface OctopCronPatchBody {
   model?: string | null;
   task_type?: "text" | "agent" | "script";
   mcp_servers?: string[];
+  knowledge_base_ids?: string[];
   allow_all?: boolean;
   script_lang?: "python" | "bash" | "powershell" | null;
   script_source?: "inline" | "file" | null;

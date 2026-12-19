@@ -41,6 +41,12 @@
   background: var(--fn-bg-elevated);
 }
 
+/* Keyboard focus target for arrow-key nudging. */
+.cell:focus-visible {
+  outline: 2px solid var(--fn-color-brand);
+  outline-offset: 2px;
+}
+
 /* Notch: the always-present drag handle on the top edge. Hovering it (or the
    header) slides the header down; the MiniApp otherwise owns the whole cell. */
 .notchZone {
@@ -117,6 +123,7 @@
 .notchZone:hover ~ .cellHead,
 .cellHead:hover,
 .cellHead:focus-within,
+.cell:focus-visible .cellHead,
 :global(.react-grid-item.react-draggable-dragging) .cellHead,
 :global(.react-grid-item.resizing) .cellHead {
   opacity: 1;
@@ -193,6 +200,29 @@
   padding: 8px 0 10px;
   font-size: 12px;
   color: var(--fn-text-tertiary);
+}
+
+/* Full operation guide opened from the board toolbar. */
+.boardHelp {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 320px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.boardHelpTitle {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.boardHelpList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 16px;
 }
 
 .boardToolbar {

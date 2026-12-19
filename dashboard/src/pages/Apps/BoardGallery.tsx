@@ -53,7 +53,10 @@ function BoardThumbnail({
   timeZone: string;
 }) {
   const { t } = useTranslation();
-  const items = detail?.layout.items ?? [];
+  // Overlapping cells stack by z, the same order the board canvas renders.
+  const items = [...(detail?.layout.items ?? [])].sort(
+    (left, right) => (left.z ?? 0) - (right.z ?? 0),
+  );
   const appById = new Map(apps.map((app) => [app.app_id, app]));
   const rows = previewRows(items);
 

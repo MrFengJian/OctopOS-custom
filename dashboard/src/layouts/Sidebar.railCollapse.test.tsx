@@ -104,6 +104,15 @@ describe("nav rail fold control", () => {
     ).toBeTruthy();
   });
 
+  it("uses the 云湾网安AI管家 app mark when collapsed", () => {
+    renderSidebar({ collapsed: true });
+    const mark = screen.getByAltText("云湾网安AI管家") as HTMLImageElement;
+    expect(mark.getAttribute("src")).toMatch(
+      /logo_vertical_(dark|white)\.svg$/,
+    );
+    expect(mark.getAttribute("src")).not.toContain("logo_mark.svg");
+  });
+
   it("keeps the mobile close control in its drawer header", async () => {
     const onToggle = vi.fn();
     renderSidebar({ collapsed: false, isMobile: true, onToggle });

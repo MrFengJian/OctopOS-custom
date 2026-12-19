@@ -9,6 +9,8 @@ export interface BoardItem {
   h: number;
   /** Keep this cell in place during auto-arrange; disables drag and resize. */
   locked?: boolean;
+  /** Stacking order; higher draws on top when cells overlap. */
+  z?: number;
 }
 
 export interface BoardLayout {

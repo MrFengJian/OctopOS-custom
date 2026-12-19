@@ -5,10 +5,13 @@ import {
   Check,
   ChevronRight,
   ChevronUp,
+  ClipboardList,
   Database,
+  ListChecks,
   ListTree,
   Loader2,
   Sparkles,
+  Users,
   Wrench,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -38,6 +41,21 @@ const TOOL_DISPLAY: Record<string, ToolDisplay> = {
     labelKey: "apps.assistantTools.appChart",
     label: "Build chart",
     Icon: BarChart3,
+  },
+  app_members: {
+    labelKey: "apps.assistantTools.appMembers",
+    label: "List members",
+    Icon: Users,
+  },
+  app_list_tasks: {
+    labelKey: "apps.assistantTools.appListTasks",
+    label: "List AI tasks",
+    Icon: ListChecks,
+  },
+  app_get_task: {
+    labelKey: "apps.assistantTools.appGetTask",
+    label: "Read AI task",
+    Icon: ClipboardList,
   },
 };
 

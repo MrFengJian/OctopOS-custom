@@ -7,8 +7,12 @@ import {
   BOARD_FALLBACK_ROW_HEIGHT,
   BOARD_MARGIN_Y,
   BOARD_MIN_ROW_HEIGHT,
+  boardLayerPositions,
   fitBoardRowHeight,
+  moveBoardItemLayer,
+  nudgeBoardItem,
   placeBoardItem,
+  raiseBoardItem,
 } from "./boardLayout";
 
 describe("fitBoardRowHeight", () => {
@@ -34,6 +38,15 @@ describe("fitBoardRowHeight", () => {
 
   it("treats an empty layout as one row", () => {
     expect(fitBoardRowHeight(600, 0)).toBe(600);
+  });
+
+  it("floors fractional rows so the grid cannot overflow its scrollport", () => {
+    // Regression: a fractional fit made the grid exactly as tall as the
+    // canvas; with classic scrollbars the bar toggled on/off every frame and
+    // the cells visibly twitched.
+    const height = fitBoardRowHeight(620.64, 4);
+    expect(Number.isInteger(height)).toBe(true);
+    expect(height * 4 + BOARD_MARGIN_Y * 3).toBeLessThanOrEqual(620.64);
   });
 });
 
@@ -167,7 +180,7 @@ describe("placeBoardItem", () => {
     expect(result[0]).toEqual({ app_id: "app_0", x: 0, y: 0, w: 6, h: 4 });
   });
 
-  it("moves the cell down when the new size would overlap", () => {
+  it("grows in place even when the new size overlaps a neighbour", () => {
     const result = placeBoardItem(
       [
         { app_id: "a", x: 0, y: 0, w: 4, h: 4 },
@@ -177,7 +190,7 @@ describe("placeBoardItem", () => {
       6,
       4,
     );
-    expect(result[0]).toEqual({ app_id: "a", x: 0, y: 4, w: 6, h: 4 });
+    expect(result[0]).toEqual({ app_id: "a", x: 0, y: 0, w: 6, h: 4 });
     expect(result[1]).toEqual({ app_id: "b", x: 4, y: 0, w: 4, h: 4 });
   });
 
@@ -189,5 +202,128 @@ describe("placeBoardItem", () => {
       3,
     );
     expect(result[0]).toEqual({ app_id: "a", x: 0, y: 0, w: 12, h: 3 });
+  });
+});
+
+describe("raiseBoardItem", () => {
+  it("puts the overlapping cell above every sibling", () => {
+    const result = raiseBoardItem(
+      [
+        { app_id: "a", x: 0, y: 0, w: 6, h: 4, z: 2 },
+        { app_id: "b", x: 2, y: 1, w: 6, h: 4 },
+      ],
+      "b",
+    );
+    expect(result.find((item) => item.app_id === "b")).toMatchObject({ z: 3 });
+    expect(result.find((item) => item.app_id === "a")).toMatchObject({ z: 2 });
+  });
+
+  it("leaves a cell that touches nothing untouched", () => {
+    const items = [
+      { app_id: "a", x: 0, y: 0, w: 4, h: 4 },
+      { app_id: "b", x: 4, y: 0, w: 4, h: 4 },
+    ];
+    expect(raiseBoardItem(items, "a")).toBe(items);
+  });
+
+  it("ignores unknown or missing app ids", () => {
+    const items = [{ app_id: "a", x: 0, y: 0, w: 4, h: 4 }];
+    expect(raiseBoardItem(items, "missing")).toBe(items);
+    expect(raiseBoardItem(items, null)).toBe(items);
+  });
+});
+
+describe("boardLayerPositions", () => {
+  it("orders explicit z and falls back to the layout order", () => {
+    const positions = boardLayerPositions([
+      { app_id: "top", x: 0, y: 0, w: 4, h: 4, z: 5 },
+      { app_id: "implicit", x: 1, y: 1, w: 4, h: 4 },
+      { app_id: "middle", x: 2, y: 2, w: 4, h: 4, z: 2 },
+    ]);
+    expect(positions.get("implicit")).toBe(0);
+    expect(positions.get("middle")).toBe(1);
+    expect(positions.get("top")).toBe(2);
+  });
+});
+
+describe("moveBoardItemLayer", () => {
+  const stacked = [
+    { app_id: "a", x: 0, y: 0, w: 4, h: 4, z: 0 },
+    { app_id: "b", x: 1, y: 1, w: 4, h: 4, z: 1 },
+    { app_id: "c", x: 2, y: 2, w: 4, h: 4, z: 2 },
+  ];
+  const byId = (items: BoardItem[]) =>
+    Object.fromEntries(items.map((item) => [item.app_id, item]));
+
+  it("raises a cell one layer above its neighbour", () => {
+    const result = byId(moveBoardItemLayer(stacked, "b", 1));
+    expect(result.c.z).toBeLessThan(result.b.z);
+    expect(result.a.z).toBeLessThan(result.c.z);
+  });
+
+  it("lowers a cell one layer below its neighbour", () => {
+    const result = byId(moveBoardItemLayer(stacked, "b", -1));
+    expect(result.b.z).toBeLessThan(result.a.z);
+    expect(result.a.z).toBeLessThan(result.c.z);
+  });
+
+  it("is a no-op at the top and bottom", () => {
+    expect(moveBoardItemLayer(stacked, "c", 1)).toBe(stacked);
+    expect(moveBoardItemLayer(stacked, "a", -1)).toBe(stacked);
+  });
+
+  it("treats missing z as implicit layers in layout order", () => {
+    const result = byId(
+      moveBoardItemLayer(
+        [
+          { app_id: "a", x: 0, y: 0, w: 4, h: 4 },
+          { app_id: "b", x: 1, y: 1, w: 4, h: 4 },
+        ],
+        "b",
+        -1,
+      ),
+    );
+    expect(result.b.z).toBeLessThan(result.a.z);
+  });
+});
+
+describe("nudgeBoardItem", () => {
+  const cell = { app_id: "a", x: 2, y: 2, w: 4, h: 3 };
+
+  it("moves one grid step and clamps inside the canvas", () => {
+    expect(nudgeBoardItem([cell], "a", { x: 1 })[0]).toMatchObject({
+      x: 3,
+      y: 2,
+      w: 4,
+      h: 3,
+    });
+    expect(nudgeBoardItem([cell], "a", { y: -1 })[0]).toMatchObject({ y: 1 });
+
+    const edge = [{ app_id: "edge", x: 8, y: 0, w: 4, h: 2 }];
+    expect(nudgeBoardItem(edge, "edge", { x: 1 })[0].x).toBe(8);
+    expect(nudgeBoardItem(edge, "edge", { y: -1 })[0].y).toBe(0);
+  });
+
+  it("resizes one grid step within the 12-column bounds", () => {
+    expect(nudgeBoardItem([cell], "a", { w: 1 })[0].w).toBe(5);
+    expect(nudgeBoardItem([cell], "a", { h: 1 })[0].h).toBe(4);
+
+    const right = [{ app_id: "right", x: 8, y: 0, w: 4, h: 2 }];
+    expect(nudgeBoardItem(right, "right", { w: 1 })[0].w).toBe(4);
+
+    const min = [{ app_id: "min", x: 0, y: 0, w: 2, h: 2 }];
+    expect(nudgeBoardItem(min, "min", { w: -1 })[0].w).toBe(2);
+    expect(nudgeBoardItem(min, "min", { h: -1 })[0].h).toBe(2);
+  });
+
+  it("never grows a legacy cell below the current minimum", () => {
+    const tiny = [{ app_id: "tiny", x: 0, y: 0, w: 1, h: 1 }];
+    expect(nudgeBoardItem(tiny, "tiny", { w: -1 })[0].w).toBe(1);
+    expect(nudgeBoardItem(tiny, "tiny", { h: -1 })[0].h).toBe(1);
+  });
+
+  it("leaves locked cells untouched", () => {
+    const locked = [{ ...cell, locked: true }];
+    expect(nudgeBoardItem(locked, "a", { x: 1 })).toBe(locked);
   });
 });

@@ -189,6 +189,7 @@ class PostgresPool:
     def __init__(self, conninfo: str, *, min_size: int = 1, max_size: int = 8) -> None:
         from psycopg_pool import ConnectionPool
 
+        self.conninfo = conninfo
         self._pool = ConnectionPool(
             conninfo=conninfo,
             min_size=min_size,

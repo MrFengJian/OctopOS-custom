@@ -762,3 +762,26 @@ async def test_webhook_5xx_retries_and_4xx_dead_letters(
     delivery = repos.external_delivery_repo.list_for_owner(1)[0]
     assert delivery.status == "dead"
     assert "HTTP 400" in delivery.last_error
+
+
+def test_failing_connector_poll_is_auto_disabled(repos: RepoBundle) -> None:
+    row = repos.external_source_repo.create(
+        owner_user_id=1,
+        name="Poll",
+        kind="connector_poll",
+    )
+    for _ in range(4):
+        repos.external_source_repo.record_poll_error(row.source_id, error="boom", next_run_at=0)
+    source = repos.external_source_repo.get(row.source_id)
+    assert source is not None and source.fail_count == 4
+    worker = ExternalEventWorker(repos=repos, app_service=None, interval_seconds=60)
+
+    repos.external_source_repo.record_poll_error(row.source_id, error="boom", next_run_at=0)
+    source = repos.external_source_repo.get(row.source_id)
+    assert source is not None
+    worker._maybe_disable_failed_poll(source, error="boom")
+
+    disabled = repos.external_source_repo.get(row.source_id)
+    assert disabled is not None and disabled.enabled == 0
+    audit = repos.audit_repo.query(action="external.source.auto_disabled")
+    assert any(entry.target == row.source_id for entry in audit)

@@ -31,7 +31,7 @@ function DesktopConsoleNotice({
       <strong>
         {t(
           "apps.desktop.consoleNotice.title",
-          "This is the Octop console itself",
+          "This is the 云湾网安AI管家 console itself",
         )}
       </strong>
       <p>

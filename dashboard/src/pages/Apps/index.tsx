@@ -14,6 +14,7 @@ import {
   Form,
   Input,
   Modal,
+  Popover,
   Segmented,
   Select,
   Space,
@@ -29,6 +30,7 @@ import {
   ArchiveRestore,
   Bot,
   ChevronLeft,
+  CircleHelp,
   Clock,
   Grid2x2,
   LayoutGrid,
@@ -69,7 +71,11 @@ import DesktopGrid from "./DesktopGrid";
 import {
   addBoardItem,
   autoArrangeBoardLayout,
+  moveBoardItemLayer,
+  nudgeBoardItem,
   placeBoardItem,
+  raiseBoardItem,
+  type BoardItemDelta,
 } from "./boardLayout";
 import {
   APP_BOARD_SPANS,
@@ -119,7 +125,7 @@ function sameLayout(left: BoardItem[], right: BoardItem[]): boolean {
   const signature = (item: BoardItem) =>
     `${item.app_id}:${item.x}:${item.y}:${item.w}:${item.h}:${
       item.locked ? 1 : 0
-    }`;
+    }:${item.z ?? 0}`;
   return (
     left.map(signature).sort().join("|") ===
     right.map(signature).sort().join("|")
@@ -585,7 +591,10 @@ export default function AppsPage() {
       const target = itemsRef.current.find((item) => item.app_id === appId);
       if (!target || target.locked) return;
       snapshot();
-      const next = placeBoardItem(itemsRef.current, appId, w, h);
+      const next = raiseBoardItem(
+        placeBoardItem(itemsRef.current, appId, w, h),
+        appId,
+      );
       itemsRef.current = next;
       setItems(next);
       queueSave(next);
@@ -602,6 +611,32 @@ export default function AppsPage() {
           ? { ...item, locked: item.locked ? undefined : true }
           : item,
       );
+      itemsRef.current = next;
+      setItems(next);
+      queueSave(next);
+    },
+    [queueSave, snapshot],
+  );
+
+  const moveAppLayer = useCallback(
+    (appId: string, direction: 1 | -1) => {
+      if (!boardRef.current) return;
+      const next = moveBoardItemLayer(itemsRef.current, appId, direction);
+      if (next === itemsRef.current) return;
+      snapshot();
+      itemsRef.current = next;
+      setItems(next);
+      queueSave(next);
+    },
+    [queueSave, snapshot],
+  );
+
+  const nudgeApp = useCallback(
+    (appId: string, delta: BoardItemDelta) => {
+      if (!boardRef.current) return;
+      const next = nudgeBoardItem(itemsRef.current, appId, delta);
+      if (next === itemsRef.current) return;
+      snapshot();
       itemsRef.current = next;
       setItems(next);
       queueSave(next);
@@ -869,6 +904,59 @@ export default function AppsPage() {
     },
   };
 
+  const boardHelp = (
+    <div className={styles.boardHelp}>
+      <div className={styles.boardHelpTitle}>
+        {t("apps.board.helpTitle", "Board controls")}
+      </div>
+      <ul className={styles.boardHelpList}>
+        <li>{t("apps.board.helpMove", "Move: drag a card's top handle.")}</li>
+        <li>
+          {t(
+            "apps.board.helpResize",
+            "Resize: drag the corner, or use the Size menu.",
+          )}
+        </li>
+        <li>
+          {t(
+            "apps.board.helpKeyboard",
+            "Keyboard: focus a card, then the arrow keys move it one grid step and Shift+arrows resize it.",
+          )}
+        </li>
+        <li>
+          {t(
+            "apps.board.helpLayer",
+            "Layers: dragging or resizing brings a card to the front; the Layer menu moves it up or down one step.",
+          )}
+        </li>
+        <li>
+          {t(
+            "apps.board.helpOverlap",
+            "Overlap: cards may cover each other without pushing neighbours away.",
+          )}
+        </li>
+        <li>
+          {t(
+            "apps.board.helpLock",
+            "Lock: the lock button freezes a card's position and size.",
+          )}
+        </li>
+        <li>
+          {t(
+            "apps.board.helpAdd",
+            "Add/remove: use Add existing to pin a MiniApp; the × in a card header removes it.",
+          )}
+        </li>
+        <li>
+          {t(
+            "apps.board.helpArrange",
+            "Tidy up: auto-arrange and undo live in the board menu.",
+          )}
+        </li>
+      </ul>
+    </div>
+  );
+
   return (
     <PageShell
       flush
@@ -966,6 +1054,18 @@ export default function AppsPage() {
             >
               {isMobile ? null : t("apps.board.addExisting", "Add existing")}
             </Button>
+            <Popover
+              content={boardHelp}
+              trigger="click"
+              placement="bottomRight"
+            >
+              <Button
+                icon={<CircleHelp size={16} />}
+                aria-label={t("apps.board.help", "Controls")}
+              >
+                {isMobile ? null : t("apps.board.help", "Controls")}
+              </Button>
+            </Popover>
             <Dropdown menu={boardMenu} trigger={["click"]}>
               <Button
                 type="text"
@@ -1068,6 +1168,8 @@ export default function AppsPage() {
           onEditStart={snapshot}
           onResizeApp={applySizePreset}
           onToggleLock={toggleAppLock}
+          onMoveLayer={moveAppLayer}
+          onNudge={nudgeApp}
           onOpenApp={openApp}
           onRemoveApp={unpinApp}
           onComposeMessage={composeMessage}

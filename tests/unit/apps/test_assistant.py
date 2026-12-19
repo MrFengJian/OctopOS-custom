@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
@@ -11,11 +12,15 @@ from langchain_core.messages import AIMessage
 
 from octop.i18n import tr
 from octop.infra.apps.assistant import MAX_ASSISTANT_ROUNDS, AppAssistant
+from octop.infra.apps.members import AppMemberService
+from octop.infra.apps.tasks import AppTaskService
+from octop.infra.db.repos.app_tasks import TASK_SUCCEEDED, AppTaskRepo
 from octop.infra.db.repos.apps import (
     ASSISTANT_HISTORY_KEEP,
     ASSISTANT_ROLE_ASSISTANT,
     ASSISTANT_ROLE_USER,
 )
+from octop.infra.db.repos.user_policies import UserPolicyRepo
 from octop.infra.errors import ErrorCode, OctopError
 from tests.unit.apps.test_service import World, _create, world  # noqa: F401
 
@@ -78,6 +83,30 @@ def _assistant(
         app_repo=w.repo,
         agents=agents or _Agents(model),
         usage_repo=usage,
+    )
+
+
+def _assistant_with_services(w: World, model: _FakeModel) -> AppAssistant:
+    return AppAssistant(
+        service=w.service,
+        app_repo=w.repo,
+        agents=_Agents(model),
+        member_service=AppMemberService(app_repo=w.repo, user_repo=w.user_repo),
+        task_service=AppTaskService(
+            app_service=w.service,
+            app_repo=w.repo,
+            task_repo=AppTaskRepo(w.db),
+            agents=_Agents(model),
+            policy_repo=UserPolicyRepo(w.db),
+            audit_repo=w.audit_repo,
+        ),
+    )
+
+
+def _tool_call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
     )
 
 
@@ -436,3 +465,158 @@ async def test_delete_clears_assistant_history(world: World) -> None:  # noqa: F
     assert world.repo.list_assistant_messages(app_id, world.alice_id)
     await world.service.delete(row)
     assert world.repo.list_assistant_messages(app_id, world.alice_id) == []
+
+
+async def test_stream_members_tool_respects_member_permission(world: World) -> None:  # noqa: F811
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    world.service.set_collaborators(row, [(world.bob_id, "view")])
+
+    owner = _assistant_with_services(
+        world, _FakeModel([_tool_call("app_members", {}, "m1"), _final("ok")])
+    )
+    prepared = owner.prepare(row, user_id=world.alice_id, question="who is here?")
+    events = await _collect(owner.stream(prepared))
+    tool_end = next(event for event in events if event["type"] == "tool_end")
+    assert tool_end["status"] == "ok"
+    payload = json.loads(tool_end["result"])
+    assert payload["owner_user_id"] == world.alice_id
+    assert [member["user_id"] for member in payload["members"]] == [world.bob_id]
+    assert payload["members"][0]["permission"] == "view"
+    assert payload["members"][0]["kind"] == "member"
+
+    # A plain view collaborator gets a permission error and no member data.
+    denied = _assistant_with_services(
+        world, _FakeModel([_tool_call("app_members", {}, "m2"), _final("no")])
+    )
+    prepared = denied.prepare(row, user_id=world.bob_id, question="who is here?")
+    events = await _collect(denied.stream(prepared))
+    tool_end = next(event for event in events if event["type"] == "tool_end")
+    assert tool_end["status"] == "error"
+    payload = json.loads(tool_end["result"])
+    assert "permission denied" in payload["error"]
+    assert "members" not in payload
+
+
+async def test_stream_members_tool_allows_agent_owner(world: World) -> None:  # noqa: F811
+    row = await world.service.create(
+        agent_id=world.agent_id,
+        owner_user_id=world.bob_id,
+        name="Bob Team",
+        columns=[{"name": "title", "type": "string"}],
+    )
+    # alice owns the agent but not the app; agent owners may still read members.
+    assistant = _assistant_with_services(
+        world, _FakeModel([_tool_call("app_members", {}, "m1"), _final("ok")])
+    )
+    prepared = assistant.prepare(row, user_id=world.alice_id, question="who is here?")
+    events = await _collect(assistant.stream(prepared))
+    tool_end = next(event for event in events if event["type"] == "tool_end")
+    assert tool_end["status"] == "ok"
+    payload = json.loads(tool_end["result"])
+    assert payload["owner_user_id"] == world.bob_id
+    assert "error" not in payload
+
+
+async def test_stream_task_tools_are_row_scoped(world: World) -> None:  # noqa: F811
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    await world.service.set_table_row_scope(row, table="main", row_scope="user")
+    row = world.service.get(app_id)
+    _, alice_row = await world.service.append_row_record(
+        row, {"title": "Alice", "qty": 1, "status": "new"}, created_by=world.alice_id
+    )
+    _, bob_row = await world.service.append_row_record(
+        row, {"title": "Bob", "qty": 2, "status": "new"}, created_by=world.bob_id
+    )
+    world.service.set_collaborators(row, [(world.bob_id, "view")])
+    task_repo = AppTaskRepo(world.db)
+    alice_task = task_repo.create(
+        app_id=app_id,
+        table_key="main",
+        row_id=alice_row.row_id,
+        task_type="summarize_row",
+        actor_user_id=world.alice_id,
+        agent_id=world.agent_id,
+    )
+    lease = task_repo.claim(alice_task.task_id, now=1000, lease_seconds=30)
+    assert lease is not None
+    task_repo.finish(
+        alice_task.task_id,
+        lease_until=lease,
+        status=TASK_SUCCEEDED,
+        result={"summary": "Alice only " * 400},
+        finished_at=1005,
+    )
+    bob_task = task_repo.create(
+        app_id=app_id,
+        table_key="main",
+        row_id=bob_row.row_id,
+        task_type="summarize_row",
+        actor_user_id=world.bob_id,
+        agent_id=world.agent_id,
+    )
+
+    # A view collaborator only lists tasks on rows they can view and cannot read others.
+    model = _FakeModel([_tool_call("app_list_tasks", {}, "t1"), _final("ok")])
+    assistant = _assistant_with_services(world, model)
+    prepared = assistant.prepare(row, user_id=world.bob_id, question="my tasks?")
+    events = await _collect(assistant.stream(prepared))
+    tool_end = next(event for event in events if event["type"] == "tool_end")
+    payload = json.loads(tool_end["result"])
+    assert [task["task_id"] for task in payload["tasks"]] == [bob_task.task_id]
+    assert "result" not in payload["tasks"][0]
+    assert payload["tasks"][0]["label"] == "Summarize record"
+
+    hidden = _assistant_with_services(
+        world,
+        _FakeModel(
+            [_tool_call("app_get_task", {"task_id": alice_task.task_id}, "t2"), _final("no")]
+        ),
+    )
+    prepared = hidden.prepare(row, user_id=world.bob_id, question="read alice's task")
+    events = await _collect(hidden.stream(prepared))
+    tool_end = next(event for event in events if event["type"] == "tool_end")
+    assert tool_end["status"] == "error"
+    assert "Alice only" not in tool_end["result"]
+
+    # The owner sees all tasks and reads the (clipped) result in detail.
+    owner = _assistant_with_services(
+        world,
+        _FakeModel(
+            [
+                _tool_call("app_list_tasks", {"status": "succeeded"}, "t3"),
+                _tool_call("app_get_task", {"task_id": alice_task.task_id}, "t4"),
+                _final("done"),
+            ]
+        ),
+    )
+    prepared = owner.prepare(row, user_id=world.alice_id, question="what ran?")
+    events = await _collect(owner.stream(prepared))
+    tool_ends = [event for event in events if event["type"] == "tool_end"]
+    listed = json.loads(tool_ends[0]["result"])
+    assert [task["task_id"] for task in listed["tasks"]] == [alice_task.task_id]
+    detail = json.loads(tool_ends[1]["result"])
+    assert detail["result"]["summary"].startswith("Alice only")
+    assert "truncated" in detail["result"]["summary"]
+    assert detail["input"] == {}
+
+
+async def test_stream_new_tools_report_unavailable_services(world: World) -> None:  # noqa: F811
+    app_id = await _create(world)
+    row = world.service.get(app_id)
+    model = _FakeModel(
+        [
+            _tool_call("app_members", {}, "c1"),
+            _tool_call("app_list_tasks", {}, "c2"),
+            _final("ok"),
+        ]
+    )
+    assistant = _assistant(world, model)
+    prepared = assistant.prepare(row, user_id=world.alice_id, question="members and tasks?")
+    events = await _collect(assistant.stream(prepared))
+    tool_ends = [event for event in events if event["type"] == "tool_end"]
+    assert [json.loads(event["result"])["error"] for event in tool_ends] == [
+        "member service unavailable",
+        "task service unavailable",
+    ]

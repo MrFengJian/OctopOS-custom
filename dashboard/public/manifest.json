@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "OctopOS",
-  "short_name": "OctopOS",
+  "name": "云湾网安AI管家",
+  "short_name": "云湾网安AI管家",
   "description": "小微企业的智能管理助手 — 多用户、多专家",
   "start_url": "/",
   "scope": "/",

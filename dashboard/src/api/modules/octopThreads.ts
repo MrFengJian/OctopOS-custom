@@ -213,9 +213,17 @@ export function fetchPublicShare(shareId: string): Promise<PublicShareView> {
 }
 
 export const octopThreadsApi = {
-  list: (agentId: string, limit = 50) =>
+  /**
+   * ``includeThreadId`` force-keeps a conversation the backend hides by
+   * default (scheduled-task run records) — used when opening one directly.
+   */
+  list: (agentId: string, limit = 50, includeThreadId?: string) =>
     request<OctopThread[]>(
-      `/agents/${encodeURIComponent(agentId)}/threads?limit=${limit}`,
+      `/agents/${encodeURIComponent(agentId)}/threads?limit=${limit}${
+        includeThreadId
+          ? `&include_thread=${encodeURIComponent(includeThreadId)}`
+          : ""
+      }`,
     ),
 
   create: (agentId: string, options?: { rebind?: boolean }) =>

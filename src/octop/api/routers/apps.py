@@ -36,6 +36,7 @@ from octop.infra.apps.limits import (
     csp_violation_slot,
     release_app_llm,
 )
+from octop.infra.apps.members import AppMemberService
 from octop.infra.apps.models import MAIN_TABLE_KEY, Schema
 from octop.infra.apps.preview import validate_preview_svg
 from octop.infra.apps.sandbox import sanitize_blocked_uri
@@ -1243,6 +1244,11 @@ def _assistant(server: OctopServer, service: AppService) -> AppAssistant:
         agents=server.app_runtime.agent_registry,
         usage_repo=server.services.usage_repo,
         policy_repo=server.services.user_policy_repo,
+        member_service=AppMemberService(
+            app_repo=server.services.light_app_repo,
+            user_repo=server.services.user_repo,
+        ),
+        task_service=_task_service(server),
     )
 
 

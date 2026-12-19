@@ -1,7 +1,8 @@
 """Personal workbench boards: named layouts of MiniApps.
 
 A board stores only app ids and grid rectangles; app content and access stay
-in the MiniApp tables. Layout writes are CAS-guarded so two browser tabs do
+in the MiniApp tables. Rectangles may overlap freely — ``z`` records the
+stacking order — and layout writes are CAS-guarded so two browser tabs do
 not silently overwrite each other.
 """
 
@@ -78,6 +79,14 @@ def _item(value: object, *, strict: bool) -> dict[str, Any] | None:
         if strict:
             raise _invalid("board item locked must be a boolean", item=value)
         locked_raw = False
+    z_raw = value.get("z")
+    z: int | None = None
+    if z_raw is not None:
+        if isinstance(z_raw, bool) or not isinstance(z_raw, int) or z_raw < 0:
+            if strict:
+                raise _invalid("board item z must be a non-negative integer", item=value)
+        else:
+            z = z_raw
     item: dict[str, Any] = {
         "app_id": app_id.strip(),
         "x": x,
@@ -87,6 +96,8 @@ def _item(value: object, *, strict: bool) -> dict[str, Any] | None:
     }
     if locked_raw:
         item["locked"] = True
+    if z is not None:
+        item["z"] = z
     return item
 
 

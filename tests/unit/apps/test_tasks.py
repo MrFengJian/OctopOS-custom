@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -19,6 +20,7 @@ from octop.infra.db.repos.app_tasks import (
     TASK_QUEUED,
     TASK_SUCCEEDED,
     AppTaskRepo,
+    AppTaskRow,
 )
 from octop.infra.db.repos.notifications import NotificationRepo
 from octop.infra.db.repos.usage import UsageRepo
@@ -486,6 +488,65 @@ async def test_repo_claim_finish_and_recover(world: World) -> None:  # noqa: F81
     assert repo.recover_expired(now=1031) == 1
     recovered = repo.get(crashed.task_id)
     assert recovered is not None and recovered.status == TASK_QUEUED
+
+
+async def test_list_filters_tasks_to_viewable_rows(world: World) -> None:  # noqa: F811
+    row = await world.service.create(
+        agent_id=world.agent_id,
+        owner_user_id=world.alice_id,
+        name="Scoped",
+        columns=[{"name": "title", "type": "string"}],
+        capabilities={"data.read", "data.write", "ai.agent_task"},
+    )
+    await world.service.set_table_row_scope(row, table="main", row_scope="user")
+    row = world.service.get(row.app_id)
+    _, alice_row = await world.service.append_row_record(
+        row, {"title": "Alice"}, created_by=world.alice_id
+    )
+    _, bob_row = await world.service.append_row_record(
+        row, {"title": "Bob"}, created_by=world.bob_id
+    )
+    _, bob_extra = await world.service.append_row_record(
+        row, {"title": "Bob 2"}, created_by=world.bob_id
+    )
+    world.service.set_collaborators(row, [(world.bob_id, "view")])
+    service, repo = _task_service(world, _FakeModel("{}"))
+
+    def _seed(data_row: Any, actor: int) -> AppTaskRow:
+        return repo.create(
+            app_id=row.app_id,
+            table_key="main",
+            row_id=data_row.row_id,
+            task_type="summarize_row",
+            actor_user_id=actor,
+            agent_id=world.agent_id,
+        )
+
+    alice_task = _seed(alice_row, world.alice_id)
+    bob_first = _seed(bob_row, world.bob_id)
+    bob_second = _seed(bob_extra, world.bob_id)
+
+    # The owner sees every task, newest first, with normal paging.
+    assert [t.task_id for t in service.list(row, user_id=world.alice_id)] == [
+        bob_second.task_id,
+        bob_first.task_id,
+        alice_task.task_id,
+    ]
+    owner_page = service.list(row, user_id=world.alice_id, limit=1, offset=1)
+    assert [t.task_id for t in owner_page] == [bob_first.task_id]
+
+    # A view collaborator only sees tasks on rows they can view; paging skips hidden ones.
+    assert [t.task_id for t in service.list(row, user_id=world.bob_id)] == [
+        bob_second.task_id,
+        bob_first.task_id,
+    ]
+    bob_page = service.list(row, user_id=world.bob_id, limit=1, offset=1)
+    assert [t.task_id for t in bob_page] == [bob_first.task_id]
+    assert service.list(row, user_id=world.bob_id, limit=1, offset=2) == []
+
+    with pytest.raises(OctopError) as exc:
+        service.get(row, alice_task.task_id, user_id=world.bob_id)
+    assert exc.value.code is ErrorCode.APP_FORBIDDEN
 
 
 def test_parse_output_accepts_fences_and_rejects_empty_fields() -> None:

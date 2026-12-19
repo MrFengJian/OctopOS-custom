@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import logging
 import time
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from octop.infra.cron.delivery import CronDeliveryCommand
 from octop.infra.cron.task_type import normalize_cron_task_type
@@ -32,6 +35,7 @@ class CronJob:
         model: str | None,
         task_type: str,
         mcp_servers: list[str] | None,
+        knowledge_base_ids: list[str] | None = None,
         user_id: int,
         allow_all: bool = False,
         script_lang: str | None = None,
@@ -41,6 +45,7 @@ class CronJob:
         cron_repo: CronJobRepo,
         audit_repo: AuditRepo,
         meta: dict[str, Any] | None = None,
+        timezone: str = "UTC",
     ) -> None:
         self._cron_id = cron_id
         self._name = name
@@ -51,12 +56,14 @@ class CronJob:
         self._model = model
         self._task_type = normalize_cron_task_type(task_type)
         self._mcp_servers = list(mcp_servers or [])
+        self._knowledge_base_ids = list(knowledge_base_ids or [])
         self._user_id = user_id
         self._meta = dict(meta or {})
         self._allow_all = bool(allow_all)
         self._script_lang = script_lang
         self._script_source = script_source
         self._script_path = script_path
+        self._timezone = timezone or "UTC"
         self._delivery_service = delivery_service
         self._cron_repo = cron_repo
         self._audit_repo = audit_repo
@@ -69,6 +76,7 @@ class CronJob:
         delivery_service: CronDeliveryService,
         cron_repo: CronJobRepo,
         audit_repo: AuditRepo,
+        timezone: str = "UTC",
     ) -> CronJob:
         return cls(
             cron_id=row.cron_id,
@@ -80,6 +88,7 @@ class CronJob:
             model=row.model,
             task_type=row.task_type,
             mcp_servers=list(row.mcp_servers),
+            knowledge_base_ids=list(row.knowledge_base_ids),
             user_id=row.user_id,
             meta=dict(getattr(row, "meta", None) or {}),
             allow_all=bool(row.allow_all),
@@ -89,6 +98,7 @@ class CronJob:
             delivery_service=delivery_service,
             cron_repo=cron_repo,
             audit_repo=audit_repo,
+            timezone=timezone,
         )
 
     async def run(
@@ -118,13 +128,37 @@ class CronJob:
                     model=self._model,
                     mcp_servers=tuple(self._mcp_servers),
                     meta=dict(self._meta),
+                    knowledge_base_ids=tuple(self._knowledge_base_ids),
                     allow_all=self._allow_all,
                     script_lang=self._script_lang,
                     script_source=self._script_source,
                     script_path=self._script_path,
+                    thread_title=self._thread_title(ts),
                 )
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
+            from octop.infra.gateway.session_execution import CronRunCancelled
+
+            if isinstance(exc, CronRunCancelled):
+                recorded = self._record(
+                    ts,
+                    "cancelled",
+                    str(exc) or "cancelled",
+                    lease_token=lease_token,
+                    disable_after=disable_after,
+                )
+                if not recorded:
+                    self._lost(raise_on_error=raise_on_error)
+                    return False
+                self._audit_repo.write(
+                    actor=ACTOR_SYSTEM,
+                    action="cron.run_cancelled",
+                    target=self._cron_id,
+                    payload=str(exc),
+                )
+                return True
             METRICS.inc("cron_errors_total")
             logger.exception("cron job %s failed", self._cron_id)
             err = str(exc)
@@ -163,6 +197,13 @@ class CronJob:
             target=self._cron_id,
         )
         return True
+
+    def _thread_title(self, ts: int) -> str:
+        """``YYYY-MM-DD HH:mm:ss · name`` — run time first survives the 40-char clip."""
+        stamp = dt.datetime.fromtimestamp(ts, ZoneInfo(self._timezone)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        return f"{stamp} · {self._name}" if self._name else stamp
 
     def _record(
         self,

@@ -4,6 +4,7 @@ import { Dropdown, Switch } from "antd";
 import type { MenuProps } from "antd";
 import { useTranslation } from "react-i18next";
 import {
+  BrainCircuit,
   MoreVertical,
   PanelRightClose,
   PanelRightOpen,
@@ -333,11 +334,7 @@ export default function ChatTitleBar({
           aria-pressed={appsOpen}
           title={appsToggleLabel}
         >
-          {appsOpen ? (
-            <PanelRightClose size={16} strokeWidth={2} aria-hidden />
-          ) : (
-            <PanelRightOpen size={16} strokeWidth={2} aria-hidden />
-          )}
+          <BrainCircuit size={16} strokeWidth={2} aria-hidden />
         </button>
       ) : null}
     </div>

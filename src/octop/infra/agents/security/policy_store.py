@@ -9,6 +9,7 @@ from typing import Any
 from octop_harness.security.models import SecurityPolicy
 
 from octop.infra.agents.security.hitl_session import FORCED_HITL_TOOLS
+from octop.infra.agents.security.protected_paths import protected_roots
 from octop.infra.db.repos.settings import SettingsRepo
 
 logger = logging.getLogger(__name__)
@@ -25,30 +26,63 @@ MANDATORY_APP_DIR_DENY: dict[str, object] = {
     "mode": "deny",
 }
 
+# Other chats' transcripts live inside the agent workspace; the harness needs
+# them, agent tools never do.
+MANDATORY_CONVERSATION_HISTORY_DENY: dict[str, object] = {
+    "operations": ["read", "write"],
+    # deepagents globs do not let ``**`` cross dot-directories, so enumerate
+    # the default layouts; the hard-deny middleware covers the rest.
+    "paths": [
+        "/**/conversation_history/**",
+        "/**/.octop/conversation_history/**",
+        "/Users/*/.octop/agents/*/.octop/conversation_history/**",
+        "/home/*/.octop/agents/*/.octop/conversation_history/**",
+        "/root/.octop/agents/*/.octop/conversation_history/**",
+    ],
+    "mode": "deny",
+}
+
+
+def _mandatory_rules() -> list[dict[str, object]]:
+    """Mandatory filesystem rules, in first-match order.
+
+    Rules are regenerated on every load so ``OCTOP_PROTECTED_PATHS`` changes
+    and install-path changes take effect without a migration. Keep the app
+    directory rule first: it must beat any admin ``allow`` rule.
+    """
+    rules: list[dict[str, object]] = [
+        dict(MANDATORY_APP_DIR_DENY),
+        dict(MANDATORY_CONVERSATION_HISTORY_DENY),
+    ]
+    roots = protected_roots()
+    if roots:
+        rules.append(
+            {
+                "operations": ["read", "write"],
+                "paths": [f"{root}/**" for root in roots],
+                "mode": "deny",
+            }
+        )
+    return rules
+
 
 def _with_mandatory_filesystem_rule(data: dict[str, Any]) -> dict[str, Any]:
-    """Force the app-directory write deny rule to be first-match.
+    """Force the mandatory filesystem denials ahead of every admin rule.
 
-    Admin policy may add its own rules; the app-directory rule must stay
-    ahead of them so ``write_file``/``edit_file``/``delete`` cannot rewrite
-    ``apps/app_*`` files behind AppService's validation and audit.
+    Admin policy may add its own rules; these must stay ahead of them so
+    generic file tools cannot read the platform source, other chats'
+    transcripts, or rewrite ``apps/app_*`` files behind AppService's
+    validation and audit. ``filesystem.enabled`` is forced on as well.
     """
     filesystem = data.get("filesystem")
     if not isinstance(filesystem, dict):
         filesystem = {}
+    mandatory = _mandatory_rules()
     raw_rules = filesystem.get("rules")
-    rules: list[object] = list(raw_rules) if isinstance(raw_rules, list) else []
-    rules = [
-        rule
-        for rule in rules
-        if not (
-            isinstance(rule, dict)
-            and rule.get("paths") == MANDATORY_APP_DIR_DENY["paths"]
-            and rule.get("operations") == MANDATORY_APP_DIR_DENY["operations"]
-            and rule.get("mode") == MANDATORY_APP_DIR_DENY["mode"]
-        )
+    rules: list[object] = [
+        rule for rule in (raw_rules if isinstance(raw_rules, list) else []) if rule not in mandatory
     ]
-    rules.insert(0, dict(MANDATORY_APP_DIR_DENY))
+    rules[:0] = mandatory
     filesystem["enabled"] = True
     filesystem["rules"] = rules
     data["filesystem"] = filesystem
@@ -61,10 +95,16 @@ def enforce_mandatory_filesystem_rule(policy: SecurityPolicy) -> SecurityPolicy:
 
 
 def _default_policy() -> SecurityPolicy:
-    """Octop defaults when no ``security_policy`` row exists in settings."""
+    """Octop defaults when no ``security_policy`` row exists in settings.
+
+    Dangerous shell commands pause for approval instead of only logging:
+    ``warn`` made every guard finding advisory, which left host reconnaissance
+    and platform spelunking unhindered. Global HITL stays off so ordinary
+    commands still run without a prompt.
+    """
     data = SecurityPolicy.defaults().to_dict()
     data["hitl"]["enabled"] = False
-    data["tool_guard"] = {"enabled": True, "mode": "warn"}
+    data["tool_guard"] = {"enabled": True, "mode": "require_approval"}
     return SecurityPolicy.from_dict(data)
 
 

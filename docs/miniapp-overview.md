@@ -228,7 +228,10 @@ orders            public_visible=false   全量内部数据
 
 **应用内只读助手**（`POST /api/apps/{id}/assistant`，SSE）：
 
-- 只读工具：`app_tables`、`app_query_rows`（可按列等值过滤 + 单列排序，`sort=-col` 倒序）、`app_chart`。
+- 只读工具：`app_tables`、`app_query_rows`（可按列等值过滤 + 单列排序，`sort=-col` 倒序）、`app_chart`、`app_members`、`app_list_tasks`、`app_get_task`。
+  - `app_members`：列出应用成员（member/guest/pending，不含 removed）；沿用 `GET /members` 门槛，只有应用 owner、管理员或所属 Agent 的 owner 可读，其他调用者得到权限错误。
+  - `app_list_tasks` / `app_get_task`：列出/读取 AI 任务（`light_app_tasks`）；任务按调用者的行级可见性过滤（owner/admin 看全部；其他角色只看 `VIEW_ROW` 通过的行对应的任务），`app_get_task` 结果中长字符串截断到 2,000 字符。
+  - 系统提示词附带当前调用者 `{user_id, role, is_owner}`，供助手回答权限类问题与按 `actor_user_id` 筛选「我的任务」。
 - 上限：8 个模型轮次、回放 12 条历史、问题 4,000 字、回答 8,000 字。
 - 图表：bar/line/pie/area/scatter/stacked_bar；后端用真实行数据聚合，禁止模型编造序列。
 - 过程展示：SSE 额外发送 `thinking` / `tool_start` / `tool_end`；思考文本、工具名/参数/结果（截断）与引用行随回答一起持久化，`/assistant/history` 原样返回，刷新后助手抽屉仍显示「深度思考 + 工具调用」折叠过程。过程元数据以内容尾部 marker 存储，无需数据库迁移；回放给模型时只保留可见问答。
@@ -348,8 +351,10 @@ owner/admin 可以让 Agent 使用两组工具：
 ### 2.9 工作台看板（Board）
 
 - 每个用户多个 Board；独立 URL `/apps/boards/{board_id}` 与全屏 `/apps/boards/{board_id}/view`。
-- 12 列网格；每个单元格 `{app_id,x,y,w,h,locked}`；最多 24 个应用。
-- 拖拽/缩放、锁定、撤销、自动排列；展示页可全屏并隐藏顶部工具栏，按 ESC 退出。
+- 12 列网格；每个单元格 `{app_id,x,y,w,h,locked,z}`；最多 24 个应用。
+- 卡片可自由重叠：拖动、缩放或点击卡片把手会把卡片提到最前；卡片「层级」菜单可上调一层/下调一层；聚焦卡片后方向键逐格移动、Shift+方向键逐格调整大小。层叠顺序写入 `z` 随布局保存；自动排列仍可一键整理成不重叠的紧凑网格。
+- 工具栏「操作提示」汇总拖动、缩放、键盘微调、层级、重叠、锁定、添加移除与自动排列等操作；画布底部保留一行精简提示。
+- 拖拽/缩放、锁定、撤销；展示页可全屏并隐藏顶部工具栏，按 ESC 退出。
 - 布局保存带 CAS 版本，冲突提示并重载。
 - 管理员可在自己的 Board 放置任意应用；普通用户只能放自己可访问的应用。
 - 被应用 ACL 阻断的用户可在权限卡片发起访问申请（`app_access_requests`）；应用所有者与专家所有者都会收到通知，各自完成自己那一半（应用所有者授予 `view` / `edit_data` / `edit_structure` 协作者权限，专家所有者共享专家）。只有申请人同时能访问专家和应用后才会标记 `approved`，否则保持 `pending` 等待另一方；批准与 ACL 写入在单事务内完成，重复/并发批准只有一个赢家。
@@ -361,7 +366,7 @@ owner/admin 可以让 Agent 使用两组工具：
 | 维度 | 现状 | 判定 |
 |---|---|---|
 | 服务端持久化 | `miniapp_boards.layout_json` + CAS 版本，冲突提示并重载 | ✅ |
-| 布局操作 | 12 列网格、拖拽、缩放、锁定、撤销（历史 20 步）、自动排列 | ✅ |
+| 布局操作 | 12 列网格、自由重叠（`z` 层叠序，上调/下调一层）、拖拽、缩放、键盘逐格微调、锁定、撤销（历史 20 步）、自动排列 | ✅ |
 | 多板 | 板列表 + 图库（预览图、创建/改名/删除）+ 切换器 | ✅ |
 | 全屏展示 | `/apps/boards/{board_id}/view`，独立路由、懒加载、ESC 退出 | ✅ |
 | 单元格内容 | 仅渲染 MiniApp（复用 `MiniAppFrame`，继承能力位与桥） | ⚠️ 不能放标题/文本/分隔线/指标卡 |
@@ -643,7 +648,7 @@ connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'
 | `infra/apps/dataset.py` | `builtin.dataset` 只读契约、导出/导入 |
 | `infra/apps/limits.py` | 应用 LLM 与公开面限流 |
 | `infra/apps/wiring.py` | AppService / ingress / webhook 工厂 |
-| `infra/apps/assistant.py` | 只读数据助手（SSE、工具循环、图表、历史） |
+| `infra/apps/assistant.py` | 只读数据助手（SSE、工具循环、图表、成员/任务只读查询、历史） |
 | `infra/apps/generation.py` | 一次性文本生成 |
 | `infra/apps/charts.py` | 图表请求校验与后端聚合 |
 | `infra/apps/aggregate.py` | 服务端分组聚合（PII 列不可分组/度量） |
@@ -806,7 +811,7 @@ POST /api/apps/{id}/assistant
   → acquire_app_llm()（并发/分钟限流）
   → AppAssistant.prepare()（解析 owner agent 模型、检查额度）
   → SSE: token / tool / chart / done / error
-  → app_tables / app_query_rows / app_chart（只读，PII 脱敏）
+  → app_tables / app_query_rows / app_chart / app_members / app_list_tasks / app_get_task（只读，PII 脱敏）
 
 POST /api/apps/{id}/generate
   → require_capability(ai.generate)
@@ -1004,7 +1009,7 @@ App HTML 是 Agent 生成内容，按不可信代码处理：
 | 发布 | HTML 上一版回滚 | ✅ | `previous_html` |
 | 发布 | 分享卡片（OG / 首图 / `share.png`） | ✅ | `/p/{token}` 输出 OG/Twitter 元数据 + 宿主页可见首图；`share.png` 300×300；`public_base_url` 需对外可达的 HTTPS |
 | 发布 | 公开看板 | ⛔ | R2/P3 未实现 |
-| AI | 只读数据助手 | ✅ | 工具循环 + 图表 + SSE |
+| AI | 只读数据助手 | ✅ | 工具循环 + 图表 + SSE + 成员/任务只读工具 |
 | AI | 一次性文本生成 | ✅ | `ai.generate` + owner 额度 |
 | AI | 按应用选择模型 | ⛔ | 目前用 owning agent 默认模型 |
 | AI | 实时数据刷新 `data_version` 轮询 | ✅ | 宿主 5 秒轮询；`onDataChange` / `octop:data-changed` |
