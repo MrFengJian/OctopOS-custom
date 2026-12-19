@@ -272,7 +272,7 @@ export default function SetupPage() {
                     ? publicUrl("logo_horizontal_white.png")
                     : publicUrl("logo_horizontal_dark.png")
                 }
-                alt="云湾网安AI管家"
+                alt="OctopOS"
                 className={styles.wizardHeaderLogo}
               />
               <div className={styles.wizardHeaderBrandText}>
