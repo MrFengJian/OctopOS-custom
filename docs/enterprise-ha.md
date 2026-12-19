@@ -31,6 +31,7 @@
 - **时钟**：主机与 PostgreSQL 需要 NTP 同步；租约/抢占/续约在 SQL 内使用 DB 时钟，但业务时间戳（cron/展示）仍依赖节点时钟。
 - **初始化与 TLS**：`OCTOP_HA=1` 禁用内置 ACME 与 setup wizard 写入。使用 Ingress/负载均衡终止 TLS；首次管理员通过 `octop init`（容器 entrypoint 读 `OCTOP_DEFAULT_PASSWORD`）完成，扩副本前先完成引导。
 - **PostgreSQL HA/备份**：Octop 不负责数据库故障转移；同步复制 RPO=0，异步复制为秒级；定期 `pg_dump`/`pg_restore` 演练。
+- **存量单机 → HA 迁移边界**：HA 从新的 PostgreSQL 控制面与新的可迁移 workspace 开始。本仓库不提供 SQLite→PostgreSQL 自动迁移，也不提供本地 workspace→远程 backend 的自动复制工具；存量专家需在上线前把工作区文件手动复制到目标可迁移 backend（或重新创建/安装），否则只能继续使用节点本地盘（`warn`）或无法满足 HA 前提。可先以 `warn` 过渡并完成迁移，再用 `OCTOP_HA_STRICT_WORKSPACE=1` 强制拒绝本机 backend。
 
 ## 3. 故障切换语义与 RTO/RPO
 
@@ -54,6 +55,7 @@
 - **全局配额与限流**：MiniApp LLM 并发槽、公开链接、外部服务调用、事件发送、CSP 上报及 webhook/订阅分钟限流使用 `quota_slots`（DB 时钟租约，90s TTL / 30s 续约）与 `quota_hits`（60s 滑动窗口），事务内按 key 串行；多副本合计不超过同一配额。
 - **跨副本 WS 广播**：用户级帧经 `realtime_frames` 短时中转；PG `LISTEN/NOTIFY` 只携带行 id 唤醒，发布事务按全局 advisory lock 串行以保证 id 提交顺序，各副本读表后转发本地 `WebSocketHub`，监听不可用时 3s 轮询兜底，行 120s 过期清理。线程级流式帧仍为副本本地。
 - **Thread turn 单飞**：同一 thread 的聊天、Scheduled、Proactive 与外部事件 turn 通过 `job_claims` 行租约 `thread_turn:{thread_id}` 互斥（DB 时钟，90s TTL / 30s 续约，owner 为唯一 `instance:token`）；并发请求返回 busy，失租时取消本地流。HA 下同一 agent 还持有 `agent_turn:{agent_id}` 租约，串行化该专家跨 thread 的 workspace 写入。
+- **非 turn workspace 写租约**：HA 下启动 seeding、专家模板/团队模板初始化、技能包与内置技能/插件同步、dashboard 文件/头像/技能编辑、团队 manifest、checkpoint rewind/删除与发布快照导出，均与 turn 共用 `agent_turn:{agent_id}`（同一任务可重入）。冲突时用户写操作返回 409 `AGENT_BUSY`；后台启动 seeding/同步则跳过并记录日志，由持租约的活跃副本/下次启动完成；单机非 HA 模式为 no-op。
 - **HITL 等待态回收**：`hitl_pending` 带 `owner_instance_id` / `lease_until`；HA 每 15s 扫描 owner 失联或租约过期的卡片，标记 `interrupted` / `expired`、关闭对应 `cron_runs.waiting_approval` 并向用户推送 `hitl_pending_expired`；非 owner 副本处理审批返回冲突/过期提示。
 - **技能包远端兼容**：非宿主 workspace 启动/变更技能包时将选中包复制到 `skills/<slug>/...`；宿主 backend 仍用 `skills_dir` 挂载。
 - **维护/排空模式**：`POST /api/admin/maintenance` 或 `{OCTOP_HOME}/.maintenance` 标记文件（Helm preStop 写入）让本副本 `/api/health/ready` 返回 503 `draining` 并拒绝新聊天 turn/审批恢复，便于滚动升级与维护前摘流量。
@@ -108,4 +110,19 @@ bash deploy/docker/ha-drill.sh down
 | `plugins/`、`skill-packages/`、`knowledge/`、头像目录 | PG 模式下 DB/Blob 为源，本地目录为缓存/镜像 | 技能包在非宿主 workspace 会复制到 `skills/<slug>/...` |
 | `security/tool_guard/` 本地缓存 | 每次配置收敛从 DB 重写 | 规则文本以 `settings` 为源 |
 | 专家 workspace | 必须使用可迁移 backend；`OCTOP_HA_STRICT_WORKSPACE=1` 强制拒绝本地 | `local_shell`/`filesystem`/`docker` 默认仅告警 |
-| 日志、browser profile、终端/远程浏览器会话 | 节点本地 / 进程本地 | 长连接不跨副本迁移，故障后重连 |
+| 日志、browser profile、终端/远程浏览器会话 | 节点本地 / 进程本地（降级） | 长连接不跨副本迁移，故障后重连；见能力矩阵 |
+| `obsidian-cli` 连接器 | HA 下禁用 | 依赖本机 Obsidian 桌面应用与 vault；创建/凭证测试/调用返回 `HA_CAPABILITY_UNSUPPORTED` |
+
+## 9. HA 本地能力矩阵
+
+| 能力 | HA 行为 | 说明 / 错误 |
+|---|---|---|
+| 专家 workspace 使用可迁移 backend（PG / S3 / COS / OSS / OBS / TOS / OpenSandbox / CubeSandbox / persistent `e2b_compat`） | 支持 | 前提是存储与执行 backend 可用；readiness 探测 PG/对象存储 |
+| 专家 workspace 使用 `local_shell` / `filesystem` / `docker` | 降级（warn），可强制禁用 | 默认启动/ready 告警；`OCTOP_HA_STRICT_WORKSPACE=1` 时启动/ready 503 `workspace_backend_not_migratable`，创建/更新/启动专家返回 `WORKSPACE_BACKEND_NOT_MIGRATABLE` |
+| 非 turn workspace 写（dashboard 编辑、技能/头像、团队 manifest、checkpoint rewind、发布快照） | 支持（与 turn 串行） | 共用 `agent_turn:{agent_id}`；冲突返回 409 `AGENT_BUSY`；启动 seeding 冲突时跳过并记录日志 |
+| Connector CLI：飞书 / 企微 / 钉钉 / Agently | 支持（登录态跨副本共享） | 状态存 `connector_cli_state`，本机 `connector-cli/` 仅缓存；进行中的设备码登录进程仍在发起副本 |
+| `obsidian-cli` 连接器 | 禁用 | 需要本机 Obsidian 桌面应用与 vault；创建/测试/调用返回 `HA_CAPABILITY_UNSUPPORTED` |
+| Browser / 远程浏览器 / 录制回放 | 降级（节点/进程本地） | browser profile、录制会话和浏览器连接不跨副本；故障后在新副本重连/重录 |
+| Desktop shell / 终端 / 本机浏览器会话 | 降级（节点/进程本地） | 长连接与本地 shell 绑定副本；不要期望故障切换后保持会话 |
+| 管理台 `config.json` / 本地自动备份配置 | 禁用共享写入 | HA 下 `PUT /api/admin/app-config`、`PUT /api/admin/backup/auto` 返回 409；共享配置走 Helm/部署配置，备份走共享远端目标 |
+| 存量单机 SQLite / 本地 workspace | 不自动迁移 | HA 从新 PostgreSQL + 新可迁移 workspace 部署；存量 workspace 需手工复制或重建，见 §2 |

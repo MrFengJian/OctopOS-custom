@@ -232,6 +232,25 @@ def inspect_workspace_backend(
     return issue
 
 
+_LOCAL_ONLY_CAPABILITIES: dict[str, str] = {
+    "obsidian-cli": "requires the local Obsidian desktop app and vault on the host",
+}
+
+
+def assert_ha_local_capability_allowed(capability: str) -> None:
+    """Reject capabilities that cannot work across HA replicas with a clear error."""
+    if not ha_enabled():
+        return
+    detail = _LOCAL_ONLY_CAPABILITIES.get(capability)
+    if detail is None:
+        return
+    raise OctopError(
+        ErrorCode.HA_CAPABILITY_UNSUPPORTED,
+        f"HA mode does not support local-only capability {capability!r}: {detail}",
+        details={"capability": capability, "detail": detail},
+    )
+
+
 def assert_agent_workspace_backend_allowed(
     backend: Any,
     *,
@@ -498,6 +517,25 @@ class HAConfigChecker:
                         + ", ".join(sorted(feishu_ids))
                         + " use node-local feishu-dedup.sqlite; failover may duplicate messages"
                     )
+        connector_repo = _service_repo(self._services, "connector_repo")
+        if connector_repo is not None:
+            try:
+                connectors = list(connector_repo.list_all())
+            except Exception:
+                connectors = []
+            unsupported = sorted(
+                {
+                    str(getattr(row, "instance_id", "") or "")
+                    for row in connectors
+                    if str(getattr(row, "kind", "") or "") == "obsidian-cli"
+                }
+            )
+            if unsupported:
+                warnings.append(
+                    "obsidian-cli connector(s) "
+                    + ", ".join(unsupported)
+                    + " are disabled in HA mode because they require a host-local Obsidian app/vault"
+                )
         return warnings
 
     def _peer_config_warnings(self) -> list[str]:
@@ -617,6 +655,7 @@ __all__ = [
     "WorkspaceBackendIssue",
     "assert_agent_workspace_backend_allowed",
     "assert_ha_database_supported",
+    "assert_ha_local_capability_allowed",
     "ha_enabled",
     "ha_strict_workspace",
     "inspect_workspace_backend",

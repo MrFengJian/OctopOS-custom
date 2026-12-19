@@ -553,3 +553,42 @@ async def test_doc_write_invalid_content_400(env: Any) -> None:
         headers=auth,
     )
     assert r.status_code == 400
+
+
+async def test_write_is_rejected_while_another_replica_holds_agent_turn(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HA non-turn writes share agent_turn:{agent_id} with live turns."""
+    from octop.infra.db.repos.ha_state import HaStateRepo
+    from octop.infra.gateway.thread_turn_lease import agent_turn_key
+
+    c, srv, auth, aid = env
+    monkeypatch.setenv("OCTOP_HA", "1")
+    repo = HaStateRepo(srv.services.db)
+    key = agent_turn_key(aid)
+    assert repo.claim_job(key, "replica-other:token", lease_seconds=90) is True
+    try:
+        blocked = await c.put(
+            f"/api/agents/{aid}/workspace/file",
+            params={**FROM_WORKSPACE, "path": "/busy.md"},
+            headers=auth,
+            json={"content": "blocked"},
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()["error"]["code"] == "AGENT_BUSY"
+        mkdir_blocked = await c.post(
+            f"/api/agents/{aid}/workspace/mkdir",
+            params={**FROM_WORKSPACE, "path": "/busy-dir"},
+            headers=auth,
+        )
+        assert mkdir_blocked.status_code == 409
+        assert mkdir_blocked.json()["error"]["code"] == "AGENT_BUSY"
+    finally:
+        repo.release_job(key, "replica-other:token")
+    allowed = await c.put(
+        f"/api/agents/{aid}/workspace/file",
+        params={**FROM_WORKSPACE, "path": "/busy.md"},
+        headers=auth,
+        json={"content": "allowed"},
+    )
+    assert allowed.status_code == 200, allowed.text

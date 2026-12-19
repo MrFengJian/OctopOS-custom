@@ -16,7 +16,7 @@ from octop.api.common.agent import (
 )
 from octop.api.common.agent_runtime import AgentRuntimeFields, persisted_agent_settings
 from octop.api.common.validators import assert_user_backend_root_dirs
-from octop.api.common.workspace import require_agent_workspace
+from octop.api.common.workspace import require_agent_workspace, workspace_write_guard
 from octop.api.deps import current_user, get_server
 from octop.infra.agents.experts.avatar import (
     agent_avatar_api_path,
@@ -588,7 +588,8 @@ async def upload_agent_avatar(
     """Store an uploaded image in the agent workspace and set ``icon_url``."""
     data = await file.read()
     workspace = await require_agent_workspace(agent_id, user=user, server=server, owner_only=True)
-    await write_workspace_avatar(workspace, data)
+    async with workspace_write_guard(server, agent_id):
+        await write_workspace_avatar(workspace, data)
     icon_url = agent_avatar_api_path(agent_id)
     assert server.app_runtime is not None
     row = server.app_runtime.agent_registry.set_icon_url(agent_id, icon_url)
@@ -640,7 +641,8 @@ async def delete_agent_avatar(
 ) -> Response:
     """Remove the workspace avatar file and clear ``icon_url``."""
     workspace = await require_agent_workspace(agent_id, user=user, server=server, owner_only=True)
-    await delete_workspace_avatar(workspace)
+    async with workspace_write_guard(server, agent_id):
+        await delete_workspace_avatar(workspace)
     assert server.app_runtime is not None
     server.app_runtime.agent_registry.set_icon_url(agent_id, None)
     return Response(status_code=204)

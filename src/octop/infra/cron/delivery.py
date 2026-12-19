@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -291,15 +291,30 @@ class CronDeliveryService:
         workspace = self._agent_manager.workspace_for_agent(command.agent_id)
         if workspace is None:
             raise RuntimeError(tr("cron.script.unreadable", locale, path=command.script_path or ""))
+        from types import MethodType  # noqa: PLC0415
+
+        from octop.infra.agents.workspace.write_lease import (  # noqa: PLC0415
+            AgentWorkspaceBusy,
+        )
+
+        lease_fn: Any = getattr(self._agent_manager, "workspace_write_lease", None)
+        lease_cm = (
+            lease_fn(command.agent_id, wait_seconds=5.0)
+            if isinstance(lease_fn, MethodType) and lease_fn.__self__ is self._agent_manager
+            else nullcontext()
+        )
         try:
-            result = await run_cron_script(
-                lang=command.script_lang or "",
-                source=command.script_source or "inline",
-                body=command.prompt,
-                path=command.script_path,
-                workspace=workspace,
-                backend_spec=self._backend_spec(command.agent_id),
-            )
+            async with lease_cm:
+                result = await run_cron_script(
+                    lang=command.script_lang or "",
+                    source=command.script_source or "inline",
+                    body=command.prompt,
+                    path=command.script_path,
+                    workspace=workspace,
+                    backend_spec=self._backend_spec(command.agent_id),
+                )
+        except AgentWorkspaceBusy as exc:
+            raise RuntimeError(str(exc)) from exc
         except ScriptRunError as exc:
             raise RuntimeError(self._script_error_text(exc, locale, command)) from exc
         if result.exit_code != 0:

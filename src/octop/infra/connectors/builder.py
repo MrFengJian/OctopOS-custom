@@ -542,6 +542,9 @@ def _reject_obsidian_control_chars(field: str, value: str) -> None:
 
 
 def _obsidian_cli_credentials(credentials: dict[str, Any]) -> dict[str, Any]:
+    from octop.infra.ha import assert_ha_local_capability_allowed  # noqa: PLC0415
+
+    assert_ha_local_capability_allowed("obsidian-cli")
     vault = str(credentials.get("vault") or "").strip()
     _reject_obsidian_control_chars("vault", vault)
     if not vault:

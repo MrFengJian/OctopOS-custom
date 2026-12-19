@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from octop.api.common.agent import require_agent_owner_row
-from octop.api.common.workspace import require_running_workspace
+from octop.api.common.workspace import require_running_workspace, workspace_write_guard
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.subagents.catalog import SubagentDefinition
 from octop.infra.errors import ErrorCode, OctopError
@@ -245,7 +245,8 @@ async def install_subagent(
         owner_only=True,
     )
     dest = f"agents/{slug}.md"
-    await workspace.aupload_bytes(dest, content.encode("utf-8"))
+    async with workspace_write_guard(server, agent_id):
+        await workspace.aupload_bytes(dest, content.encode("utf-8"))
 
     await server.app_runtime.agent_registry.reload(agent_id)
 

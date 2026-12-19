@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import MethodType
 from typing import TYPE_CHECKING, Any, cast
 
 from octop_harness.backends.workspace import BackendWorkspace
@@ -23,6 +26,7 @@ __all__ = [
     "require_running_agent",
     "require_running_workspace",
     "workspace_api_path",
+    "workspace_write_guard",
 ]
 
 
@@ -30,6 +34,23 @@ def require_running_agent(server: Any, agent_id: str) -> HarnessAgent:
     """Return the live harness agent or raise not-running / not-found errors."""
     assert server.app_runtime is not None
     return cast("HarnessAgent", server.app_runtime.agent_registry.get_agent(agent_id))
+
+
+@asynccontextmanager
+async def workspace_write_guard(
+    server: Any,
+    agent_id: str,
+    *,
+    wait_seconds: float = 0.0,
+) -> AsyncIterator[None]:
+    """Serialize a workspace mutation with agent turns (HA agent turn lease)."""
+    registry = getattr(getattr(server, "app_runtime", None), "agent_registry", None)
+    lease_fn = getattr(registry, "workspace_write_lease", None)
+    if isinstance(lease_fn, MethodType) and lease_fn.__self__ is registry:
+        async with lease_fn(agent_id, wait_seconds=wait_seconds):
+            yield
+        return
+    yield
 
 
 async def require_running_workspace(

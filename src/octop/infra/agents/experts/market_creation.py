@@ -216,22 +216,33 @@ async def create_agent_from_skillhub_skillset(
     workspace = registry.workspace_for_agent(row.agent_id)
     if workspace is not None:
         from octop.infra.agents.experts.supplements import install_supplements  # noqa: PLC0415
+        from octop.infra.agents.workspace.write_lease import (  # noqa: PLC0415
+            AgentWorkspaceBusy,
+        )
 
-        await install_supplements(workspace)
-    if workspace is not None and portrait_url:
         try:
-            await materialize_remote_icon_url(
-                registry,
-                row.agent_id,
-                workspace,
-                portrait_url,
-            )
-        except Exception:
-            logger.warning(
-                "market avatar materialize failed agent=%s slug=%s",
+            async with registry.workspace_write_lease(row.agent_id, wait_seconds=5.0):
+                await install_supplements(workspace)
+                if portrait_url:
+                    try:
+                        await materialize_remote_icon_url(
+                            registry,
+                            row.agent_id,
+                            workspace,
+                            portrait_url,
+                        )
+                    except Exception:
+                        logger.warning(
+                            "market avatar materialize failed agent=%s slug=%s",
+                            row.agent_id,
+                            market_slug,
+                            exc_info=True,
+                        )
+        except AgentWorkspaceBusy:
+            logger.info(
+                "market initial supplement sync skipped for busy workspace agent=%s slug=%s",
                 row.agent_id,
                 market_slug,
-                exc_info=True,
             )
 
     return SkillHubMarketAgentCreateResult(

@@ -27,6 +27,7 @@ from octop.api.common.workspace import (
     require_agent_workspace,
     require_running_workspace,
     workspace_api_path,
+    workspace_write_guard,
 )
 from octop.api.deps import current_user, get_server
 from octop.infra.agents.security.shared_asset_guard import (
@@ -673,10 +674,11 @@ async def write_file(
             text_content=body.content,
         )
         data = body.content.encode("utf-8")
-    try:
-        await ws.aupload_bytes(io_path, data)
-    except Exception as exc:
-        raise OctopError(ErrorCode.NOT_FOUND, f"cannot write {path!r}: {exc}") from exc
+    async with workspace_write_guard(server, agent_id):
+        try:
+            await ws.aupload_bytes(io_path, data)
+        except Exception as exc:
+            raise OctopError(ErrorCode.NOT_FOUND, f"cannot write {path!r}: {exc}") from exc
     _schedule_workspace_archive(server, agent_id)
     return {"path": path, "size": len(data)}
 
@@ -709,10 +711,11 @@ async def mkdir_workspace_dir(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
     _guard_workspace_target(rel, server=server, agent_id=agent_id, ws=ws)
-    try:
-        await ws.amkdir(rel)
-    except Exception as exc:
-        raise _map_workspace_fs_error(exc, operation="mkdir", path=path) from exc
+    async with workspace_write_guard(server, agent_id):
+        try:
+            await ws.amkdir(rel)
+        except Exception as exc:
+            raise _map_workspace_fs_error(exc, operation="mkdir", path=path) from exc
     _schedule_workspace_archive(server, agent_id)
     api_path = path if path.startswith("/") else f"/{path}"
     return {"path": api_path, "is_dir": True}
@@ -741,10 +744,11 @@ async def delete_workspace_file(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
     _guard_workspace_target(rel, server=server, agent_id=agent_id, ws=ws)
-    try:
-        await ws.adelete(rel)
-    except Exception as exc:
-        raise _map_workspace_fs_error(exc, operation="delete", path=path) from exc
+    async with workspace_write_guard(server, agent_id):
+        try:
+            await ws.adelete(rel)
+        except Exception as exc:
+            raise _map_workspace_fs_error(exc, operation="delete", path=path) from exc
     _schedule_workspace_archive(server, agent_id)
     return Response(status_code=204)
 
@@ -774,10 +778,11 @@ async def move_workspace_file(
     )
     _guard_workspace_target(src, server=server, agent_id=agent_id, ws=ws)
     _guard_workspace_target(dest, server=server, agent_id=agent_id, ws=ws)
-    try:
-        await ws.amove(src, dest)
-    except Exception as exc:
-        raise _map_workspace_fs_error(exc, operation="move", path=path) from exc
+    async with workspace_write_guard(server, agent_id):
+        try:
+            await ws.amove(src, dest)
+        except Exception as exc:
+            raise _map_workspace_fs_error(exc, operation="move", path=path) from exc
     _schedule_workspace_archive(server, agent_id)
     dest_api = body.destination if body.destination.startswith("/") else f"/{body.destination}"
     return {"path": dest_api}
@@ -810,10 +815,11 @@ async def upload_file(
         io_path=io_path,
         text_content=data.decode("utf-8", errors="ignore"),
     )
-    try:
-        await ws.aupload_bytes(io_path, data)
-    except Exception as exc:
-        raise OctopError(ErrorCode.NOT_FOUND, f"cannot upload to {target!r}: {exc}") from exc
+    async with workspace_write_guard(server, agent_id):
+        try:
+            await ws.aupload_bytes(io_path, data)
+        except Exception as exc:
+            raise OctopError(ErrorCode.NOT_FOUND, f"cannot upload to {target!r}: {exc}") from exc
     _schedule_workspace_archive(server, agent_id)
     return {"path": target, "size": len(data)}
 
@@ -918,10 +924,11 @@ async def write_doc(
             ErrorCode.SLASH_BAD_ARGS,
             f"cannot build document for {path!r}: {exc}",
         ) from exc
-    try:
-        await ws.aupload_bytes(rel, data)
-    except Exception as exc:
-        raise _map_workspace_fs_error(exc, operation="write", path=path) from exc
+    async with workspace_write_guard(server, agent_id):
+        try:
+            await ws.aupload_bytes(rel, data)
+        except Exception as exc:
+            raise _map_workspace_fs_error(exc, operation="write", path=path) from exc
     _schedule_workspace_archive(server, agent_id)
     return {"path": path, "size": len(data)}
 
@@ -1112,12 +1119,13 @@ async def import_workspace_archive(
     )
     _guard_workspace_target(".", server=server, agent_id=agent_id, ws=ws)
     local_ws = resolve_agent_workspace_dir(server, agent_id)
-    result = await import_workspace_zip(
-        ws,
-        raw,
-        mode=mode,
-        local_workspace_dir=local_ws,
-        locale=resolve_request_locale(request),
-    )
+    async with workspace_write_guard(server, agent_id):
+        result = await import_workspace_zip(
+            ws,
+            raw,
+            mode=mode,
+            local_workspace_dir=local_ws,
+            locale=resolve_request_locale(request),
+        )
     _schedule_workspace_archive(server, agent_id)
     return {"ok": True, **result}

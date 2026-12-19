@@ -609,6 +609,16 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
             <td><span class="status done">已实现</span></td>
           </tr>
           <tr>
+            <td>非 turn workspace 写租约</td>
+            <td><code>infra/agents/workspace/write_lease.py</code>：启动 seeding、技能/插件/模板同步、dashboard 编辑、头像/技能/子代理、团队 manifest、checkpoint 回滚/删除、发布快照、媒体落盘与 cron 脚本与 turn 共用 <code>agent_turn:{agent_id}</code>；冲突返回 409 <code>AGENT_BUSY</code>，后台 seeding 跳过并记录日志；单机为 no-op</td>
+            <td><span class="status done">已实现</span></td>
+          </tr>
+          <tr>
+            <td>HA 本地能力矩阵</td>
+            <td><code>docs/enterprise-ha.md</code> §9：可迁移 workspace 支持；本地 workspace 默认 warn / strict 拒绝；飞书/企微/钉钉/Agently CLI 登录态共享；<code>obsidian-cli</code> 禁用并返回 <code>HA_CAPABILITY_UNSUPPORTED</code>；browser/desktop/终端节点本地降级；本地 config/自动备份共享写入返回 409；存量单机需手工迁移 workspace</td>
+            <td><span class="status done">已收口</span></td>
+          </tr>
+          <tr>
             <td>真实客户端 IP</td>
             <td><code>client_ip.py</code>：<code>OCTOP_TRUSTED_PROXIES</code>（逗号分隔 CIDR，默认 loopback）配置可信代理；从右往左走 XFF 可信链，返回首个不可信地址；<code>launch.py</code> 关闭 uvicorn <code>proxy_headers</code>，setup 与 bridge WS 共用同一解析；HA 下 Helm 默认注入私网 CIDR + loopback，仅 loopback 或非法格式会分别告警/拒绝</td>
             <td><span class="status done">已实现</span></td>

@@ -223,6 +223,9 @@ def list_tools() -> list[dict[str, Any]]:
 
 
 def call_tool(creds: dict[str, Any], name: str, args: dict[str, Any]) -> str:
+    from octop.infra.ha import assert_ha_local_capability_allowed  # noqa: PLC0415
+
+    assert_ha_local_capability_allowed("obsidian-cli")
     binary = locate_obsidian_binary(str(creds.get("binary_path") or ""))
     vault_arg = _vault_arg(creds)
     try:
@@ -236,6 +239,9 @@ def call_tool(creds: dict[str, Any], name: str, args: dict[str, Any]) -> str:
 
 
 def probe_credentials(creds: dict[str, Any]) -> None:
+    from octop.infra.ha import assert_ha_local_capability_allowed  # noqa: PLC0415
+
+    assert_ha_local_capability_allowed("obsidian-cli")
     binary = locate_obsidian_binary(str(creds.get("binary_path") or ""))
     vault = _vault_name(creds)
     try:

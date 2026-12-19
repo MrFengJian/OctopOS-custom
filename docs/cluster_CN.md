@@ -68,7 +68,7 @@ PostgreSQL 在这里仍然只有一台。数据库停了，所有 Octop 都不�
 
 ### 3.2 已有的 SQLite
 
-已经在用的 SQLite 数据不会自动迁过来。现在没有这个迁移工具。多台部署从一个新的 PostgreSQL 开始。
+已经在用的 SQLite 数据不会自动迁过来。现在没有这个迁移工具。多台部署从一个新的 PostgreSQL 开始。本地工作区文件也不会自动复制到可迁移的 workspace backend（如 PostgreSQL/S3/COS/OpenSandbox）：存量专家需要先手工把文件复制到目标 backend 或重新创建，再开启 `OCTOP_HA_STRICT_WORKSPACE=1`。
 
 ## 4. 一次请求会到哪一台
 
@@ -350,6 +350,8 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 - 实时对话不会自动换到另一台。入口如果没有按 cookie 固定，一次会话可能被分到两台，页面输出会中断。
 - 专家没有单独的租约，每台都会加载已启用的专家；同一专家的不同 thread 在 HA 下通过 `agent_turn:{agent_id}` 租约串行执行，不会同时写同一 workspace。
 - 飞书去重文件在持有通道的那台本地，跨副本重复由控制面 `channel_inbound_dedup` 兜底；readiness 会提示该本地缓存。`connector-cli` 登录态已加密存入控制面并在故障切换时于新副本恢复，本机目录仅作缓存。
+- 非 turn 的 workspace 写入（启动初始化、技能/头像编辑、团队配置、checkpoint 回滚、发布快照）与对话共用同一个 `agent_turn:{agent_id}` 租约；冲突时接口返回 409 `AGENT_BUSY`，避免多台同时改同一专家的文件。
+- `obsidian-cli` 连接器依赖本机 Obsidian 桌面应用与 vault，HA 下禁用并返回明确错误 `HA_CAPABILITY_UNSUPPORTED`；browser、desktop、终端等仍是节点本地能力，故障切换后需重新连接。完整能力矩阵见 [enterprise-ha.md](./enterprise-ha.md) 第 9 节。
 - HITL 审批卡片在 owner 副本失联或租约到期后会收敛为 `interrupted`/`expired`，对应定时任务等待记录标为失败；非 owner 副本审批返回冲突/过期提示。
 - 维护模式可通过 `POST /api/admin/maintenance` 让本副本 readiness 返回 503 并拒绝新聊天 turn；HA 下管理台写入本副本 `config.json`/自动备份设置会被拒绝。
 - 已有的 SQLite 数据不会自动迁入 PostgreSQL。

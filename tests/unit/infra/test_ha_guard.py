@@ -361,6 +361,7 @@ def test_ha_checker_warns_about_node_local_feishu_cache_only(
         connector_repo=SimpleNamespace(
             list_all=lambda: [
                 SimpleNamespace(instance_id="conn-cli", kind="feishu-cli"),
+                SimpleNamespace(instance_id="conn-obsidian", kind="obsidian-cli"),
             ]
         ),
     )
@@ -373,4 +374,34 @@ def test_ha_checker_warns_about_node_local_feishu_cache_only(
     report = checker.validate(probe=False, strict=True)
     joined = " ".join(report.warnings)
     assert "feishu-dedup.sqlite" in joined
+    # connector-cli login state is shared via connector_cli_state now.
     assert "connector-cli" not in joined
+    assert "obsidian-cli" in joined and "conn-obsidian" in joined
+
+
+def test_ha_local_capability_matrix_rejects_obsidian_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    from octop.infra.connectors.builder import validate_create_credentials
+    from octop.infra.ha import assert_ha_local_capability_allowed
+
+    monkeypatch.delenv("OCTOP_HA", raising=False)
+    assert_ha_local_capability_allowed("obsidian-cli")
+    creds = validate_create_credentials("obsidian-cli", {"vault": "Notes"})
+    assert creds["vault"] == "Notes"
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    with pytest.raises(OctopError) as exc:
+        assert_ha_local_capability_allowed("obsidian-cli")
+    assert exc.value.code is ErrorCode.HA_CAPABILITY_UNSUPPORTED
+    assert exc.value.details["capability"] == "obsidian-cli"
+    with pytest.raises(OctopError) as exc2:
+        validate_create_credentials("obsidian-cli", {"vault": "Notes"})
+    assert exc2.value.code is ErrorCode.HA_CAPABILITY_UNSUPPORTED
+    from octop.infra.connectors.gateway.adapters import obsidian_cli
+
+    with pytest.raises(OctopError) as exc3:
+        obsidian_cli.probe_credentials({"vault": "Notes"})
+    assert exc3.value.code is ErrorCode.HA_CAPABILITY_UNSUPPORTED
+    # connectors whose state is shared (Feishu CLI) are still allowed.
+    assert validate_create_credentials("feishu-cli", {"app_id": "cli_x", "app_secret": "sec"})[
+        "cli_config_key"
+    ]

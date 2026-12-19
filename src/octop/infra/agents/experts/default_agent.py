@@ -105,7 +105,19 @@ async def _install_supplements(registry: Any, row: Any) -> None:
         return
     if workspace is None:
         return
-    await install_supplements(workspace)
+    from octop.infra.agents.workspace.write_lease import (  # noqa: PLC0415
+        AgentWorkspaceBusy,
+    )
+
+    lease_fn = getattr(registry, "workspace_write_lease", None)
+    try:
+        if callable(lease_fn):
+            async with lease_fn(agent_id, wait_seconds=5.0):
+                await install_supplements(workspace)
+        else:
+            await install_supplements(workspace)
+    except AgentWorkspaceBusy:
+        logger.info("default agent supplement sync skipped: workspace busy agent=%s", agent_id)
 
 
 async def materialize_market_expert(server: Any, template_id: str) -> bool:

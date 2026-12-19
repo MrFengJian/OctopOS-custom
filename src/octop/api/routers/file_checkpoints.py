@@ -14,6 +14,7 @@ from octop.api.common.workspace import (
     coerce_read_content,
     require_agent_workspace,
     workspace_api_path,
+    workspace_write_guard,
 )
 from octop.api.deps import current_user, get_server
 from octop.infra.agents.file_checkpoints import (
@@ -286,25 +287,26 @@ async def rewind_apply(
     )
     workspace_dir, legacy = _places(server, agent_id)
     state = await asyncio.to_thread(_turn_state, workspace_dir, thread_id, message_id, legacy)
-    result = await asyncio.to_thread(_rewind_sync, workspace, state["changes"])
-    if result.applied:
-        # Bookkeeping only: the workspace was already rewound, so a marker
-        # failure must never turn a finished rewind into a 5xx (the caller
-        # would retry and just get `blocked` for the already-restored files).
-        try:
-            await asyncio.to_thread(
-                mark_turn_reverted,
-                workspace_dir,
-                thread_id,
-                message_id,
-                legacy_root=legacy,
-            )
-        except Exception:  # noqa: BLE001 - never report a finished rewind as failed
-            logger.warning(
-                "failed to mark turn reverted (agent=%s thread=%s msg=%s)",
-                agent_id,
-                thread_id,
-                message_id,
-                exc_info=True,
-            )
+    async with workspace_write_guard(server, agent_id):
+        result = await asyncio.to_thread(_rewind_sync, workspace, state["changes"])
+        if result.applied:
+            # Bookkeeping only: the workspace was already rewound, so a marker
+            # failure must never turn a finished rewind into a 5xx (the caller
+            # would retry and just get `blocked` for the already-restored files).
+            try:
+                await asyncio.to_thread(
+                    mark_turn_reverted,
+                    workspace_dir,
+                    thread_id,
+                    message_id,
+                    legacy_root=legacy,
+                )
+            except Exception:  # noqa: BLE001 - never report a finished rewind as failed
+                logger.warning(
+                    "failed to mark turn reverted (agent=%s thread=%s msg=%s)",
+                    agent_id,
+                    thread_id,
+                    message_id,
+                    exc_info=True,
+                )
     return result

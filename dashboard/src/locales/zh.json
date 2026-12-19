@@ -205,6 +205,7 @@
     "TLS_ISSUE_IN_PROGRESS": "已有证书申请任务正在进行。",
     "TLS_DOMAIN_MISMATCH": "域名与现有证书不一致。",
     "WORKSPACE_OP_UNSUPPORTED": "当前工作区后端不支持该文件操作。",
+    "HA_CAPABILITY_UNSUPPORTED": "高可用模式下不支持此能力（{{capability}}）：{{detail}}",
     "SKILL_IMPORT_UNSUPPORTED_URL": "不支持该技能 URL 来源。",
     "SKILL_IMPORT_FAILED": "技能导入失败：{{reason}}",
     "SKILL_ALREADY_EXISTS": "技能 {{name}} 已存在，如需覆盖请启用 overwrite。",

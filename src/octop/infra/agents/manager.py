@@ -11,7 +11,7 @@ import shutil
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
-from contextlib import asynccontextmanager, nullcontext, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -833,6 +833,23 @@ class AgentManager:
             return row
         return replace(row, last_state=state.state, last_error=state.last_error)
 
+    @asynccontextmanager
+    async def workspace_write_lease(
+        self, agent_id: str, *, wait_seconds: float = 0.0
+    ) -> AsyncIterator[Any]:
+        """Serialize non-turn workspace writes with agent turns across replicas."""
+        from octop.infra.agents.workspace.write_lease import (  # noqa: PLC0415
+            agent_workspace_write_lease,
+        )
+
+        async with agent_workspace_write_lease(
+            agent_id,
+            db=getattr(self._repos, "db", None),
+            instance_id=self._instance_id,
+            wait_seconds=wait_seconds,
+        ) as lease:
+            yield lease
+
     def _overlay_local_states(self, rows: list[AgentRow]) -> list[AgentRow]:
         if not self._ha_state_enabled() or not rows:
             return rows
@@ -1336,10 +1353,11 @@ class AgentManager:
 
                 try:
                     workspace = self._backend_workspace_for_row(row)
-                    await seed_team_template(
-                        workspace,
-                        member_ids=list(spec.member_ids or []),
-                    )
+                    async with self.workspace_write_lease(agent_id, wait_seconds=5.0):
+                        await seed_team_template(
+                            workspace,
+                            member_ids=list(spec.member_ids or []),
+                        )
                 except Exception:
                     await self._abort_incomplete_create(agent_id)
                     raise
@@ -1348,7 +1366,8 @@ class AgentManager:
             if workspace_initializer is not None:
                 try:
                     workspace = self._backend_workspace_for_row(row)
-                    await workspace_initializer(row, workspace)
+                    async with self.workspace_write_lease(agent_id, wait_seconds=5.0):
+                        await workspace_initializer(row, workspace)
                     row = self._repos.agent_repo.get(agent_id)
                     assert row is not None
                 except Exception:
@@ -1377,10 +1396,11 @@ class AgentManager:
                         from octop.infra.agents.teams.service import seed_team_template
 
                         workspace = self._backend_workspace_for_row(row)
-                        await seed_team_template(
-                            workspace,
-                            member_ids=list(spec.member_ids or []),
-                        )
+                        async with self.workspace_write_lease(agent_id, wait_seconds=5.0):
+                            await seed_team_template(
+                                workspace,
+                                member_ids=list(spec.member_ids or []),
+                            )
                 elif agent is not None and spec.template_name:
                     expert_backend = self._backend_spec_for_row(row)
                     if self._spec_is_opensandbox(
@@ -1981,7 +2001,8 @@ class AgentManager:
             workspace = await asyncio.to_thread(self.workspace_for_agent, agent_id)
             if workspace is None:
                 raise self._unavailable_error(agent_id)
-            await workspace.awrite_text(filename, content, force=True)
+            async with self.workspace_write_lease(agent_id):
+                await workspace.awrite_text(filename, content, force=True)
 
     async def review_manual_memory_documents(self, agent_id: str) -> dict[str, Any]:
         """Review current files, including for stopped agents, without changing session snapshots."""
@@ -2225,6 +2246,16 @@ class AgentManager:
             self._teams.assert_can_delete_agent(agent_id)
 
     async def delete_thread_checkpoint(
+        self, agent_id: str, thread_id: str, *, reclaim: bool = True
+    ) -> None:
+        """Delete a thread's conversation data from the checkpoint store.
+
+        Serialized with agent turns and other workspace writes under HA.
+        """
+        async with self.workspace_write_lease(agent_id):
+            await self._delete_thread_checkpoint_locked(agent_id, thread_id, reclaim=reclaim)
+
+    async def _delete_thread_checkpoint_locked(
         self, agent_id: str, thread_id: str, *, reclaim: bool = True
     ) -> None:
         """Delete a thread's conversation data from the checkpoint store.
@@ -4528,23 +4559,26 @@ class AgentManager:
                 "to mount skill packages",
             )
         cfg = self.get_config(agent_id)
-        self._repos.agent_repo.update_config(
-            agent_id,
-            skill_package_ids=dump_id_list(normalized_ids),
-            config_json=dumps_config(cfg),
-        )
-        if getattr(row, "kind", None) == "managed":
-            fresh = self._repos.agent_repo.get(agent_id)
-            if fresh is not None:
-                self._link_managed_skill_packages(fresh)
-        if supports_host:
-            self.sync_skill_package_dirs(agent_id)
-        else:
-            try:
-                agent = self.get_agent(agent_id)
-            except OctopError:
-                return
-            await self._sync_skill_packages_to_workspace(agent_id, agent.workspace)
+        needs_workspace_write = (not supports_host) or getattr(row, "kind", None) == "managed"
+        lease_cm = self.workspace_write_lease(agent_id) if needs_workspace_write else nullcontext()
+        async with lease_cm:
+            self._repos.agent_repo.update_config(
+                agent_id,
+                skill_package_ids=dump_id_list(normalized_ids),
+                config_json=dumps_config(cfg),
+            )
+            if getattr(row, "kind", None) == "managed":
+                fresh = self._repos.agent_repo.get(agent_id)
+                if fresh is not None:
+                    self._link_managed_skill_packages(fresh)
+            if supports_host:
+                self.sync_skill_package_dirs(agent_id)
+            else:
+                try:
+                    agent = self.get_agent(agent_id)
+                except OctopError:
+                    return
+                await self._sync_skill_packages_to_workspace(agent_id, agent.workspace)
 
     def _link_managed_skill_packages(self, row: AgentRow) -> None:
         """Point the runner's skills directory at the selected packages."""
@@ -5090,6 +5124,9 @@ class AgentManager:
             self._bootstrap_known.pop(row.agent_id, None)
             try:
                 from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
+                from octop.infra.agents.workspace.write_lease import (  # noqa: PLC0415
+                    AgentWorkspaceBusy,
+                )
 
                 cfg, metadata, tags, user_display = self._agent_runtime_bundle(row)
                 # Team hosts already have AGENTS/SOUL/MEMORY from seed_team_template.
@@ -5100,14 +5137,32 @@ class AgentManager:
                     and not is_team_agent(row)
                     and getattr(row, "kind", None) != "managed"
                 )
-                entry = await self._harness_manager.acreate_agent(
-                    cfg,
-                    agent_id=row.agent_id,
-                    metadata=metadata,
-                    tags=tags,
-                    init_workspace=seed_workspace,
-                )
-                await self._post_start_agent(row, entry.agent, cfg, user_display=user_display)
+                async with AsyncExitStack() as write_stack:
+                    workspace_writable = True
+                    try:
+                        await write_stack.enter_async_context(
+                            self.workspace_write_lease(row.agent_id)
+                        )
+                    except AgentWorkspaceBusy:
+                        workspace_writable = False
+                        logger.info(
+                            "Agent %s: workspace lease held elsewhere; starting without seeding/sync",
+                            row.agent_id,
+                        )
+                    entry = await self._harness_manager.acreate_agent(
+                        cfg,
+                        agent_id=row.agent_id,
+                        metadata=metadata,
+                        tags=tags,
+                        init_workspace=seed_workspace and workspace_writable,
+                    )
+                    await self._post_start_agent(
+                        row,
+                        entry.agent,
+                        cfg,
+                        user_display=user_display,
+                        sync_workspace=workspace_writable,
+                    )
                 self._set_agent_state(row.agent_id, "running", error=None)
                 logger.info("Agent %s (%s) started", row.agent_id, row.name)
                 return entry.agent
@@ -5135,6 +5190,7 @@ class AgentManager:
         cfg: HarnessAgentConfig,
         *,
         user_display: str = "User",
+        sync_workspace: bool = True,
     ) -> None:
         from octop.infra.agents.teams import is_team_agent  # noqa: PLC0415
 
@@ -5161,7 +5217,7 @@ class AgentManager:
             len(tool_set),
             sorted(tool_set)[:8],
         )
-        if not team_host and getattr(row, "kind", None) != "managed":
+        if sync_workspace and not team_host and getattr(row, "kind", None) != "managed":
             ws = agent.workspace
             try:
                 await self._sync_skill_packages_to_workspace(row.agent_id, ws)
@@ -5652,12 +5708,24 @@ class AgentManager:
                 return
         else:
             workspace = self._backend_workspace_for_row(row)
+        from octop.infra.agents.workspace.write_lease import (  # noqa: PLC0415
+            AgentWorkspaceBusy,
+        )
+
         try:
-            count = await seed_expert_directory(
-                expert_dir=expert_dir,
-                workspace=workspace,
-                seed_paths=expert.files,
+            async with self.workspace_write_lease(row.agent_id, wait_seconds=5.0):
+                count = await seed_expert_directory(
+                    expert_dir=expert_dir,
+                    workspace=workspace,
+                    seed_paths=expert.files,
+                )
+        except AgentWorkspaceBusy:
+            logger.info(
+                "Agent %s: workspace lease held elsewhere; skip expert template %r seed",
+                row.agent_id,
+                template_name,
             )
+            return
         except Exception as exc:
             logger.warning(
                 "Agent %s: expert template %r seed failed: %s",

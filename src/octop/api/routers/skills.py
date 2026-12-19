@@ -43,6 +43,7 @@ from pydantic import BaseModel, Field
 
 from octop.api.common.agent import require_agent_owner_row, require_agent_row
 from octop.api.common.content_disposition import content_disposition
+from octop.api.common.workspace import workspace_write_guard
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.manager import (
     skill_package_ids_list,
@@ -418,14 +419,15 @@ async def copy_skill_package_to_workspace(
         copied_identity_keys = set(requested_slugs)
         for slug in requested_slugs:
             copied_identity_keys.update(await _skill_disable_keys(ctx, slug))
-        copied = await copy_package_skills_to_workspace(
-            store=store,
-            package_id=package_id,
-            slugs=requested_slugs,
-            workspace=ctx.workspace,
-            overwrite=body.overwrite,
-            copy_policy=normalize_copy_policy(package_row.copy_policy),
-        )
+        async with workspace_write_guard(server, agent_id):
+            copied = await copy_package_skills_to_workspace(
+                store=store,
+                package_id=package_id,
+                slugs=requested_slugs,
+                workspace=ctx.workspace,
+                overwrite=body.overwrite,
+                copy_policy=normalize_copy_policy(package_row.copy_policy),
+            )
     except SkillPackageError as exc:
         raise _skill_transfer_error(
             exc,
@@ -697,9 +699,10 @@ async def create_skill(
         meta, _ = parse_frontmatter(existing)
         if not meta.get("removed") and not body.overwrite:
             raise OctopError(ErrorCode.SKILL_ALREADY_EXISTS, f"skill {name!r} already exists")
-    with contextlib.suppress(Exception):
-        await ctx.workspace.adelete(f"skills/{name}")
-    await _write_skill_files(ctx.workspace, f"skills/{name}", package.files)
+    async with workspace_write_guard(server, agent_id):
+        with contextlib.suppress(Exception):
+            await ctx.workspace.adelete(f"skills/{name}")
+        await _write_skill_files(ctx.workspace, f"skills/{name}", package.files)
     # Reinstall after disable/delete must clear skills_disabled (ZIP create
     # always installs as enabled, matching URL import with enable=True).
     disabled = _disabled_set(ctx.config)
@@ -758,10 +761,11 @@ async def update_skill(
     # wholesale, matching create-with-overwrite / re-import semantics. The
     # truthiness check mirrors ``_files_from_skill_body`` so an empty ``files``
     # list falls back to the content path on both sides.
-    if body.files:
-        with contextlib.suppress(Exception):
-            await ctx.workspace.adelete(f"skills/{slug}")
-    await _write_skill_files(ctx.workspace, f"skills/{slug}", package.files)
+    async with workspace_write_guard(server, agent_id):
+        if body.files:
+            with contextlib.suppress(Exception):
+                await ctx.workspace.adelete(f"skills/{slug}")
+        await _write_skill_files(ctx.workspace, f"skills/{slug}", package.files)
     skill_md = next(
         (content for path, content in package.files if path == "SKILL.md"),
         body.content.encode("utf-8"),
@@ -832,12 +836,13 @@ async def copy_skill_from_agent(
     try:
         slug = validate_skill_slug(body.slug)
         copied_identity_keys = set(await _skill_disable_keys(dest, slug))
-        copied = await copy_workspace_skill_to_workspace(
-            source=source,
-            destination=dest.workspace,
-            slug=slug,
-            overwrite=body.overwrite,
-        )
+        async with workspace_write_guard(server, agent_id):
+            copied = await copy_workspace_skill_to_workspace(
+                source=source,
+                destination=dest.workspace,
+                slug=slug,
+                overwrite=body.overwrite,
+            )
     except SkillPackageError as exc:
         raise _skill_transfer_error(exc, locale=locale) from exc
     copied_identity_keys.update(await _skill_disable_keys(dest, copied))
@@ -889,12 +894,13 @@ async def import_skill_from_url(
             version=body.version,
         )
         await _guard_package_only_skill_write(ctx.workspace, ctx.config, server, package.slug, user)
-        await commit_skill_install(
-            target,
-            package,
-            overwrite=body.overwrite,
-            enable=body.enable,
-        )
+        async with workspace_write_guard(server, agent_id):
+            await commit_skill_install(
+                target,
+                package,
+                overwrite=body.overwrite,
+                enable=body.enable,
+            )
     except SkillAlreadyExistsError as exc:
         raise OctopError.localized(
             ErrorCode.SKILL_ALREADY_EXISTS,
@@ -964,7 +970,8 @@ async def delete_skill(
     existing = await _aread_text(ctx.workspace, target)
     if existing is None:
         raise OctopError(ErrorCode.NOT_FOUND, f"skill {name!r} not found")
-    err = await _aoverwrite_text(ctx.workspace, target, "---\nremoved: true\n---\n")
+    async with workspace_write_guard(server, agent_id):
+        err = await _aoverwrite_text(ctx.workspace, target, "---\nremoved: true\n---\n")
     if err:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot remove {target!r}: {err}")
 
@@ -1223,17 +1230,18 @@ async def hub_install_skill(
 
     await _guard_package_only_skill_write(ctx.workspace, ctx.config, server, skill_name, user)
     try:
-        await install_skill_from_skillhub(
-            target,
-            skill_name=skill_name,
-            files=files,
-            display_name=display_name,
-            icon_url=icon_url,
-            label=label,
-            summary=summary,
-            overwrite=True,
-            enable=body.enable,
-        )
+        async with workspace_write_guard(server, agent_id):
+            await install_skill_from_skillhub(
+                target,
+                skill_name=skill_name,
+                files=files,
+                display_name=display_name,
+                icon_url=icon_url,
+                label=label,
+                summary=summary,
+                overwrite=True,
+                enable=body.enable,
+            )
     except SkillAlreadyExistsError as exc:
         raise HTTPException(
             status_code=409,

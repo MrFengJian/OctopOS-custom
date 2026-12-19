@@ -32,6 +32,7 @@
 | HA 配置校验 | HA 启动拒绝 SQLite 与非法 `OCTOP_TRUSTED_PROXIES`；workspace 存储 backend 非可迁移时默认 `warn`（告警、ready 200），`OCTOP_HA_STRICT_WORKSPACE=1` 时启动失败/ready 503；远程 workspace 存储不可达时 ready 503；副本版本/时区不一致告警 | `HAConfigChecker` 校验 PostgreSQL、代理 CIDR、enabled 专家 backend（解析 named/composite）与 live presence 元数据；readiness 缓存探测 2s 超时 / 30s 缓存；创建/更新/启动专家复用同一 backend 校验 |
 | readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均 `>=` 本二进制期望版本、HA 配置校验通过时 200（低于期望 503；滚动升级期间旧副本可继续 serving 领先 schema，依赖迁移只加列/加表） | `health.py`、`infra/ha.py` |
 | connector CLI 登录态 | 任意副本可按 `(kind, cli_config_key)` 从控制面恢复并执行飞书/企微/钉钉/Agently CLI；登录、令牌刷新或登出后在其他副本可见；本机 `connector-cli/` 仅作缓存 | `connector_cli_state`（migration 064）：Fernet 加密快照 + SHA-256 摘要 + revision CAS；CLI 操作/登录前 materialize（DB 较新则覆盖本机），操作后 commit（本机脏数据按同 revision CAS 上传；DB 更新时以 DB 为准）；登出写空快照 tombstone；实例删除清理；Agently 子进程 `HOME` 指向实例目录；WeCom 仍可由机器人密钥重建 |
+| 非 turn workspace 写租约 | HA 下非 turn workspace 写与同一 agent 的 turn 互斥；用户写冲突返回 409 `AGENT_BUSY`；后台启动 seeding/同步冲突跳过并记录日志 | `infra/agents/workspace/write_lease.py` 复用 `job_claims` 的 `agent_turn:{agent_id}` 行租约（DB 时钟 90s / 30s 续约，同任务/同副本可重入）；覆盖启动初始化、模板/技能包/内置技能/插件同步、dashboard 文件/头像/技能/团队 manifest、checkpoint rewind/删除、发布快照导出；单机非 HA 为 no-op |
 
 ## 2. 不承诺 / 已知限制
 
@@ -55,6 +56,8 @@
 - **配额槽位释放时延**：并发槽位采用 90s 租约、30s 续约；持有进程崩溃后槽位最多约 90s 自动释放。单机/测试未注入 DB 配额仓时仍使用进程内窗口。
 - **指标上报时延与丢失窗口**：跨副本计数器每 10s flush 一次，副本崩溃最多丢失一个 flush 周期内尚未落库的内存增量；gauge 只统计 60s 内成功上报的 live 副本（`agent_active` / 调度 backlog 取最大值），优雅退出立即删除本副本快照。SQLite 单实例的 `/api/admin/metrics` 仍返回进程内 `METRICS` 快照。
 - **Connector CLI 登录态边界**：进行中的设备码登录进程与轮询会话仍是副本本地；系统级 keychain（非实例隔离目录/文件 keychain）不随快照迁移。已完成的登录态、令牌刷新与登出由 `connector_cli_state` 跨副本同步；Linux/容器下的文件 keychain 落在实例目录并随快照恢复。
+- **存量单机 → HA 迁移边界**：HA 从新的 PostgreSQL 控制面与新的可迁移 workspace 开始；不提供 SQLite→PostgreSQL 或本地 workspace→远程 backend 的自动迁移/复制工具。存量专家需手工复制 workspace 文件到目标 backend 或重新创建；迁移后可开启 `OCTOP_HA_STRICT_WORKSPACE=1` 强制拒绝本机 backend。
+- **HA 本地能力矩阵**：`obsidian-cli` 连接器在 HA 下禁用并返回 `HA_CAPABILITY_UNSUPPORTED`；browser/desktop/终端为节点或进程本地能力，故障切换后需重连/重录；完整矩阵见 `docs/enterprise-ha.md` §9。
 - **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/S3/COS/OSS/OBS/TOS/OpenSandbox/CubeSandbox 等）；`local_shell`/`filesystem`/`docker` 等节点本地 workspace 默认仅告警，`OCTOP_HA_STRICT_WORKSPACE=1` 拒绝启动与使用；readiness 仅对 PostgreSQL/对象存储执行可达性探测（沙箱与执行环境不创建临时沙箱探测）；本机 `connector-cli/` 仅为缓存（持久状态在 `connector_cli_state`），飞书去重文件、本地 sessions JSONL 仍为单机文件。
 - **bridge 出站连接**：同连接在集群中由 DB 租约单 owner 持有并续约；其他副本周期尝试接管，失租后的旧连接可能短时间并存（依赖对端容忍重连）。
 - **HA 下内置 ACME 与 setup wizard**：`OCTOP_HA=1` 明确禁用（报错）；使用外部 Ingress/终止 TLS，首次初始化用 `octop init` 或 `OCTOP_DEFAULT_PASSWORD`。

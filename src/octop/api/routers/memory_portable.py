@@ -22,6 +22,7 @@ from octop.api.common.agent import require_agent_owner_row
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.api.common.content_disposition import content_disposition
 from octop.api.common.memory_client import memory_db_path_for_cfg, memory_namespace
+from octop.api.common.workspace import workspace_write_guard
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.memory.backend import open_memory_kwargs
 from octop.infra.errors import ErrorCode, OctopError
@@ -223,14 +224,15 @@ async def adopt_agent_memory(
             tmp_path = Path(tmp.name)
 
         try:
-            summary = adopt(
-                tmp_path,
-                target_host,
-                target_namespace=target_namespace,
-                on_conflict=on_conflict,
-                host_rewrite=host_rewrite,
-                dry_run=dry_run,
-            )
+            async with workspace_write_guard(server, agent_id):
+                summary = adopt(
+                    tmp_path,
+                    target_host,
+                    target_namespace=target_namespace,
+                    on_conflict=on_conflict,
+                    host_rewrite=host_rewrite,
+                    dry_run=dry_run,
+                )
         finally:
             tmp_path.unlink(missing_ok=True)
 

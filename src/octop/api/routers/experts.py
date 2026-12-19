@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from octop.api.common.agent import apply_agent_audience, require_agent_owner_row, user_owns_agent
 from octop.api.common.agent_runtime import AgentRuntimeFields, persisted_agent_settings
 from octop.api.common.validators import assert_user_backend_root_dirs
+from octop.api.common.workspace import workspace_write_guard
 from octop.api.deps import current_user, get_server
 from octop.infra.agents.experts.avatar import (
     avatar_etag,
@@ -694,19 +695,20 @@ async def publish_agent_expert(
     if workspace is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
     welcome_zh, welcome_en = _publish_welcome_fields(body.welcome_message)
-    row = await publish_owned_agent_expert(
-        services=server.services,
-        registry=server.app_runtime.agent_registry,
-        user=user,
-        source=source,
-        workspace=workspace,
-        name=body.name,
-        description=body.description,
-        slug=body.slug,
-        welcome_message_zh=welcome_zh,
-        welcome_message_en=welcome_en,
-        quick_prompts=tuple(_quick_prompt_body_dict(p) for p in (body.quick_prompts or [])),
-    )
+    async with workspace_write_guard(server, agent_id):
+        row = await publish_owned_agent_expert(
+            services=server.services,
+            registry=server.app_runtime.agent_registry,
+            user=user,
+            source=source,
+            workspace=workspace,
+            name=body.name,
+            description=body.description,
+            slug=body.slug,
+            welcome_message_zh=welcome_zh,
+            welcome_message_en=welcome_en,
+            quick_prompts=tuple(_quick_prompt_body_dict(p) for p in (body.quick_prompts or [])),
+        )
     return _published_summary_dict(row, server)
 
 
@@ -738,19 +740,20 @@ async def refresh_published_expert(
             welcome_zh, welcome_en = _publish_welcome_fields(body.welcome_message)
         if body.quick_prompts is not None:
             quick_prompts = tuple(_quick_prompt_body_dict(p) for p in body.quick_prompts)
-    updated = await refresh_owned_published_expert(
-        services=server.services,
-        registry=server.app_runtime.agent_registry,
-        user=user,
-        expert_id=expert_id,
-        source=source,
-        workspace=workspace,
-        name=body.name if body is not None else None,
-        description=body.description if body is not None else None,
-        welcome_message_zh=welcome_zh,
-        welcome_message_en=welcome_en,
-        quick_prompts=quick_prompts,
-    )
+    async with workspace_write_guard(server, row.source_agent_id):
+        updated = await refresh_owned_published_expert(
+            services=server.services,
+            registry=server.app_runtime.agent_registry,
+            user=user,
+            expert_id=expert_id,
+            source=source,
+            workspace=workspace,
+            name=body.name if body is not None else None,
+            description=body.description if body is not None else None,
+            welcome_message_zh=welcome_zh,
+            welcome_message_en=welcome_en,
+            quick_prompts=quick_prompts,
+        )
     return _published_summary_dict(updated, server)
 
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from functools import partial
+from types import MethodType
+from typing import TYPE_CHECKING, Any
 
 from octop_harness.backends.workspace import BackendWorkspace
 
@@ -37,4 +39,10 @@ def media_backend_for_agent(
         return None
     config = agent_manager.octop_config
     max_bytes = int(config.max_upload_bytes)
-    return AgentBackedMediaBackend(workspace, max_bytes=max_bytes)
+    lease_fn: Any = getattr(agent_manager, "workspace_write_lease", None)
+    write_guard = (
+        partial(lease_fn, agent_id, wait_seconds=5.0)
+        if isinstance(lease_fn, MethodType) and lease_fn.__self__ is agent_manager
+        else None
+    )
+    return AgentBackedMediaBackend(workspace, max_bytes=max_bytes, write_guard=write_guard)

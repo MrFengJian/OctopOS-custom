@@ -45,7 +45,11 @@ from pydantic import BaseModel, Field
 from octop.api.common.agent import require_agent_owner_row
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.api.common.memory_client import call_memory_rpc
-from octop.api.common.workspace import require_agent_workspace, require_running_workspace
+from octop.api.common.workspace import (
+    require_agent_workspace,
+    require_running_workspace,
+    workspace_write_guard,
+)
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.errors import ErrorCode, OctopError
 
@@ -386,5 +390,6 @@ async def delete_daily_memory(
         raise OctopError(ErrorCode.FORBIDDEN, "path escapes workspace") from exc
     if not target.exists():
         raise OctopError(ErrorCode.NOT_FOUND, f"daily memory {filename!r} not found")
-    target.unlink()
+    async with workspace_write_guard(server, rt.agent_id):
+        target.unlink()
     return Response(status_code=204)

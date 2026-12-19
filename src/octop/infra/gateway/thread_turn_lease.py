@@ -56,9 +56,11 @@ class ThreadTurnLease:
         agent_key: str | None = None,
         token: str,
         on_lost: Callable[[], None] | None = None,
+        label: str | None = None,
     ) -> None:
         self._manager = manager
         self.thread_id = thread_id
+        self._label = label or thread_id
         self._key = key
         self._agent_key = agent_key
         self._keys = (key, agent_key) if agent_key else (key,)
@@ -67,6 +69,11 @@ class ThreadTurnLease:
         self.lost = False
         self._released = False
         self._task: asyncio.Task[None] | None = None
+
+    @property
+    def held(self) -> bool:
+        """True while this object still owns its lease and has not been released."""
+        return not self._released and not self.lost
 
     def start_heartbeat(self) -> None:
         if self._task is None or self._task.done():
@@ -94,22 +101,22 @@ class ThreadTurnLease:
                 raise
             except Exception:
                 logger.warning(
-                    "thread turn lease heartbeat failed thread=%s",
-                    self.thread_id,
+                    "turn lease heartbeat failed for %s",
+                    self._label,
                     exc_info=True,
                 )
                 continue
             if not renewed:
                 self.lost = True
-                logger.warning("thread turn lease lost thread=%s", self.thread_id)
+                logger.warning("turn lease lost for %s", self._label)
                 callback = self._on_lost
                 if callback is not None:
                     try:
                         callback()
                     except Exception:
                         logger.warning(
-                            "thread turn lease on_lost callback failed thread=%s",
-                            self.thread_id,
+                            "turn lease on_lost callback failed for %s",
+                            self._label,
                             exc_info=True,
                         )
                 return
@@ -133,9 +140,9 @@ class ThreadTurnLease:
                 await asyncio.to_thread(self._manager.release, key, self._token)
             except Exception:
                 logger.warning(
-                    "thread turn lease release failed key=%s thread=%s",
+                    "turn lease release failed key=%s owner=%s",
                     key,
-                    self.thread_id,
+                    self._label,
                     exc_info=True,
                 )
 

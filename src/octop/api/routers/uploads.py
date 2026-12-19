@@ -14,7 +14,7 @@ from octop.api.common.attachments import (
     save_attachment,
 )
 from octop.api.common.upload_limit import read_upload_capped
-from octop.api.common.workspace import require_running_workspace
+from octop.api.common.workspace import require_running_workspace, workspace_write_guard
 from octop.api.deps import current_user, get_server
 from octop.config import DEFAULT_MAX_UPLOAD_MB, upload_mb_to_bytes
 from octop.infra.gateway.media.attachment_hints import sniff_image_media_type
@@ -72,14 +72,15 @@ async def upload_attachment(
     data = await read_upload_capped(file, max_bytes=max_bytes or fallback)
     filename = file.filename or "upload.bin"
     media_type = _resolve_media_type(filename, file.content_type, data)
-    stored = await save_attachment(
-        ws,
-        owner_id=user.id,
-        filename=filename,
-        media_type=media_type,
-        data=data,
-        max_bytes=max_bytes,
-    )
+    async with workspace_write_guard(server, agent_id):
+        stored = await save_attachment(
+            ws,
+            owner_id=user.id,
+            filename=filename,
+            media_type=media_type,
+            data=data,
+            max_bytes=max_bytes,
+        )
     app_runtime = getattr(server, "app_runtime", None)
     registry = getattr(app_runtime, "agent_registry", None)
     schedule_archive = getattr(registry, "schedule_workspace_archive", None)

@@ -12,6 +12,7 @@ from octop.infra.agents.teams.jobs import TeamJobTracker
 from octop.infra.db.repos.agents import AgentRow
 from octop.infra.db.services import RepoBundle
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.instance import get_instance_id
 
 TEAM_KIND = "team"
 EXPERT_KIND = "expert"
@@ -299,7 +300,16 @@ class TeamService:
             )
 
     def replace_members(self, team_agent_id: str, member_ids: list[str]) -> None:
-        self._write_manifest(team_agent_id, list(member_ids))
+        from octop.infra.agents.workspace.write_lease import (  # noqa: PLC0415
+            agent_workspace_write_lease_sync,
+        )
+
+        with agent_workspace_write_lease_sync(
+            team_agent_id,
+            db=getattr(self._repos, "db", None),
+            instance_id=get_instance_id(),
+        ):
+            self._write_manifest(team_agent_id, list(member_ids))
 
     def drop_member(self, member_id: str) -> list[str]:
         """Remove an expert from every team roster. Returns changed team ids."""
