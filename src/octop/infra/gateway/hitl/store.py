@@ -7,13 +7,28 @@ live in ``hitl_pending`` and are visible to every instance.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Literal, cast
 
 from octop.infra.db.repos.hitl_pending import HitlPendingRepo, HitlPendingRow
+
+logger = logging.getLogger(__name__)
+
+_MUTABLE_ROW_COLUMNS = (
+    "status",
+    "ask_question_index",
+    "ask_answers",
+    "resume_agent_id",
+    "resume_thread_id",
+    "owner_instance_id",
+    "lease_until",
+    "action_requests",
+    "review_configs",
+)
 
 
 def _db_roundtrip[F: Callable[..., Any]](method: F) -> F:
@@ -114,7 +129,8 @@ class HitlPendingStore:
     event_recorder: Any | None = None
     instance_id: str | None = None
     _depth: int = 0
-    _before: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+    _before_rows: dict[str, HitlPendingRow] = field(default_factory=dict)
+    _now_cache: float | None = None
 
     def _owner_instance(self) -> str:
         if self.instance_id:
@@ -164,47 +180,121 @@ class HitlPendingStore:
             lease_until=row.lease_until,
         )
 
-    def _snapshot(self) -> dict[str, tuple[Any, ...]]:
-        return {
-            pending_id: (
-                record.status,
-                record.ask_question_index,
-                tuple(record.ask_answers),
-                record.resume_agent_id,
-                record.resume_thread_id,
-                record.thread_id,
-                record.agent_id,
-                record.session_key,
-                record.owner_instance_id,
-                record.lease_until,
-                json.dumps(record.action_requests, sort_keys=True, default=str),
-            )
-            for pending_id, record in self._records.items()
-        }
+    def _read_db_now(self) -> float:
+        if self.repo is not None:
+            try:
+                return float(self.repo.now_unix())
+            except Exception:
+                logger.warning(
+                    "failed to read database clock for HITL pending; using local clock",
+                    exc_info=True,
+                )
+        return time.time()
+
+    def _now(self) -> float:
+        if self._now_cache is not None:
+            return self._now_cache
+        return self._read_db_now()
+
+    def _adopt_row(self, pending_id: str, row: HitlPendingRow) -> None:
+        fresh = self._record(row)
+        existing = self._records.get(pending_id)
+        if existing is None:
+            self._records[pending_id] = fresh
+            return
+        for item in fields(HitlPendingRecord):
+            setattr(existing, item.name, getattr(fresh, item.name))
+        self._records[pending_id] = existing
+
+    def _reload_after_conflict(self, pending_id: str) -> None:
+        row = self.repo.get(pending_id) if self.repo is not None else None
+        if row is None:
+            self._records.pop(pending_id, None)
+        else:
+            self._adopt_row(pending_id, row)
 
     def _enter(self) -> None:
         if self._depth == 0 and self.repo is not None:
-            self._records = {row.pending_id: self._record(row) for row in self.repo.list_all()}
-            self._before = self._snapshot()
+            rows = self.repo.list_all()
+            self._now_cache = self._read_db_now()
+            self._before_rows = {row.pending_id: row for row in rows}
+            self._records = {row.pending_id: self._record(row) for row in rows}
         self._depth += 1
 
     def _exit(self) -> None:
         self._depth -= 1
-        if self._depth > 0 or self.repo is None:
+        if self._depth > 0:
             return
-        after = self._snapshot()
-        for pending_id, snap in after.items():
-            if self._before.get(pending_id) != snap:
-                self.repo.upsert(self._row(self._records[pending_id]))
-        for pending_id in self._before:
-            if pending_id not in self._records:
-                self.repo.delete(pending_id)
+        try:
+            if self.repo is None:
+                return
+            inserts: list[HitlPendingRow] = []
+            updates: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+            deletes: list[str] = []
+            for pending_id, record in self._records.items():
+                row = self._row(record)
+                old = self._before_rows.get(pending_id)
+                if old is None:
+                    inserts.append(row)
+                    continue
+                changed = {
+                    column: getattr(row, column)
+                    for column in _MUTABLE_ROW_COLUMNS
+                    if getattr(old, column) != getattr(row, column)
+                }
+                if not changed:
+                    continue
+                # Compare-and-swap against the status (and other mutable fields)
+                # read at roundtrip start so a concurrent resolution/reap cannot
+                # be overwritten by a stale replica.
+                expected: dict[str, Any] = {"status": old.status}
+                for column in changed:
+                    if column != "status":
+                        expected[column] = getattr(old, column)
+                updates.append((pending_id, changed, expected))
+            for pending_id in self._before_rows:
+                if pending_id not in self._records:
+                    deletes.append(pending_id)
+            if not inserts and not updates and not deletes:
+                return
+            _inserted, updated, deleted = self.repo.apply_changes(
+                inserts=inserts,
+                updates=updates,
+                deletes=deletes,
+            )
+            for pending_id, ok in _inserted.items():
+                if not ok:
+                    self._reload_after_conflict(pending_id)
+            for pending_id, ok in updated.items():
+                if not ok:
+                    self._reload_after_conflict(pending_id)
+            for pending_id, ok in deleted.items():
+                if not ok:
+                    self._reload_after_conflict(pending_id)
+        finally:
+            self._before_rows = {}
+            self._now_cache = None
 
     def bind_resume(self, record: HitlPendingRecord) -> None:
         """Persist a resume target set on the record after ``register`` returns."""
         self._records[record.pending_id] = record
-        if self.repo is not None:
-            self.repo.upsert(self._row(record))
+        if self.repo is None:
+            return
+        updated = self.repo.update_fields(
+            record.pending_id,
+            values={
+                "resume_agent_id": record.resume_agent_id,
+                "resume_thread_id": record.resume_thread_id,
+            },
+            expected={"status": "pending"},
+        )
+        if updated:
+            return
+        current = self.repo.get(record.pending_id)
+        if current is None:
+            self.repo.insert(self._row(record))
+        else:
+            self._adopt_row(record.pending_id, current)
 
     @_db_roundtrip
     def register(
@@ -240,7 +330,7 @@ class HitlPendingStore:
                 if resume_thread_id:
                     existing.resume_thread_id = resume_thread_id
                 existing.owner_instance_id = existing.owner_instance_id or self._owner_instance()
-                existing.lease_until = int(time.time() + self.ttl_seconds)
+                existing.lease_until = int(self._now() + self.ttl_seconds)
                 return existing
         for existing in list(self._records.values()):
             if not _same_pause_slot(
@@ -254,7 +344,7 @@ class HitlPendingStore:
         pending_id = secrets.token_hex(2)
         while pending_id in self._records:
             pending_id = secrets.token_hex(2)
-        created_at = time.time()
+        created_at = self._now()
         record = HitlPendingRecord(
             pending_id=pending_id,
             thread_id=thread_id,
@@ -288,7 +378,7 @@ class HitlPendingStore:
         return record
 
     def _record_expired(self, record: HitlPendingRecord, *, now: float | None = None) -> bool:
-        current = time.time() if now is None else now
+        current = self._now() if now is None else now
         if record.lease_until is not None and current > record.lease_until:
             return True
         return current - record.created_at > self.ttl_seconds
@@ -449,7 +539,7 @@ class HitlPendingStore:
         only for conversations that were shared with the current user.
         """
         self._gc()
-        now = time.time()
+        now = self._now()
         out: set[str] = set()
         for record in self._records.values():
             if record.status != "pending":
@@ -472,7 +562,7 @@ class HitlPendingStore:
     def has_pending_for_agent(self, agent_id: str) -> bool:
         """Whether *agent_id* has any live pending HITL pause across all users."""
         self._gc()
-        now = time.time()
+        now = self._now()
         for record in self._records.values():
             if record.status != "pending":
                 continue
@@ -508,15 +598,20 @@ class HitlPendingStore:
         status: Literal["approved", "rejected", "expired", "interrupted"],
     ) -> None:
         record = self._records.get(pending_id)
-        if record is not None:
-            record.status = status
-            if self.event_recorder is not None and record.task_id is not None:
-                self.event_recorder.record_hitl_resolved(
-                    task_id=record.task_id,
-                    pending_id=record.pending_id,
-                    status=status,
-                    agent_id=record.agent_id,
-                )
+        if record is None:
+            return
+        if record.status != "pending" and not (
+            record.status in {"approved", "rejected"} and status == "expired"
+        ):
+            return
+        record.status = status
+        if self.event_recorder is not None and record.task_id is not None:
+            self.event_recorder.record_hitl_resolved(
+                task_id=record.task_id,
+                pending_id=record.pending_id,
+                status=status,
+                agent_id=record.agent_id,
+            )
 
     @_db_roundtrip
     def append_ask_answer(self, pending_id: str, answer: str) -> HitlPendingRecord | None:
@@ -598,14 +693,14 @@ class HitlPendingStore:
         return rows
 
     def _gc(self) -> None:
-        now = time.time()
+        now = self._now()
         stale_ids: list[str] = []
         for pending_id, record in self._records.items():
             age = now - record.created_at
             expired = self._record_expired(record, now=now)
             if record.status == "pending" and expired:
                 record.status = "expired"
-            if record.status != "pending" and age > self.ttl_seconds:
+            elif record.status != "pending" and age > self.ttl_seconds:
                 stale_ids.append(pending_id)
         for pending_id in stale_ids:
             del self._records[pending_id]

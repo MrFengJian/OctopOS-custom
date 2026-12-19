@@ -20,7 +20,7 @@
 ## 2. 前置条件
 
 - **PostgreSQL 控制面**：`OCTOP_HA=1` 时拒绝 SQLite（`open_database` 与启动/绑定路径均校验，明确报错）。`pyproject`/镜像需带 `psycopg`。默认与验证版本为 PostgreSQL 16（Helm 自带 `pgvector/pgvector:pg16`）；数据库需支持 `LISTEN/NOTIFY`、session/transaction advisory lock 与 `GENERATED ... AS IDENTITY`。**PgBouncer/RDS Proxy** 只能使用 session pooling，或按 §10 配置 `OCTOP_DATABASE_POOLING_MODE=transaction` + 直连 `OCTOP_DATABASE_DIRECT_URL`；缺少直连 URL 时启动/readiness 直接失败。
-- **生产 HA 数据库**：生产环境必须使用外部高可用 PostgreSQL（托管 PG 或自建流复制/PITR）；Helm 自带的单副本 `pgvector` StatefulSet 仅用于试用。`values.production.yaml` 设置 `production: true` 与 `postgresql.enabled: false`，chart 会拒绝生产 profile 继续使用自带数据库。
+- **生产 HA 数据库**：生产环境必须使用外部高可用 PostgreSQL（托管 PG 或自建流复制/PITR）；Helm 自带的单副本 `pgvector` StatefulSet 仅用于试用。`values.production.yaml` 设置 `production: true` 与 `postgresql.enabled: false`，chart 会拒绝生产 profile 继续使用自带数据库；同时 `production: true` 强制要求 `config.strictWorkspace=true`（拒绝节点本地 workspace）与 `backup.remoteEnabled=true`（共享远端备份目标），缺任一项 helm template 直接失败。
 - **滚动升级与版本**：不支持 N/N-1 任意破坏性共存；滚动升级期间允许旧副本在共享库已升级到新 schema 时继续服务，前提是该迁移只做 expand（加表/加列/回填，保持旧代码可读写）。删除列/改语义/重命名必须作为独立 contract 阶段并显式标记（见 §5、§11.6），或安排停机发布。
 - **可迁移 workspace backend**：专家工作区不得依赖本机盘或 Pod `emptyDir`；使用 PostgreSQL、S3/COS/OSS/OBS/TOS、OpenSandbox/CubeSandbox 或持久化 e2b_compat 等可迁移存储。`local_shell`、`filesystem`、`docker` 等节点本地 workspace 在 HA 下不可迁移。
   - 首个 HA 版本默认 `warn`：启动/readiness 成功但输出明确告警（`/api/health/ready` 响应附 `warnings`）；
@@ -57,7 +57,7 @@
 - **跨副本 WS 广播**：用户级帧经 `realtime_frames` 短时中转；PG `LISTEN/NOTIFY` 只携带行 id 唤醒，发布事务按全局 advisory lock 串行以保证 id 提交顺序，各副本读表后转发本地 `WebSocketHub`，监听不可用时 3s 轮询兜底，行 120s 过期清理。线程级流式帧仍为副本本地。
 - **Thread turn 单飞**：同一 thread 的聊天、Scheduled、Proactive 与外部事件 turn 通过 `job_claims` 行租约 `thread_turn:{thread_id}` 互斥（DB 时钟，90s TTL / 30s 续约，owner 为唯一 `instance:token`）；并发请求返回 busy，失租时取消本地流。HA 下同一 agent 还持有 `agent_turn:{agent_id}` 租约，串行化该专家跨 thread 的 workspace 写入。
 - **非 turn workspace 写租约**：HA 下启动 seeding、专家模板/团队模板初始化、技能包与内置技能/插件同步、dashboard 文件/头像/技能编辑、团队 manifest、checkpoint rewind/删除与发布快照导出，均与 turn 共用 `agent_turn:{agent_id}`（同一任务可重入）。冲突时用户写操作返回 409 `AGENT_BUSY`；后台启动 seeding/同步则跳过并记录日志，由持租约的活跃副本/下次启动完成；单机非 HA 模式为 no-op。
-- **HITL 等待态回收**：`hitl_pending` 带 `owner_instance_id` / `lease_until`；HA 每 15s 扫描 owner 失联或租约过期的卡片，标记 `interrupted` / `expired`、关闭对应 `cron_runs.waiting_approval` 并向用户推送 `hitl_pending_expired`；非 owner 副本处理审批返回冲突/过期提示。
+- **HITL 等待态回收**：`hitl_pending` 带 `owner_instance_id` / `lease_until`；HA 每 15s 扫描 owner 失联或租约过期的卡片，标记 `interrupted` / `expired`、关闭对应 `cron_runs.waiting_approval` 并向用户推送 `hitl_pending_expired`；非 owner 副本处理审批返回冲突/过期提示。卡片写入按数据库时钟计算租期，状态/答案更新使用针对可变字段的 CAS 条件写（不整行 upsert），并发审批或回收只有一个写者生效，失败副本重新读取权威状态；已批准的卡片不会被后续不同的审批结果覆盖（resume 流失败仍可清理为 `expired`）。
 - **技能包远端兼容**：非宿主 workspace 启动/变更技能包时将选中包复制到 `skills/<slug>/...`；宿主 backend 仍用 `skills_dir` 挂载。
 - **维护/排空模式**：`POST /api/admin/maintenance` 或 `{OCTOP_HOME}/.maintenance` 标记文件（Helm preStop 写入）让本副本 `/api/health/ready` 返回 503 `draining` 并拒绝新聊天 turn/审批恢复，便于滚动升级与维护前摘流量。
 - **Token 配额原子预扣**：用户 lifetime `token_quota` 在模型调用前通过 `usage_reservations` 原子预留（PG 按用户 advisory lock；`used` 读 `usage_user_totals` 累计表），活跃 turn/异步辅助调用每 30s 续期；流结束产生 usage 时把预留交给 `record_turn_usage` 与 `usage_log` 写入同事务结算；无 usage、失败或取消直接释放；崩溃/失联预留 600s 过期，另有每 60s 后台清理。实际 usage 可高于预留并按实际入账（硬预扣、软实际）。
@@ -322,7 +322,7 @@ octop backup secrets verify --home /data/.octop
 
 ### 12.1 指标与跨副本聚合
 
-- **导出端点**：`GET /api/admin/metrics/prometheus`（admin JWT）导出本副本 Prometheus 文本；`GET /api/admin/metrics` / `/metrics/instances` 返回 DB 聚合总量与各 live 副本快照（`instance_presence`/`instance_metrics`，`metric_counters` 每 10s 增量 flush）。指标标签仅 `instance_id`/`role`/`version`（HTTP 指标另有 method/route/status，租约/队列指标不暴露高基数用户/线程/专家标签）。
+- **导出端点**：`GET /api/admin/metrics/prometheus`（admin JWT 或只读 `OCTOP_METRICS_TOKEN` Bearer；Helm `metrics.tokenSecret` 从 Secret 注入）导出本副本 Prometheus 文本；`GET /api/admin/metrics` / `/metrics/instances` 返回 DB 聚合总量与各 live 副本快照（`instance_presence`/`instance_metrics`，`metric_counters` 每 10s 增量 flush）。指标标签仅 `instance_id`/`role`/`version`（HTTP 指标另有 method/route/status，租约/队列指标不暴露高基数用户/线程/专家标签；未匹配路由统一记为 `unmatched`）。
 - **核心指标族**：
   - HTTP：`octop_http_requests_total`、`octop_http_request_duration_seconds_{bucket,sum,count}`；
   - turn/LLM：`octop_turn_{success,failure}_total`、`octop_turn_duration_seconds`、`octop_llm_calls_total`、`octop_llm_retries_total`、`octop_stream_errors_total`；
@@ -333,4 +333,4 @@ octop backup secrets verify --home /data/.octop
   - 队列 gauge（DB 派生）：`octop_instances_live`、`octop_job_claims_live`、`octop_channels_{enabled,leased}`、`octop_cron_jobs_{enabled,leased}`、`octop_cron_runs_active`、`octop_light_app_tasks_{queued,running}`、`octop_light_app_schedules_enabled`、`octop_external_deliveries_active`。
 - **告警与 Runbook**：`deploy/monitoring/alerts.yml` 覆盖副本不可达、HTTP 5xx、turn/cron 错误、队列积压、schedule lease 丢失、租约续约失败/接管/丢失、runtime reconcile 失败、workspace probe 失败、quota 拒绝与 quota DB fail-closed、MiniApp 限流拒绝、backup/restore 错误、schema mismatch、readiness；每条规则对应 `deploy/monitoring/README.md` 的 Runbook 锚点，并有 `tests/unit/test_observability_closeout.py` 校验指标名与 Runbook 锚点存在。`deploy/monitoring/grafana-dashboard.json` 提供租约、reconcile、quota DB、连接池/队列面板。
 - **日志与 Trace**：`infra/log_context.py` 通过 ContextVar 传播 `trace_id`/`instance_id`/`agent_id`/`thread_id`，`_OctopLogFormatter` 输出上下文后缀并对 Bearer/query/header 凭据与常见 key 前缀脱敏；回归测试见 `tests/unit/test_log_context.py`。Langfuse 由 `GET/PUT /api/admin/observability` 配置，CLS/OTLP AgentObs 由 `GET/PUT /api/admin/observability/cls`（或 `OCTOP_AGENTOBS_*`/`CLS_*` 环境）配置，凭据只写不读、响应脱敏；详见 `docs/cli.md` 的 `octop cls` 与 `api/routers/observability.py`。
-- **演练验证**：双副本抓取各自 `/api/admin/metrics/prometheus` 确认 `instance_id` 可区分；强杀持有通道/cron 的副本后观察 `octop_*_lease_takeover_total`/`octop_*_lease_lost_total`、`octop_cron_runs_active`/`octop_light_app_tasks_queued` 与 `OctopLeaseTakeovers`/`OctopNotReady` 告警；`deploy/docker/ha-drill.sh` 覆盖 ready 不中断与租约接管。Prometheus 抓取配置示例见 `deploy/monitoring/prometheus.yml`（Bearer token 文件；生产用 ingress 认证 + NetworkPolicy 限制 `/api/admin/metrics/*` 仅监控网段访问）。
+- **演练验证**：双副本抓取各自 `/api/admin/metrics/prometheus` 确认 `instance_id` 可区分；强杀持有通道/cron 的副本后观察 `octop_*_lease_takeover_total`/`octop_*_lease_lost_total`、`octop_cron_runs_active`/`octop_light_app_tasks_queued` 与 `OctopLeaseTakeovers`/`OctopNotReady` 告警；`deploy/docker/ha-drill.sh` 覆盖 ready 不中断与租约接管。Prometheus 抓取配置示例见 `deploy/monitoring/prometheus.yml`（Kubernetes Pod 发现逐副本抓取 + `OCTOP_METRICS_TOKEN` 只读凭证文件，不要使用 24h 过期的 admin JWT；非 Kubernetes 环境请逐副本列 static targets；生产用 ingress 认证 + NetworkPolicy 限制 `/api/admin/metrics/*` 仅监控网段访问）。

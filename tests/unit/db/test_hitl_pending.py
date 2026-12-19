@@ -84,3 +84,58 @@ def test_same_slot_replaces_the_previous_card(tmp_path: Path) -> None:
     pending = second.list_pending_for_session("wecom:1", agent_id="host")
     assert [row.pending_id for row in pending] == [replacement.pending_id]
     pool.close()
+
+
+def test_resolution_is_first_writer_wins_and_uses_db_clock(tmp_path: Path) -> None:
+    pool = SqlitePool(tmp_path / "octop.db")
+    run_migrations(pool)
+    repo = HitlPendingRepo(pool)
+    first = HitlPendingStore(repo=repo, instance_id="replica-a")
+    second = HitlPendingStore(repo=repo, instance_id="replica-b")
+
+    record = _register(first)
+    row = repo.get(record.pending_id)
+    assert row is not None
+    now = repo.now_unix()
+    assert abs((row.lease_until or 0) - (now + int(first.ttl_seconds))) <= 2
+
+    first.mark_resolved(record.pending_id, "approved")
+    second.mark_resolved(record.pending_id, "rejected")
+    final = repo.get(record.pending_id)
+    assert final is not None and final.status == "approved"
+    assert first.get(record.pending_id).status == "approved"  # type: ignore[union-attr]
+
+    # Stale compare-and-swap cannot overwrite the winning terminal status.
+    assert (
+        repo.update_fields(
+            record.pending_id,
+            values={"status": "rejected"},
+            expected={"status": "pending"},
+        )
+        is False
+    )
+    pool.close()
+
+
+def test_ask_answer_update_uses_compare_and_swap(tmp_path: Path) -> None:
+    pool = SqlitePool(tmp_path / "octop.db")
+    run_migrations(pool)
+    repo = HitlPendingRepo(pool)
+    store = HitlPendingStore(repo=repo, instance_id="replica-a")
+
+    record = _register(store)
+    updated = store.append_ask_answer(record.pending_id, "A")
+    assert updated is not None
+    assert updated.ask_question_index == 1
+    assert repo.get(record.pending_id).ask_answers == ["A"]  # type: ignore[union-attr]
+
+    assert (
+        repo.update_fields(
+            record.pending_id,
+            values={"ask_answers": ["B"], "ask_question_index": 1},
+            expected={"status": "pending", "ask_question_index": 0, "ask_answers": []},
+        )
+        is False
+    )
+    assert repo.get(record.pending_id).ask_answers == ["A"]  # type: ignore[union-attr]
+    pool.close()
