@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from octop.i18n import tr
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key, scrubbed_environ
+from octop.infra.connectors.cli_keys import resolve_cli_config_key
+from octop.infra.connectors.cli_state import commit_cli_state, materialize_cli_state
+from octop.infra.connectors.gateway.cli_dirs import scrubbed_environ
 from octop.infra.connectors.gateway.cli_runner import resolve_binary, run_cli
 from octop.infra.utils.paths import PathLayout
 
@@ -181,13 +183,68 @@ def list_tools() -> list[dict[str, Any]]:
     return tools
 
 
+def _workspace_name(key: str) -> str:
+    return "octop-" + hashlib.sha256(f"{_KIND}:{key}".encode()).hexdigest()[:24]
+
+
+def _copy_legacy_tree(src: Path, dst: Path) -> None:
+    if not src.is_dir():
+        return
+    for entry in src.rglob("*"):
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            target = dst / entry.relative_to(src)
+            if target.exists():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry, target)
+        except OSError:
+            continue
+
+
+def _migrate_legacy_workspace(config_dir: Path, new_workspace: str) -> None:
+    """Copy pre-isolation state from the host home into this instance tree.
+
+    Before HOME isolation, CLI 1.0.18 kept its native workspace and file
+    keychain under the process user's home keyed by the old absolute-path
+    workspace name. Best-effort copy preserves existing logins on upgrade.
+    """
+    legacy_workspace = "octop-" + hashlib.sha256(str(config_dir).encode()).hexdigest()[:24]
+    if legacy_workspace == new_workspace:
+        return
+    legacy_home = Path.home()
+    isolated_home = config_dir / "home"
+    _copy_legacy_tree(
+        legacy_home / ".agently-cli" / "agents" / legacy_workspace,
+        isolated_home / ".agently-cli" / "agents" / new_workspace,
+    )
+    _copy_legacy_tree(
+        legacy_home / ".local" / "share" / ".agently-cli" / "agents" / legacy_workspace,
+        isolated_home / ".local" / "share" / ".agently-cli" / "agents" / new_workspace,
+    )
+
+
 def prepare_env(creds: dict[str, Any]) -> dict[str, str]:
     key = resolve_cli_config_key(creds)
     config_dir = PathLayout.from_env().connector_cli_instance_dir(_KIND, key).resolve()
+    workspace = _workspace_name(key)
+    _migrate_legacy_workspace(config_dir, workspace)
+    materialize_cli_state(creds, config_dir)
+    home_dir = config_dir / "home"
+    home_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = scrubbed_environ("AGENTLY_")
-    # CLI 1.0.18 forces workspace=default when CONFIG_DIR is set, while keychain
-    # ignores that directory. Native workspaces isolate both config and keychain.
-    env["AGENTLY_WORKSPACE"] = "octop-" + hashlib.sha256(str(config_dir).encode()).hexdigest()[:24]
+    # CLI 1.0.18 ignores CONFIG_DIR for its native workspace and keeps the
+    # file keychain under the user's home. Point HOME at the instance tree so
+    # both the workspace config and keychain are captured by the shared state.
+    env["HOME"] = str(home_dir)
+    if os.name == "nt":
+        env["USERPROFILE"] = str(home_dir)
+        drive, tail = os.path.splitdrive(str(home_dir))
+        if drive:
+            env["HOMEDRIVE"] = drive
+            env["HOMEPATH"] = tail
+    env["AGENTLY_WORKSPACE"] = workspace
     return env
 
 
@@ -226,7 +283,10 @@ def read_auth_status(creds: dict[str, Any]) -> dict[str, Any]:
 
 
 def probe_credentials(creds: dict[str, Any]) -> None:
-    data = read_auth_status(creds)
+    try:
+        data = read_auth_status(creds)
+    finally:
+        commit_cli_state(creds)
     if not data["logged_in"] or data.get("token_status") == "expired":
         raise ValueError(tr("connector.agently.login_required", str(creds.get("_locale") or "en")))
 
@@ -405,47 +465,50 @@ def _write(
 
 def call_tool(creds: dict[str, Any], name: str, args: dict[str, Any]) -> str:
     _validate(name, args)
-    root = (
-        PathLayout.from_env().ensure_connector_cli_instance_dir(
-            _KIND, resolve_cli_config_key(creds)
+    try:
+        root = (
+            PathLayout.from_env().ensure_connector_cli_instance_dir(
+                _KIND, resolve_cli_config_key(creds)
+            )
+            / "attachments"
         )
-        / "attachments"
-    )
-    root.mkdir(exist_ok=True)
-    if name == "agently_upload":
-        payload = _upload(creds, args, root)
-    elif name == "agently_download":
-        payload = _download(creds, args, root)
-    else:
-        command = list(_COMMANDS[name][0])
-        for key, value in args.items():
-            if key == "confirmation_token":
-                continue
-            flag = key.replace("_", "-")
-            if key == "attachments":
-                handles = value.splitlines()
-                if len(handles) > 50:
-                    raise ValueError(tr("connector.agently.invalid_attachment"))
-                for handle in handles:
-                    file = _attachment_file(root, handle)
-                    command.append(f"--attachment=./{file.relative_to(root).as_posix()}")
-            elif key in {"to", "cc", "bcc"} and name in _WRITES:
-                recipients = [item.strip() for item in value.split(",")]
-                if not all(recipients):
-                    raise ValueError(tr("connector.agently.invalid_arguments"))
-                command.extend(f"--{flag}={item}" for item in recipients)
-            elif isinstance(value, bool):
-                if value:
-                    command.append(f"--{flag}")
-            else:
-                command.append(f"--{flag}={value}")
-        payload = (
-            _write(creds, name, args, command, root)
-            if name in _WRITES
-            else _run(creds, command, cwd=root)
+        root.mkdir(exist_ok=True)
+        if name == "agently_upload":
+            payload = _upload(creds, args, root)
+        elif name == "agently_download":
+            payload = _download(creds, args, root)
+        else:
+            command = list(_COMMANDS[name][0])
+            for key, value in args.items():
+                if key == "confirmation_token":
+                    continue
+                flag = key.replace("_", "-")
+                if key == "attachments":
+                    handles = value.splitlines()
+                    if len(handles) > 50:
+                        raise ValueError(tr("connector.agently.invalid_attachment"))
+                    for handle in handles:
+                        file = _attachment_file(root, handle)
+                        command.append(f"--attachment=./{file.relative_to(root).as_posix()}")
+                elif key in {"to", "cc", "bcc"} and name in _WRITES:
+                    recipients = [item.strip() for item in value.split(",")]
+                    if not all(recipients):
+                        raise ValueError(tr("connector.agently.invalid_arguments"))
+                    command.extend(f"--{flag}={item}" for item in recipients)
+                elif isinstance(value, bool):
+                    if value:
+                        command.append(f"--{flag}")
+                else:
+                    command.append(f"--{flag}={value}")
+            payload = (
+                _write(creds, name, args, command, root)
+                if name in _WRITES
+                else _run(creds, command, cwd=root)
+            )
+        # Keep the raw response (including security warnings and confirmation summaries)
+        # inside an explicitly untrusted data envelope.
+        return json.dumps(
+            {"notice": tr("connector.agently.untrusted"), "result": payload}, ensure_ascii=False
         )
-    # Keep the raw response (including security warnings and confirmation summaries)
-    # inside an explicitly untrusted data envelope.
-    return json.dumps(
-        {"notice": tr("connector.agently.untrusted"), "result": payload}, ensure_ascii=False
-    )
+    finally:
+        commit_cli_state(creds)

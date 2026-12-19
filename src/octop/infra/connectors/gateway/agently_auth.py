@@ -17,8 +17,9 @@ from urllib.parse import parse_qs, urlsplit
 from weakref import WeakValueDictionary
 
 from octop.i18n import tr
+from octop.infra.connectors.cli_keys import resolve_cli_config_key
+from octop.infra.connectors.cli_state import commit_cli_state, materialize_cli_state
 from octop.infra.connectors.gateway.adapters import agently_cli, dingtalk_cli
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key
 from octop.infra.connectors.gateway.cli_runner import resolve_binary
 from octop.infra.utils.paths import PathLayout
 from octop.infra.utils.posix_compat import killpg, sigkill
@@ -228,6 +229,7 @@ def _read_verification_url(line: str, session: _Login, hosts: tuple[str, ...]) -
 
 async def _login(spec: _Spec, creds: dict[str, Any], session: _Login) -> None:
     process: asyncio.subprocess.Process | None = None
+    await asyncio.to_thread(materialize_cli_state, creds)
     try:
         async with asyncio.timeout(_LOGIN_TIMEOUT):
             process = await _spawn(spec, creds, spec.login)
@@ -250,6 +252,7 @@ async def _login(spec: _Spec, creds: dict[str, Any], session: _Login) -> None:
     finally:
         if process is not None:
             await stop_process(process)
+        commit_cli_state(creds)
         session.ready.set()
 
 
@@ -301,21 +304,27 @@ async def authorize(
             return result(session.status, session=session)
         if action in {"logout", "refresh"}:
             await _cancel(key)
+        await asyncio.to_thread(materialize_cli_state, creds)
         try:
-            if action == "logout":
-                await _command(spec, creds, spec.logout)
-            if action == "refresh" and spec.refresh is not None:
-                await _command(spec, creds, spec.refresh)
-            status = await _status(spec, creds)
-            if action == "refresh" and status != "authorized":
-                raise ValueError("cli refresh did not authorize")
-            if action == "logout" and status != "idle":
-                raise ValueError("cli logout did not clear authorization")
-            return result(status, error_key="login_expired" if status == "expired" else None)
-        except FileNotFoundError:
-            if disconnect:
-                return result("idle")
-            return result("error", error_key="cli_missing")
-        except Exception:
-            error_key = f"{action}_failed" if action in {"logout", "refresh"} else "login_failed"
-            return result("error", error_key=error_key)
+            try:
+                if action == "logout":
+                    await _command(spec, creds, spec.logout)
+                if action == "refresh" and spec.refresh is not None:
+                    await _command(spec, creds, spec.refresh)
+                status = await _status(spec, creds)
+                if action == "refresh" and status != "authorized":
+                    raise ValueError("cli refresh did not authorize")
+                if action == "logout" and status != "idle":
+                    raise ValueError("cli logout did not clear authorization")
+                return result(status, error_key="login_expired" if status == "expired" else None)
+            except FileNotFoundError:
+                if disconnect:
+                    return result("idle")
+                return result("error", error_key="cli_missing")
+            except Exception:
+                error_key = (
+                    f"{action}_failed" if action in {"logout", "refresh"} else "login_failed"
+                )
+                return result("error", error_key=error_key)
+        finally:
+            await asyncio.to_thread(commit_cli_state, creds)

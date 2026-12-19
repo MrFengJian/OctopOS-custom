@@ -19,8 +19,11 @@ OAuth 凭据由官方 CLI 管理；Octop 不向 Dashboard 或模型返回访问�
 删除实例会注销 CLI 凭据并清理 Octop 内的暂存附件。
 
 CLI 1.0.18 设置 `AGENTLY_CLI_CONFIG_DIR` 后会强制使用 `default` workspace，
-而 keychain 不跟随该目录。本连接器清除继承的 `AGENTLY_*` 变量，只设置由实例
-路径哈希生成的唯一 `AGENTLY_WORKSPACE`，不使用 `AGENTLY_CLI_CONFIG_DIR`。
+而 keychain 不跟随该目录。本连接器清除继承的 `AGENTLY_*` 变量，按实例键生成唯一
+`AGENTLY_WORKSPACE`，不使用 `AGENTLY_CLI_CONFIG_DIR`，并把子进程 `HOME` 指向
+`connector-cli/agently-cli/<key>/home`，使原生 workspace 配置与文件 keychain 都落在
+实例目录内。登录态会加密写入控制面的 `connector_cli_state`，故障切换后其他副本可
+恢复；升级时会尽力从旧版本的宿主 `HOME` 迁移本机登录态。
 
 ## 工具与确认
 

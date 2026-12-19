@@ -342,7 +342,7 @@ def test_agent_workspace_backend_guard_respects_strict_mode(
     assert "local_shell" in exc.value.message
 
 
-def test_ha_checker_warns_about_node_local_feishu_and_cli_connector_state(
+def test_ha_checker_warns_about_node_local_feishu_cache_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from octop.infra.ha import HAConfigChecker
@@ -373,4 +373,4 @@ def test_ha_checker_warns_about_node_local_feishu_and_cli_connector_state(
     report = checker.validate(probe=False, strict=True)
     joined = " ".join(report.warnings)
     assert "feishu-dedup.sqlite" in joined
-    assert "connector-cli" in joined
+    assert "connector-cli" not in joined

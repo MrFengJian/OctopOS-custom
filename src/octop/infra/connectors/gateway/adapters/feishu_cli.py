@@ -6,7 +6,8 @@ import json
 import shlex
 from typing import Any
 
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key
+from octop.infra.connectors.cli_keys import resolve_cli_config_key
+from octop.infra.connectors.cli_state import commit_cli_state, materialize_cli_state
 from octop.infra.connectors.gateway.cli_runner import resolve_binary, run_cli
 from octop.infra.connectors.gateway.feishu_creds import prepare_feishu_cli_env
 from octop.infra.utils.paths import PathLayout
@@ -117,37 +118,40 @@ def list_tools() -> list[dict[str, Any]]:
 def call_tool(creds: dict[str, Any], name: str, args: dict[str, Any]) -> str:
     binary = resolve_binary("lark-cli")
     try:
-        if name == "help":
-            env = _prepare_env(creds)
-            category = str(args.get("category") or "").strip()
-            domain = _DOMAIN_BY_TOOL.get(category)
+        try:
+            if name == "help":
+                env = _prepare_env(creds)
+                category = str(args.get("category") or "").strip()
+                domain = _DOMAIN_BY_TOOL.get(category)
+                if domain is None:
+                    raise ValueError("category must be one of: doc, base, calendar, im")
+                return run_cli([binary, domain, "--help"], env=env)
+            domain = _DOMAIN_BY_TOOL.get(name)
             if domain is None:
-                raise ValueError("category must be one of: doc, base, calendar, im")
-            return run_cli([binary, domain, "--help"], env=env)
-        domain = _DOMAIN_BY_TOOL.get(name)
-        if domain is None:
-            raise ValueError(f"unknown Feishu CLI tool: {name}")
-        method = str(args.get("method") or "").strip()
-        if not method:
-            raise ValueError("method is required")
-        tokens = shlex.split(method)
-        if not tokens:
-            raise ValueError("method is required")
-        identity = _resolve_identity(domain, tokens[0], creds)
-        if (domain, tokens[0]) in _USER_ONLY_SHORTCUTS and str(
-            creds.get("default_as") or ""
-        ).strip().lower() != "user":
-            # Octop has not recorded a completed user OAuth yet.
-            raise ValueError(_USER_AUTH_REQUIRED_MSG)
-        env = _prepare_env(creds, prefer_identity=identity)
-        if (domain, tokens[0]) in _USER_ONLY_SHORTCUTS and not _has_user_scope(
-            binary, env, "search:docs:read"
-        ):
-            raise ValueError(_MISSING_SEARCH_SCOPE_MSG)
-        raw_args = args.get("args")
-        payload: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
-        argv = _build_argv(binary, domain, method, payload, identity=identity)
-        return run_cli(argv, env=env)
+                raise ValueError(f"unknown Feishu CLI tool: {name}")
+            method = str(args.get("method") or "").strip()
+            if not method:
+                raise ValueError("method is required")
+            tokens = shlex.split(method)
+            if not tokens:
+                raise ValueError("method is required")
+            identity = _resolve_identity(domain, tokens[0], creds)
+            if (domain, tokens[0]) in _USER_ONLY_SHORTCUTS and str(
+                creds.get("default_as") or ""
+            ).strip().lower() != "user":
+                # Octop has not recorded a completed user OAuth yet.
+                raise ValueError(_USER_AUTH_REQUIRED_MSG)
+            env = _prepare_env(creds, prefer_identity=identity)
+            if (domain, tokens[0]) in _USER_ONLY_SHORTCUTS and not _has_user_scope(
+                binary, env, "search:docs:read"
+            ):
+                raise ValueError(_MISSING_SEARCH_SCOPE_MSG)
+            raw_args = args.get("args")
+            payload: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+            argv = _build_argv(binary, domain, method, payload, identity=identity)
+            return run_cli(argv, env=env)
+        finally:
+            commit_cli_state(creds)
     except ValueError as exc:
         raise ValueError(_humanize_cli_error(str(exc))) from exc
 
@@ -240,6 +244,7 @@ def _prepare_env(
     if default_as != "user":
         default_as = "bot"
     config_dir = PathLayout.from_env().ensure_connector_cli_instance_dir(_KIND, instance_key)
+    materialize_cli_state(creds, config_dir)
     _binary, env = prepare_feishu_cli_env(
         config_dir,
         app_id=app_id,
@@ -251,8 +256,11 @@ def _prepare_env(
 
 def probe_credentials(creds: dict[str, Any]) -> None:
     binary = resolve_binary("lark-cli")
-    env = _prepare_env(creds)
-    out = run_cli([binary, "auth", "status", "--json"], env=env, timeout_s=60.0)
+    try:
+        env = _prepare_env(creds)
+        out = run_cli([binary, "auth", "status", "--json"], env=env, timeout_s=60.0)
+    finally:
+        commit_cli_state(creds)
     try:
         payload = json.loads(out) if out.lstrip().startswith("{") else {}
     except json.JSONDecodeError:

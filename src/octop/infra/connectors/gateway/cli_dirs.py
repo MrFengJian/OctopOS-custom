@@ -7,9 +7,15 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from octop.infra.connectors.cli_keys import (
+    CLI_KINDS as CLI_KINDS,
+)
+from octop.infra.connectors.cli_keys import (
+    resolve_cli_config_key as resolve_cli_config_key,
+)
 from octop.infra.utils.paths import PathLayout
 
-_CLI_KINDS = frozenset({"feishu-cli", "wecom-cli", "agently-cli", "dingtalk-cli"})
+_CLI_KINDS = CLI_KINDS
 
 
 def scrubbed_environ(*prefixes: str) -> dict[str, str]:
@@ -42,19 +48,6 @@ def ensure_instance_keychain_dir(config_dir: Path) -> Path:
     out = (Path(config_dir) / "keychain").resolve()
     out.mkdir(parents=True, exist_ok=True)
     return out
-
-
-def resolve_cli_config_key(creds: dict[str, Any]) -> str:
-    """Return the CONFIG_DIR key for a connector CLI instance.
-
-    Prefer ``cli_config_key``, then ``instance_id``. Never fall back to
-    ``app_id`` / ``bot_id`` — those collide across users sharing one app/bot.
-    """
-    for field in ("cli_config_key", "instance_id"):
-        val = str(creds.get(field) or "").strip()
-        if val:
-            return val
-    raise ValueError("cli_config_key or instance_id is required for connector CLI isolation")
 
 
 def cleanup_keys_for_creds(kind: str, creds: dict[str, Any]) -> set[str]:

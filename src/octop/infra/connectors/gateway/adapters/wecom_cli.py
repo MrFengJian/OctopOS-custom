@@ -7,7 +7,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key, scrubbed_environ
+from octop.infra.connectors.cli_keys import resolve_cli_config_key
+from octop.infra.connectors.cli_state import commit_cli_state, materialize_cli_state
+from octop.infra.connectors.gateway.cli_dirs import scrubbed_environ
 from octop.infra.connectors.gateway.cli_runner import resolve_binary, run_cli
 from octop.infra.connectors.gateway.wecom_creds import (
     materialize_wecom_bot_config,
@@ -113,39 +115,47 @@ def list_tools() -> list[dict[str, Any]]:
 
 def call_tool(creds: dict[str, Any], name: str, args: dict[str, Any]) -> str:
     try:
-        binary = resolve_binary("wecom-cli")
-        env = _prepare_env(creds)
-        if name == "help":
-            category = str(args.get("category") or "").strip()
-            if category not in _CATEGORIES:
-                raise ValueError("category must be one of: doc, schedule, msg")
-            return run_cli([binary, category, "--help"], env=env)
-        if name in _CATEGORIES:
-            method = str(args.get("method") or "").strip()
-            if not method:
-                raise ValueError("method is required")
-            payload = args.get("args") if isinstance(args.get("args"), dict) else {}
-            return run_cli(
-                [binary, name, method, json.dumps(payload, ensure_ascii=False)],
-                env=env,
-            )
-        raise ValueError(f"unknown WeCom CLI tool: {name}")
+        try:
+            binary = resolve_binary("wecom-cli")
+            env = _prepare_env(creds)
+            if name == "help":
+                category = str(args.get("category") or "").strip()
+                if category not in _CATEGORIES:
+                    raise ValueError("category must be one of: doc, schedule, msg")
+                return run_cli([binary, category, "--help"], env=env)
+            if name in _CATEGORIES:
+                method = str(args.get("method") or "").strip()
+                if not method:
+                    raise ValueError("method is required")
+                payload = args.get("args") if isinstance(args.get("args"), dict) else {}
+                return run_cli(
+                    [binary, name, method, json.dumps(payload, ensure_ascii=False)],
+                    env=env,
+                )
+            raise ValueError(f"unknown WeCom CLI tool: {name}")
+        finally:
+            commit_cli_state(creds)
     except ValueError as exc:
         raise ValueError(_humanize_cli_error(str(exc))) from exc
 
 
 def probe_credentials(creds: dict[str, Any]) -> None:
     try:
-        binary = resolve_binary("wecom-cli")
-        env = _prepare_env(creds)
-        config_dir = Path(env["WECOM_CLI_CONFIG_DIR"])
-        if not (config_dir / "mcp_config.enc").is_file():
-            raise ValueError(_BAD_CREDS_MSG)
-        if read_mcp_items_count(config_dir) <= 0:
-            raise ValueError("企业微信 MCP 配置为空，请确认机器人已开通 CLI 能力并核对 Bot 凭证。")
-        out = run_cli([binary, "doc", "--help"], env=env, timeout_s=60.0)
-        if "未找到 MCP" in out or "请先运行" in out:
-            raise ValueError(_BAD_CREDS_MSG)
+        try:
+            binary = resolve_binary("wecom-cli")
+            env = _prepare_env(creds)
+            config_dir = Path(env["WECOM_CLI_CONFIG_DIR"])
+            if not (config_dir / "mcp_config.enc").is_file():
+                raise ValueError(_BAD_CREDS_MSG)
+            if read_mcp_items_count(config_dir) <= 0:
+                raise ValueError(
+                    "企业微信 MCP 配置为空，请确认机器人已开通 CLI 能力并核对 Bot 凭证。"
+                )
+            out = run_cli([binary, "doc", "--help"], env=env, timeout_s=60.0)
+            if "未找到 MCP" in out or "请先运行" in out:
+                raise ValueError(_BAD_CREDS_MSG)
+        finally:
+            commit_cli_state(creds)
     except ValueError as exc:
         raise ValueError(_humanize_cli_error(str(exc))) from exc
 
@@ -157,6 +167,7 @@ def _prepare_env(creds: dict[str, Any]) -> dict[str, str]:
         raise ValueError("WeCom bot_id and bot_secret are required")
     instance_key = resolve_cli_config_key(creds)
     config_dir = PathLayout.from_env().ensure_connector_cli_instance_dir(_KIND, instance_key)
+    materialize_cli_state(creds, config_dir)
     materialize_wecom_bot_config(config_dir, bot_id=bot_id, bot_secret=bot_secret)
     # Bot id/secret live in this instance's config dir. Any WECOM_CLI_* value
     # inherited from the process (access token, config dir, future names)

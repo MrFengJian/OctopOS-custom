@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key
+from octop.infra.connectors.cli_keys import resolve_cli_config_key
+from octop.infra.connectors.cli_state import commit_cli_state, materialize_cli_state
 from octop.infra.connectors.gateway.cli_runner import run_cli
 from octop.infra.connectors.gateway.feishu_creds import prepare_feishu_cli_env
 from octop.infra.utils.paths import PathLayout
@@ -123,6 +124,7 @@ def read_auth_status(*, binary: str, env: dict[str, str]) -> dict[str, Any]:
 
 def live_user_auth_preview(creds: dict[str, Any]) -> dict[str, Any]:
     """Best-effort live status for dashboard preview (never raises)."""
+    config_dir: Path | None = None
     try:
         app_id = str(creds.get("app_id") or "").strip()
         app_secret = str(creds.get("app_secret") or "").strip()
@@ -130,6 +132,7 @@ def live_user_auth_preview(creds: dict[str, Any]) -> dict[str, Any]:
             return {"user_auth_valid": False, "user_auth_needs_reauth": True}
         cli_key = resolve_cli_config_key(creds)
         config_dir = PathLayout.from_env().ensure_connector_cli_instance_dir("feishu-cli", cli_key)
+        materialize_cli_state(creds, config_dir)
         binary, env = prepare_feishu_cli_env(
             config_dir, app_id=app_id, app_secret=app_secret, default_as="user"
         )
@@ -165,6 +168,9 @@ def live_user_auth_preview(creds: dict[str, Any]) -> dict[str, Any]:
             "user_auth_valid": False,
             "user_auth_needs_reauth": True,
         }
+    finally:
+        if config_dir is not None:
+            commit_cli_state(creds, config_dir)
 
 
 def _auth_has_scope(*, binary: str, env: dict[str, str], scope: str) -> bool:

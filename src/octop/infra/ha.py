@@ -498,27 +498,6 @@ class HAConfigChecker:
                         + ", ".join(sorted(feishu_ids))
                         + " use node-local feishu-dedup.sqlite; failover may duplicate messages"
                     )
-        connector_repo = _service_repo(self._services, "connector_repo")
-        if connector_repo is not None:
-            try:
-                connectors = list(connector_repo.list_all())
-            except Exception:
-                connectors = []
-            local_cli = sorted(
-                {
-                    str(getattr(row, "instance_id", "") or "")
-                    for row in connectors
-                    if str(getattr(row, "kind", "") or "")
-                    in {"feishu-cli", "wecom-cli", "dingtalk-cli", "agently-cli"}
-                }
-            )
-            if local_cli:
-                warnings.append(
-                    "connector-cli instance(s) "
-                    + ", ".join(local_cli)
-                    + " keep login state under node-local connector-cli/; "
-                    "re-login is required after failover"
-                )
         return warnings
 
     def _peer_config_warnings(self) -> list[str]:

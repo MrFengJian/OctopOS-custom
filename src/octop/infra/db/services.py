@@ -42,6 +42,7 @@ from octop.infra.db.repos.channel_identities import (
 )
 from octop.infra.db.repos.channel_link_codes import ChannelLinkCodeRepo
 from octop.infra.db.repos.channels import ChannelRepo
+from octop.infra.db.repos.connector_cli_state import ConnectorCliStateRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.control_files import ControlFileRepo
 from octop.infra.db.repos.cron import CronJobRepo
@@ -122,6 +123,7 @@ class RepoBundle:
     storage_backend_repo: SealedBackendRepo
     bridge_connection_repo: BridgeConnectionRepo
     connector_repo: ConnectorRepo
+    connector_cli_state_repo: ConnectorCliStateRepo
     skill_package_repo: SkillPackageRepo
     published_expert_repo: PublishedExpertRepo
     knowledge_repo: KnowledgeRepo
@@ -205,6 +207,7 @@ class RepoBundle:
             storage_backend_repo=SealedBackendRepo(BackendRepo(db), secret_repo),
             bridge_connection_repo=BridgeConnectionRepo(db),
             connector_repo=ConnectorRepo(db),
+            connector_cli_state_repo=ConnectorCliStateRepo(db),
             skill_package_repo=SkillPackageRepo(db),
             published_expert_repo=PublishedExpertRepo(db),
             knowledge_repo=KnowledgeRepo(db),
@@ -366,6 +369,10 @@ class SharedServices:
     @property
     def connector_repo(self) -> ConnectorRepo:
         return self.repos.connector_repo
+
+    @property
+    def connector_cli_state_repo(self) -> ConnectorCliStateRepo:
+        return self.repos.connector_cli_state_repo
 
     @property
     def skill_package_repo(self) -> SkillPackageRepo:

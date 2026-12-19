@@ -28,6 +28,7 @@ from octop.infra.connectors.catalog import (
     get_catalog_entry,
     list_catalog,
 )
+from octop.infra.connectors.cli_keys import CLI_KINDS
 from octop.infra.connectors.custom_mcp import (
     CUSTOM_MCP_AVATAR_KIND,
     CUSTOM_MCP_KIND,
@@ -1341,6 +1342,11 @@ async def delete_instance(
         GroupAccess(server.services.repos).clear(RESOURCE_CONNECTOR, instance_id)
     if cli_creds is not None:
         cleanup_creds_cli_dirs(inst.kind, cli_creds)
+    _connector_service(server).cleanup_cli_state(
+        inst.kind,
+        cli_creds,
+        instance_id=instance_id,
+    )
     _schedule_connector_reload(
         server,
         user_id,
@@ -1412,7 +1418,6 @@ async def test_credentials(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Validate credentials before creating an instance (no persistence)."""
-    del user
     entry = get_catalog_entry(body.kind)
     if entry is None:
         raise OctopError(ErrorCode.CONNECTOR_KIND_UNSUPPORTED, f"unknown kind {body.kind!r}")
@@ -1430,6 +1435,15 @@ async def test_credentials(
             str(exc),
             details={"reason": str(exc)},
         ) from exc
+    if body.kind in CLI_KINDS:
+        raw_key = str(body.credentials.get("cli_config_key") or "").strip()
+        if raw_key:
+            _connector_service(server).bind_cli_state(
+                cred_payload,
+                body.kind,
+                owner_user_id=user.id,
+                cli_config_key=raw_key,
+            )
     if body.kind in _LOCALIZED_PROBE_KINDS:
         cred_payload["_locale"] = resolve_request_locale(request)
     try:
@@ -1499,7 +1513,6 @@ async def feishu_cli_user_auth_start(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Begin OAuth device-code login (no local HTTPS callback required)."""
-    del user
     svc = _connector_service(server)
     try:
         return await svc.start_feishu_user_auth(
@@ -1507,6 +1520,7 @@ async def feishu_cli_user_auth_start(
             app_secret=body.app_secret,
             cli_config_key=body.cli_config_key,
             domains=body.domains,
+            owner_user_id=user.id,
         )
     except ValueError as exc:
         raise OctopError(
@@ -1526,7 +1540,6 @@ async def feishu_cli_user_auth_complete(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Finish device-code login and switch default identity to user."""
-    del user
     svc = _connector_service(server)
     try:
         return await svc.complete_feishu_user_auth(
@@ -1534,6 +1547,7 @@ async def feishu_cli_user_auth_complete(
             app_secret=body.app_secret,
             device_code=body.device_code,
             cli_config_key=body.cli_config_key or "",
+            owner_user_id=user.id,
         )
     except ValueError as exc:
         raise OctopError(

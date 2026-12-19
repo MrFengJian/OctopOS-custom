@@ -26,6 +26,12 @@ from octop.infra.connectors.catalog import (
     is_inprocess_gateway,
     uses_internal_http_mcp,
 )
+from octop.infra.connectors.cli_keys import CLI_KINDS, resolve_cli_config_key
+from octop.infra.connectors.cli_state import (
+    CliStateBinding,
+    attach_cli_state,
+    make_cli_state_store,
+)
 from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentials
 from octop.infra.connectors.custom_mcp import (
     CUSTOM_MCP_DISPLAY_NAME,
@@ -53,7 +59,7 @@ from octop.infra.connectors.custom_mcp import (
 )
 from octop.infra.connectors.default_open import merge_mcp_servers_with_defaults, read_default_open
 from octop.infra.connectors.gateway import agently_auth
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key
+from octop.infra.connectors.gateway.cli_dirs import cleanup_keys_for_creds
 from octop.infra.connectors.gateway.feishu_user_auth import (
     complete_user_device_login,
     start_user_device_login,
@@ -111,6 +117,10 @@ class ConnectorService:
         self._settings_repo = settings_repo
         self._config = config
         self._instance_id = uuid.uuid4().hex
+        self._cli_state = make_cli_state_store(
+            db=getattr(repo, "db", None),
+            secret_repo=secret_repo,
+        )
 
     def list_user_instances(
         self,
@@ -130,7 +140,55 @@ class ConnectorService:
         row = self._repo.get(instance_id)
         if row is None or not row.credential_blob:
             return {}
-        return decrypt_credentials(self._secret_repo, row.credential_blob)
+        creds = decrypt_credentials(self._secret_repo, row.credential_blob)
+        if creds and row.kind in CLI_KINDS:
+            self.bind_cli_state(
+                creds,
+                row.kind,
+                instance_id=row.instance_id,
+                owner_user_id=row.user_id,
+            )
+        return creds
+
+    def bind_cli_state(
+        self,
+        creds: dict[str, Any],
+        kind: str,
+        *,
+        instance_id: str | None = None,
+        owner_user_id: int | None = None,
+        cli_config_key: str | None = None,
+    ) -> CliStateBinding | None:
+        """Attach a shared-state sync handle to decrypted credentials in memory."""
+        return attach_cli_state(
+            creds,
+            kind=kind,
+            store=self._cli_state,
+            instance_id=instance_id,
+            owner_user_id=owner_user_id,
+            cli_config_key=cli_config_key,
+        )
+
+    def cleanup_cli_state(
+        self,
+        kind: str,
+        creds: dict[str, Any] | None = None,
+        *,
+        instance_id: str | None = None,
+    ) -> None:
+        """Delete shared CLI login state for a removed connector instance."""
+        if self._cli_state is None or kind not in CLI_KINDS:
+            return
+        keys = cleanup_keys_for_creds(kind, creds or {})
+        if instance_id:
+            keys.add(instance_id)
+        for key in sorted(keys):
+            try:
+                self._cli_state.delete(kind, key)
+            except Exception:
+                logger.warning(
+                    "failed to delete connector CLI state (kind=%s)", kind, exc_info=True
+                )
 
     def encrypt_and_store(
         self,
@@ -138,7 +196,7 @@ class ConnectorService:
         instance_id: str,
         payload: dict[str, Any],
     ) -> None:
-        stored = dict(payload)
+        stored = {key: value for key, value in payload.items() if not str(key).startswith("_")}
         row = self._repo.get(instance_id)
         if row is not None:
             entry = get_catalog_entry(row.kind)
@@ -1142,6 +1200,7 @@ class ConnectorService:
             result = await agently_auth.authorize(creds, action, kind=inst.kind, locale=locale)
             if action == "disconnect" and result["status"] == "idle":
                 self._repo.delete(instance_id)
+                self.cleanup_cli_state(inst.kind, creds, instance_id=instance_id)
             return result
 
     # --- Feishu CLI device-code user auth (domain orchestration) ---
@@ -1157,6 +1216,7 @@ class ConnectorService:
         app_secret: str,
         cli_config_key: str | None = None,
         domains: list[str] | None = None,
+        owner_user_id: int | None = None,
     ) -> dict[str, Any]:
         """Begin OAuth device-code login (anonymous / pre-save credentials)."""
         app_id = str(app_id or "").strip()
@@ -1164,15 +1224,37 @@ class ConnectorService:
         if not app_id or not app_secret:
             raise ValueError("app_id and app_secret are required")
         cli_key = str(cli_config_key or "").strip() or new_ulid()
+        binding = self._pre_save_binding("feishu-cli", cli_key, owner_user_id)
         config_dir = self.feishu_cli_config_dir(cli_key)
-        started = await asyncio.to_thread(
-            start_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            domains=domains,
-        )
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            started = await asyncio.to_thread(
+                start_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                domains=domains,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         return {**started, "cli_config_key": cli_key}
+
+    def _pre_save_binding(
+        self,
+        kind: str,
+        cli_key: str,
+        owner_user_id: int | None,
+    ) -> CliStateBinding | None:
+        if self._cli_state is None:
+            return None
+        return CliStateBinding(
+            store=self._cli_state,
+            kind=kind,
+            state_key=cli_key,
+            owner_user_id=owner_user_id,
+        )
 
     async def complete_feishu_user_auth(
         self,
@@ -1181,6 +1263,7 @@ class ConnectorService:
         app_secret: str,
         device_code: str,
         cli_config_key: str,
+        owner_user_id: int | None = None,
     ) -> dict[str, Any]:
         """Finish device-code login for pre-save credentials (no instance write)."""
         app_id = str(app_id or "").strip()
@@ -1189,14 +1272,21 @@ class ConnectorService:
         cli_key = str(cli_config_key or "").strip()
         if not app_id or not app_secret or not device_code or not cli_key:
             raise ValueError("app_id, app_secret, device_code and cli_config_key are required")
+        binding = self._pre_save_binding("feishu-cli", cli_key, owner_user_id)
         config_dir = self.feishu_cli_config_dir(cli_key)
-        result = await asyncio.to_thread(
-            complete_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            device_code=device_code,
-        )
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            result = await asyncio.to_thread(
+                complete_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                device_code=device_code,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         return {**result, "cli_config_key": cli_key, "default_as": "user"}
 
     def _require_feishu_cli_instance(
@@ -1220,7 +1310,7 @@ class ConnectorService:
         self, instance_id: str, user_id: int
     ) -> dict[str, Any]:
         """Start device login using App Secret stored on the instance."""
-        _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
+        inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
         app_id = str(creds.get("app_id") or "").strip()
         app_secret = str(creds.get("app_secret") or "").strip()
         if not app_id or not app_secret:
@@ -1232,14 +1322,27 @@ class ConnectorService:
         if not str(creds.get("cli_config_key") or "").strip():
             creds["cli_config_key"] = instance_id
         cli_key = resolve_cli_config_key(creds)
-        config_dir = self.feishu_cli_config_dir(cli_key)
-        started = await asyncio.to_thread(
-            start_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            domains=None,
+        binding = self.bind_cli_state(
+            creds,
+            "feishu-cli",
+            instance_id=instance_id,
+            owner_user_id=inst.user_id,
+            cli_config_key=cli_key,
         )
+        config_dir = self.feishu_cli_config_dir(cli_key)
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            started = await asyncio.to_thread(
+                start_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                domains=None,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         return {**started, "cli_config_key": cli_key}
 
     async def complete_feishu_user_auth_for_instance(
@@ -1251,7 +1354,7 @@ class ConnectorService:
         cli_config_key: str | None = None,
     ) -> dict[str, Any]:
         """Finish device login and persist ``default_as=user`` on the instance."""
-        _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
+        inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
         app_id = str(creds.get("app_id") or "").strip()
         app_secret = str(creds.get("app_secret") or "").strip()
         device_code = str(device_code or "").strip()
@@ -1267,14 +1370,27 @@ class ConnectorService:
                 "incomplete Feishu user auth payload",
                 details={"reason": "incomplete Feishu user auth payload"},
             )
-        config_dir = self.feishu_cli_config_dir(cli_key)
-        result = await asyncio.to_thread(
-            complete_user_device_login,
-            config_dir=config_dir,
-            app_id=app_id,
-            app_secret=app_secret,
-            device_code=device_code,
+        binding = self.bind_cli_state(
+            creds,
+            "feishu-cli",
+            instance_id=instance_id,
+            owner_user_id=inst.user_id,
+            cli_config_key=cli_key,
         )
+        config_dir = self.feishu_cli_config_dir(cli_key)
+        if binding is not None:
+            await asyncio.to_thread(binding.materialize, config_dir)
+        try:
+            result = await asyncio.to_thread(
+                complete_user_device_login,
+                config_dir=config_dir,
+                app_id=app_id,
+                app_secret=app_secret,
+                device_code=device_code,
+            )
+        finally:
+            if binding is not None:
+                await asyncio.to_thread(binding.commit, config_dir)
         creds["default_as"] = "user"
         creds["cli_config_key"] = cli_key
         self.encrypt_and_store(instance_id=instance_id, payload=creds)

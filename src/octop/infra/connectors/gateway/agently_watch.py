@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -13,6 +14,10 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
+from octop.infra.connectors.cli_state import (
+    binding_for_creds,
+    commit_cli_state,
+)
 from octop.infra.connectors.gateway.adapters.agently_cli import prepare_env
 from octop.infra.connectors.gateway.agently_auth import stop_process
 from octop.infra.connectors.gateway.cli_runner import resolve_binary
@@ -102,39 +107,57 @@ class AgentlyWatchManager:
         return any(cron_id in watch.callbacks for watch in self._watches.values())
 
     async def _listen(self, instance_id: str, creds: dict[str, Any], watch: _Watch) -> None:
+        binding = binding_for_creds(creds)
+        sync_task: asyncio.Task[None] | None = None
+        if binding is not None:
+            sync_task = asyncio.create_task(self._sync_state(creds))
+        try:
+            while True:
+                process = None
+                try:
+                    loop = asyncio.get_running_loop()
+                    binary = await loop.run_in_executor(None, resolve_binary, "agently-cli")
+                    env = await loop.run_in_executor(None, partial(prepare_env, creds))
+                    process = await asyncio.create_subprocess_exec(
+                        binary,
+                        "message",
+                        "+watch",
+                        env=env,
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        # Terminal diagnostics can contain account data; never publish them.
+                        stderr=asyncio.subprocess.DEVNULL,
+                        start_new_session=os.name == "posix",
+                        limit=4 * 1024 * 1024,
+                    )
+                    assert process.stdout is not None
+                    async for line in process.stdout:
+                        await self._dispatch(watch, line)
+                    await process.wait()
+                    logger.warning(
+                        "Agent Mail watch ended for %s (exit %s)", instance_id, process.returncode
+                    )
+                except (OSError, ValueError):
+                    logger.warning("Agent Mail watch unavailable for %s", instance_id)
+                finally:
+                    if process is not None:
+                        await stop_process(process)
+                    if binding is not None:
+                        await asyncio.to_thread(commit_cli_state, creds)
+                # The CLI retries transient errors itself. Restart terminal failures slowly
+                # so reauthorization/CLI installation recovers without model polling.
+                await asyncio.sleep(60)
+        finally:
+            if sync_task is not None:
+                sync_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sync_task
+
+    @staticmethod
+    async def _sync_state(creds: dict[str, Any]) -> None:
         while True:
-            process = None
-            try:
-                loop = asyncio.get_running_loop()
-                binary = await loop.run_in_executor(None, resolve_binary, "agently-cli")
-                env = await loop.run_in_executor(None, partial(prepare_env, creds))
-                process = await asyncio.create_subprocess_exec(
-                    binary,
-                    "message",
-                    "+watch",
-                    env=env,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    # Terminal diagnostics can contain account data; never publish them.
-                    stderr=asyncio.subprocess.DEVNULL,
-                    start_new_session=os.name == "posix",
-                    limit=4 * 1024 * 1024,
-                )
-                assert process.stdout is not None
-                async for line in process.stdout:
-                    await self._dispatch(watch, line)
-                await process.wait()
-                logger.warning(
-                    "Agent Mail watch ended for %s (exit %s)", instance_id, process.returncode
-                )
-            except (OSError, ValueError):
-                logger.warning("Agent Mail watch unavailable for %s", instance_id)
-            finally:
-                if process is not None:
-                    await stop_process(process)
-            # The CLI retries transient errors itself. Restart terminal failures slowly
-            # so reauthorization/CLI installation recovers without model polling.
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)
+            await asyncio.to_thread(commit_cli_state, creds)
 
     async def _dispatch(self, watch: _Watch, line: bytes) -> None:
         try:

@@ -18,6 +18,11 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 
 from octop.i18n import tr
+from octop.infra.connectors.cli_state import (
+    CliStateStore,
+    attach_cli_state,
+    binding_for_creds,
+)
 from octop.infra.connectors.crypto import decrypt_credentials
 from octop.infra.connectors.gateway.adapters.agently_cli import read_auth_status
 from octop.infra.connectors.gateway.agently_watch import AgentlyWatchManager
@@ -606,6 +611,7 @@ class CronManager:
             assert source is not None
             assert source.credential_blob is not None
             creds = decrypt_credentials(self._repos.secret_repo, source.credential_blob)
+            self._attach_mail_state(source, creds)
 
             async def on_mail(message_id: str) -> None:
                 await self._run_mail_event(row.cron_id, message_id)
@@ -654,14 +660,34 @@ class CronManager:
         self._unschedule_local(cron_id)
         await self._mail_watch.unsubscribe(cron_id)
 
+    def _attach_mail_state(self, source: ConnectorRow, creds: dict[str, Any]) -> None:
+        repo = getattr(self._repos, "connector_cli_state_repo", None)
+        if repo is None:
+            return
+        store = CliStateStore(repo=repo, secret_repo=self._repos.secret_repo)
+        attach_cli_state(
+            creds,
+            kind="agently-cli",
+            store=store,
+            instance_id=source.instance_id,
+            owner_user_id=source.user_id,
+        )
+
     def _mailbox_authorized(self, source: ConnectorRow) -> bool:
         if source.credential_blob is None:
             return False
         creds = decrypt_credentials(self._repos.secret_repo, source.credential_blob)
+        self._attach_mail_state(source, creds)
+        binding = binding_for_creds(creds)
+        if binding is not None:
+            binding.materialize()
         try:
             data = read_auth_status({**creds, "instance_id": source.instance_id})
         except (OSError, ValueError):
             return False
+        finally:
+            if binding is not None:
+                binding.commit()
         return data.get("logged_in") is True and data.get("token_status") != "expired"
 
     def _mail_source(self, spec: str, user_id: int) -> ConnectorRow | None:
