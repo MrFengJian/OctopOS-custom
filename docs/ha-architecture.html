@@ -362,8 +362,8 @@
       <h3>3.3 每副本自己的数据目录（不共享）</h3>
       <ul>
         <li>容器内 <code>/data/.octop</code>，<strong>不要用 NFS 挂给多副本同时写</strong>。</li>
-        <li>本机文件：<code>feishu-dedup.sqlite</code>（飞书去重，持有通道的副本本地）、默认本地工作区、<code>connector-cli</code> 缓存（持久登录态在数据库）、sessions JSONL 兜底。</li>
-        <li>共享的是数据库；这些本机文件在故障切换后接受降级（例如飞书短窗口重复处理）。</li>
+        <li>本机文件：<code>feishu-dedup.sqlite</code>（仅飞书本地快速预过滤缓存，跨副本幂等由控制面 <code>channel_inbound_dedup</code> 账本兜底）、默认本地工作区（HA 要求可迁移 backend）、<code>connector-cli</code> 缓存（持久登录态在 <code>connector_cli_state</code>）、本地 <code>config.json</code>/<code>env</code>（HA API 写入返回 409，配置由部署注入）。HA 下本地 sessions JSONL 写入/回退已禁用。</li>
+        <li>共享的是数据库；日志、browser profile、终端等节点本地能力在故障切换后接受降级，重连/重录即可。</li>
       </ul>
 
       <h3>3.4 启动流程（每个副本相同）</h3>
@@ -383,7 +383,7 @@
       <h3>4.1 PostgreSQL 里存什么</h3>
       <div class="grid-2">
         <div class="mini"><h4>共享数据（跨副本一致）</h4><p>用户、角色、模型供应商、连接器、IM 通道、定时任务、JWT 密钥；技能包源文件；知识库原文与向量（pgvector）；专家记忆（每专家独立 schema <code>agent_&lt;id&gt;</code>）；线程历史 / 会话 / checkpoint；租约列、事件、任务、通知、审计、用量。</p></div>
-        <div class="mini"><h4>本机数据（接受降级）</h4><p>数据目录内的去重库、本地工作区、connector-cli 缓存、<code>sessions/*.jsonl</code> 兜底文件。HA profile 下专家 workspace 必须换成可迁移 backend。</p></div>
+        <div class="mini"><h4>本机数据（接受降级）</h4><p>本地 workdir 缓存、日志、browser profile、终端会话；飞书去重库仅作预过滤缓存（跨副本由 <code>channel_inbound_dedup</code> 兜底）；connector-cli 登录态已由 <code>connector_cli_state</code> 共享；HA 下保存本地 <code>sessions/*.jsonl</code> 兜底已关闭，专家 workspace 必须换成可迁移 backend。</p></div>
       </div>
       <p>PG 控制面下会话状态默认可跨副本恢复：专家记忆默认走控制面 DSN（<code>infra/agents/memory/backend.py:29-34</code>，未显式配置 <code>memory.backend</code> 时返回 <code>{"type":"postgres","dsn": postgresql_conninfo()}</code>）；harness checkpoint 复用同一 memory 实例。</p>
 
@@ -531,7 +531,7 @@ UPDATE t SET ..., until = NULL WHERE id=? AND token=?;</code></pre>
           <tr><td>metrics / 上传会话</td><td>分片上传会话已共享（<code>light_app_upload_sessions</code> / <code>light_app_upload_chunks</code>，<code>apps/upload_sessions.py</code>）；<code>METRICS</code> 计数器按增量累加到 <code>metric_counters</code>，gauge 快照写 <code>instance_metrics</code>（每 10s flush，60s TTL），<code>/api/admin/metrics</code> 聚合集群总量与 live gauge 最大值，<code>/api/admin/metrics/instances</code> 给出各副本明细，<code>/api/admin/metrics/prometheus</code> 导出本副本 Prometheus 文本指标（HTTP 请求计数/延迟、turn/LLM/配额计数与 DB HA/连接池 gauge，抓取/告警/看板见 <code>deploy/monitoring/</code>）；请求中间件透传 trace id，结构化日志附带 trace/instance/agent/thread 上下文并脱敏凭据（<code>metrics_cluster.py</code>、<code>metrics_prometheus.py</code>、<code>log_context.py</code>、<code>repos/metrics.py</code>）；事件限流 / LLM 并发槽 / 公开链接 / 外部服务 / 事件发送已迁到 DB 配额（<code>quota_slots</code> / <code>quota_hits</code>，<code>apps/limits.py</code>、<code>events/rate_limit.py</code>）</td><td><span class="status done">配额 / 上传会话 / 指标聚合与 Prometheus 导出已实现</span></td></tr>
           <tr><td>proactive scheduler、team sweeper</td><td>proactive 用 <code>proactive_care_state</code> 槽位（<code>claim_care_slot</code>）按最小间隔单飞；team sweeper 作为 cron system job 通过 <code>system_job_runs</code> 槽位单飞；knowledge index/graph 与 bridge 使用 <code>job_claims</code> 租约；<code>member_reply</code> wait 只回收失联 owner</td><td><span class="status done">已实现</span></td></tr>
           <tr><td>内置 ACME challenge、setup wizard token/rebind</td><td><code>OCTOP_HA=1</code> 下明确禁用并报错；使用外部 Ingress/终止 TLS，首次初始化用 <code>octop init</code> 或 <code>OCTOP_DEFAULT_PASSWORD</code></td><td><span class="status done">已实现（HA 模式禁用）</span></td></tr>
-          <tr><td>飞书去重缓存、sessions JSONL 兜底</td><td>本机文件/缓存，故障切换后有短窗口降级；connector-cli 登录态已由控制面加密共享</td><td><span class="status out">接受（HA-2）</span></td></tr>
+          <tr><td>飞书去重缓存、sessions JSONL 兜底</td><td>飞书本地去重库仅作缓存，跨副本入站幂等由控制面 <code>channel_inbound_dedup</code> 账本兜底；HA 下本地 sessions JSONL 写入/读取回退已关闭（harness <code>session_log_enabled</code>/<code>memory_jsonl_enabled</code>=false）；connector-cli 登录态已由控制面加密共享</td><td><span class="status done">已处理</span></td></tr>
         </tbody>
       </table>
     </section>

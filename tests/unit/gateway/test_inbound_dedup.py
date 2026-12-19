@@ -319,3 +319,50 @@ async def test_global_processor_call_guards_duplicate_message(tmp_path: Path) ->
         assert calls == 1
     finally:
         pool.close()
+
+
+@pytest.mark.asyncio
+async def test_two_replica_guards_suppress_same_feishu_message(tmp_path: Path) -> None:
+    """Replica A and replica B share one ledger; the redelivered Feishu message runs once."""
+    pool = _db(tmp_path)
+    try:
+        guard_a = InboundDedupGuard(
+            repo=InboundDedupRepo(pool),
+            db=pool,
+            instance_id="inst-a",
+            renew_seconds=0.05,
+        )
+        guard_b = InboundDedupGuard(
+            repo=InboundDedupRepo(pool),
+            db=pool,
+            instance_id="inst-b",
+            renew_seconds=0.05,
+        )
+        calls = 0
+
+        async def stream() -> AsyncIterator[dict[str, Any]]:
+            nonlocal calls
+            calls += 1
+            yield {"type": "token", "content": "hi"}
+            yield {"type": "done"}
+
+        msg = _msg(metadata={"message_id": "om_1", "chat_id": "oc_1"})
+
+        async def drain(guard: InboundDedupGuard) -> list[dict[str, Any]]:
+            return [
+                item
+                async for item in iter_with_inbound_dedup(
+                    guard,
+                    msg,
+                    stream(),
+                    is_completed=lambda item: item.get("type") == "done",
+                    is_error=lambda item: item.get("type") == "error",
+                    duplicate_event=lambda: {"type": "done"},
+                )
+            ]
+
+        assert [item["type"] for item in await drain(guard_a)] == ["token", "done"]
+        assert await drain(guard_b) == [{"type": "done"}]
+        assert calls == 1
+    finally:
+        pool.close()

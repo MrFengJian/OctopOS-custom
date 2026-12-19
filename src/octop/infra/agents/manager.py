@@ -810,6 +810,17 @@ class AgentManager:
 
         return ha_enabled()
 
+    def _ha_local_log_overrides(self) -> dict[str, Any]:
+        """Disable node-local session JSONL logs when running multi-replica HA."""
+        if not self._ha_state_enabled():
+            return {}
+        overrides: dict[str, Any] = {}
+        if "session_log_enabled" in _HARNESS_AGENT_CONFIG_FIELDS:
+            overrides["session_log_enabled"] = False
+        if "memory_jsonl_enabled" in _HARNESS_AGENT_CONFIG_FIELDS:
+            overrides["memory_jsonl_enabled"] = False
+        return overrides
+
     def _set_agent_state(self, agent_id: str, state: str, *, error: str | None = None) -> None:
         """Write runtime state; HA keeps it per replica instead of overwriting ``last_state``."""
         if self._ha_state_enabled():
@@ -6098,6 +6109,7 @@ class AgentManager:
             acp_delegate_enabled=False,
             default_timezone=self._config.default_timezone,
             **memory_settings,
+            **self._ha_local_log_overrides(),
         )
         if runner_id and "managed_runner" in _HARNESS_AGENT_CONFIG_FIELDS:
             built.managed_runner = runner_id
@@ -6839,6 +6851,7 @@ class AgentManager:
         final_cfg = replace(
             applied,
             tool_guard_rules_dir=str(self._tool_guard_rules.rules_dir),
+            **self._ha_local_log_overrides(),
         )
         factory = (
             self._harness_manager.shared_factory if self._harness_manager is not None else None

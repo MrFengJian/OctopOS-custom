@@ -88,3 +88,20 @@ async def test_envs_non_admin_forbidden(env: Any) -> None:
     ).json()["access_token"]
     r = await c.get("/api/envs", headers={"Authorization": f"Bearer {bob_tok}"})
     assert r.status_code == 403
+
+
+async def test_envs_writes_rejected_in_ha(env: Any, monkeypatch: Any) -> None:
+    c, srv, auth = env
+    monkeypatch.setenv("OCTOP_HA", "1")
+    r = await c.put("/api/envs", headers=auth, json={"FOO": "bar"})
+    assert r.status_code == 409
+    assert not (srv.paths.root / "env").exists()
+    # GET still returns the local file contents for diagnostics.
+    assert (await c.get("/api/envs", headers=auth)).status_code == 200
+    monkeypatch.delenv("OCTOP_HA", raising=False)
+    assert (await c.put("/api/envs", headers=auth, json={"FOO": "bar"})).status_code == 200
+    monkeypatch.setenv("OCTOP_HA", "1")
+    r = await c.delete("/api/envs/FOO", headers=auth)
+    assert r.status_code == 409
+    env_text = (srv.paths.root / "env").read_text(encoding="utf-8")
+    assert "FOO=bar" in env_text

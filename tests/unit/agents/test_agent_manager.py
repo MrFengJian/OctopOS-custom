@@ -3870,6 +3870,7 @@ def test_hitl_resume_context_restores_weixin_session(manager: AgentManager) -> N
     # tool gate does not block the tool that was approved.
     assert context["source"] == f"dashboard/{user_id + 1}"
 
+
 @pytest.mark.asyncio
 async def test_schedule_workspace_archive_coalesces_overlapping_calls() -> None:
     import threading as _threading
@@ -4097,3 +4098,34 @@ def test_build_harness_config_reuses_e2b_compat_backend_instance(
     cfg = manager._build_harness_config(row)
     assert len(instantiated) == 1
     assert isinstance(cfg.backend, _FakeLiveSandbox)
+
+
+def test_ha_disables_local_session_jsonl_in_harness_config(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OCTOP_HA", raising=False)
+    default = manager._build_harness_config(_row(agent_id="AGT001"))
+    assert default.session_log_enabled is True
+    assert default.memory_jsonl_enabled is True
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    ha_cfg = manager._build_harness_config(_row(agent_id="AGT001"))
+    assert ha_cfg.session_log_enabled is False
+    assert ha_cfg.memory_jsonl_enabled is False
+
+
+def test_ha_disables_local_session_jsonl_for_managed_agent(
+    manager: AgentManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    row = replace(_row(agent_id="MANAGED1"), kind="managed")
+    cfg = manager._managed_harness_config(
+        row,
+        cfg={"memory": {"memory_enabled": False}},
+        harness_workspace=tmp_path,
+        backend={"type": "filesystem", "root_dir": str(tmp_path), "virtual_mode": True},
+    )
+    assert cfg.session_log_enabled is False
+    assert cfg.memory_jsonl_enabled is False

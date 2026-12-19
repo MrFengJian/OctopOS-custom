@@ -34,7 +34,7 @@
 | PostgreSQL | Octop 不负责任何数据库故障转移；由托管 PG 或流复制提供；同步复制 RPO=0，异步复制为秒级 | 交付文档明示，由客户/DBA 定义 |
 
 - PG 控制面下会话状态默认可跨副本恢复：线程历史在 DB；harness memory 默认走控制面 DSN（`src/octop/infra/agents/memory/backend.py:29-34`），checkpoint 复用 memory 实例。
-- 本地 `sessions/*.jsonl` 兜底文件与飞书去重文件仍是单机文件（`docs/cluster_CN.md:82,343-351`），接受其降级。
+- 飞书 `feishu-dedup.sqlite` 仅保留为节点本地快速预过滤缓存；跨副本消息幂等由控制面 `channel_inbound_dedup` 账本（migration 062）统一兜底。HA 下本地 `sessions/*.jsonl` 写入与本地读取回退已禁用，历史以 PostgreSQL checkpoint/投影或共享 workspace 为准；`connector-cli/` 登录态由控制面 `connector_cli_state` 加密共享。
 - RTO/RPO 写入部署文档；不承诺 in-flight turn 不丢。
 - 本期不做跨节点 turn 恢复 / 流重放（需要修改 `octop-harness` 库，如客户合同强制要求则另立项）。
 

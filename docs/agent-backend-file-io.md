@@ -90,7 +90,7 @@ await backend.aupload_files([(soul_path, text.encode("utf-8"))])
 |------|------|
 | `MEMORY.md` | 长期记忆 |
 | `daily/YYYY-MM-DD.md` | 日记忆；读已走 backend，删除暂可保留本地 `unlink` |
-| `sessions/*.jsonl` | 对话历史兜底 |
+| `sessions/*.jsonl` | 对话历史兜底（HA 下禁用本地写入/回退，见 `docs/enterprise-ha.md` §8） |
 | octop-memory / checkpoint | 绑定 `workspace_dir`，非 backend 内容文件 |
 
 ### 3.3 不在范围

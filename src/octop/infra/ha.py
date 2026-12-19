@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from octop.infra.errors import ErrorCode, OctopError
@@ -589,6 +590,20 @@ class HAConfigChecker:
                         + ", ".join(sorted(feishu_ids))
                         + " use node-local feishu-dedup.sqlite; failover may duplicate messages"
                     )
+        paths = self._paths
+        root = getattr(paths, "root", None) if paths is not None else None
+        if isinstance(root, Path):
+            env_path = root / "env"
+            try:
+                if env_path.is_file():
+                    warnings.append(
+                        "node-local env file "
+                        + str(env_path)
+                        + " is present; HA API writes are rejected, manage shared "
+                        "environment through deployment/Helm env and remove per-replica files"
+                    )
+            except OSError:
+                logger.debug("failed checking node-local env file", exc_info=True)
         connector_repo = _service_repo(self._services, "connector_repo")
         if connector_repo is not None:
             try:

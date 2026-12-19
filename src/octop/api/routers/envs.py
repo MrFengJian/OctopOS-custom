@@ -25,6 +25,22 @@ from octop.infra.utils.env_file import (
 router = APIRouter(prefix="/envs", tags=["envs"])
 logger = logging.getLogger(__name__)
 
+
+def _reject_ha_local_env_write() -> None:
+    from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+    if ha_enabled():
+        from fastapi import HTTPException  # noqa: PLC0415
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "HA mode rejects writes to node-local env file; "
+                "manage shared environment through deployment/Helm env"
+            ),
+        )
+
+
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CAPTCHA_SECRET_KEYS = frozenset({"OCTOP_CAPTCHA_SECRET", "OCTOP_CAPTCHA_CAM_SECRET_KEY"})
 _SECRET_SENTINEL = "********"
@@ -98,6 +114,7 @@ async def batch_save_envs(
     _: Any = Depends(require_permission("envs")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, str]]:
+    _reject_ha_local_env_write()
     cleaned: dict[str, str] = {}
     for key, value in body.items():
         k = key.strip()
@@ -129,6 +146,7 @@ async def delete_env(
     _: Any = Depends(require_permission("envs")),
     server: Any = Depends(get_server),
 ) -> list[dict[str, str]]:
+    _reject_ha_local_env_write()
     k = key.strip()
     if not _KEY_RE.match(k):
         raise OctopError(ErrorCode.SLASH_BAD_ARGS, f"invalid env key: {k!r}")

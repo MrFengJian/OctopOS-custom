@@ -83,6 +83,8 @@ PostgreSQL 在这里仍然只有一台。数据库停了，所有 Octop 都不�
 
 每台机器使用自己的数据目录。容器里这个目录是 `/data/.octop`。同一目录不要用 NFS 挂给多台同时写。飞书去重与默认工作区仍是本机文件/缓存。`connector-cli` 里的飞书、企微、钉钉、Agently 登录状态会加密写入数据库的 `connector_cli_state`，本机目录只作缓存：每台在调用 CLI 前按数据库版本恢复，登录、刷新或注销后写回。企微也可以从数据库里的机器人密钥重新写出本机文件。各台共用的是数据库。
 
+HA 下本地 `config.json` / `env` 的写入接口返回 409，共享配置用 Helm/部署环境变量；节点本地 `sessions/*.jsonl` 写入和本地读取兜底关闭，历史以 PostgreSQL/可迁移 workspace 为准；`.maintenance` 只排空当前副本。完整本地状态清单见 [enterprise-ha.md](./enterprise-ha.md) 第 8 节。
+
 ### 4.2 入口和管理员密码
 
 对外使用一个地址，例如 `https://octop.example.com`。浏览器、通道回调和跨域配置都用这个地址。`OCTOP_CORS_ORIGINS` 写成带 `https://` 的完整地址。

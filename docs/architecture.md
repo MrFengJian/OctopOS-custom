@@ -128,7 +128,10 @@ content files via `Path.write_text` / `read_text` (see
 [agent-backend-file-io.md](./agent-backend-file-io.md) for the full
 rules). Checkpointing, langgraph state, and the
 `sessions/*.jsonl` fallbacks stay on the local workspace dir because
-they are harness-managed.
+they are harness-managed; in the multi-replica HA profile Octop disables
+the local session JSONL writer/reader fallback (`session_log_enabled` /
+`memory_jsonl_enabled` off) and relies on PostgreSQL checkpoint/history or
+the shared workspace backend instead.
 
 ## 5. Internationalization (i18n)
 

@@ -501,3 +501,25 @@ def test_open_database_rejects_transaction_pooling_without_direct_url(
         open_database(cfg, paths)
     assert exc.value.code is ErrorCode.INTERNAL_ERROR
     assert "direct_url" in exc.value.message
+
+
+def test_ha_checker_warns_about_node_local_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from octop.infra.ha import HAConfigChecker
+
+    monkeypatch.setenv("OCTOP_HA", "1")
+    paths = PathLayout(tmp_path / ".octop")
+    paths.ensure_root()
+    (paths.root / "env").write_text("FOO=bar\n", encoding="utf-8")
+    checker = HAConfigChecker(
+        config=OctopConfig(),
+        services=_services(),
+        paths=paths,
+        instance_id="inst-a",
+        version="1.0.0",
+    )
+    report = checker.validate(probe=False, strict=True)
+    joined = " ".join(report.warnings)
+    assert "node-local env file" in joined
+    assert "deployment/Helm env" in joined

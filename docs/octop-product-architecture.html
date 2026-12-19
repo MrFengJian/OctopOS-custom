@@ -1427,9 +1427,13 @@
               <tr><td>个人 / 家庭 / 小团队 POC</td><td>SQLite（默认，WAL）</td><td>零依赖、单文件、备份简单</td></tr>
               <tr><td>较大团队 / 多用户 / 数据量增长</td><td>PostgreSQL</td><td>并发、运维、备份、扩展更稳</td></tr>
               <tr><td>远程工作区 / 对象存储</td><td>SQLite/PG + COS/S3/OSS/OBS</td><td>控制面与工作区解耦</td></tr>
-              <tr><td>跨节点</td><td>每节点一个OctopOS + Bridge/外部协调</td><td>OctopOS不做分布式集群</td></tr>
+              <tr><td>跨节点 / 多副本 HA</td><td>外部高可用 PostgreSQL + 可迁移 workspace backend（Helm/compose，<code>OCTOP_HA=1</code>）</td><td>控制面租约与 WS 中继共享；不提供 SQLite→PG 自动迁移</td></tr>
             </tbody>
           </table>
+        </div>
+        <div class="callout warn" style="margin-top:16px">
+          <strong>HA / 多副本交付边界</strong>
+          <p>多副本 HA（<code>OCTOP_HA=1</code>）要求外部 PostgreSQL（建议托管或带流复制/PITR）与可迁移 workspace backend（PG / S3 / COS / OpenSandbox 等）。当前版本不提供 SQLite→PostgreSQL 或本地 workspace→远程 backend 的自动迁移/复制工具：HA 应从新的 PostgreSQL 控制面与新的可迁移 workspace 部署；存量数据需先导出/备份并按目标 backend 手工复制或重建，再开启 <code>OCTOP_HA_STRICT_WORKSPACE=1</code>。本地文件状态清单与迁移/恢复流程见 <code>docs/enterprise-ha.md</code> 第 8、11 节。</p>
         </div>
 
         <h3 style="margin-top:28px">数据目录与备份</h3>

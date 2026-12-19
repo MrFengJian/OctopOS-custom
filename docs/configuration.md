@@ -210,6 +210,8 @@ Each variable, when set, takes precedence over the matching key in
 | `OCTOP_DATABASE_POOLING_MODE` | `session` \| `transaction` | `session` | Use `transaction` behind PgBouncer/RDS Proxy transaction pooling; requires `OCTOP_DATABASE_DIRECT_URL` |
 | `OCTOP_DATABASE_DIRECT_URL` | DSN | empty | Direct PostgreSQL DSN for LISTEN, migrations, session advisory locks and content-table adoption when transaction pooling is used |
 | `OCTOP_MIGRATION_LOCK_TIMEOUT_MS` | int (ms) | `30000` | PostgreSQL migration advisory-lock wait timeout; `0` waits indefinitely |
+| `OCTOP_INBOUND_DEDUP` | bool | unset | Cross-replica IM inbound dedup ledger (`channel_inbound_dedup`). HA defaults on; `0`/`1` override for single-instance tests or debugging |
+| `OCTOP_HA` | bool | unset | Enable the multi-replica HA profile (requires PostgreSQL; disables node-local config/env/backup writes and local session JSONL logs) |
 | `OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS` | int (ms) | `240000` | `SET LOCAL statement_timeout` for PostgreSQL migration transactions; `0` leaves the server/connection setting |
 | `OCTOP_BACKUP_REMOTE_ENABLED` | bool | `false` | Enable remote backup mirroring (`config.json` backup.remote_enabled) |
 | `OCTOP_BACKUP_REMOTE_BACKEND_ID` | int | empty | `storage_backends.id` of the remote backup target (required when remote enabled) |

@@ -107,23 +107,31 @@ bash deploy/docker/ha-drill.sh down    # 停止并清理
 
 ## 7. 已知限制
 
-见 [consistency-contract.md](./consistency-contract.md) §2（不承诺严格 FIFO、coalesced expert 跨副本可能拆分、每副本全量专家、配额槽位崩溃释放时延、飞书去重本地缓存、本地 sessions JSONL、bridge 失租短时并存等）。
+见 [consistency-contract.md](./consistency-contract.md) §2（不承诺严格 FIFO、coalesced expert 跨副本可能拆分、每副本全量专家、配额槽位崩溃释放时延、飞书去重本地缓存、bridge 失租短时并存等）。HA 下本地 sessions JSONL 写入/回退已禁用。
 
 ## 8. HA 本地状态盘点
 
-| 本地路径 / 状态 | HA 行为 | 归属 / 说明 |
+下表按 `PathLayout` 覆盖 `~/.octop` 与进程本地状态；每项都写明 HA 行为、归属与验证点。
+
+| 本地路径 / 状态 | HA 行为 | 归属 / 测试 |
 |---|---|---|
-| `config.json`（管理台 app-config） | HA 下 `PUT /api/admin/app-config` 返回 409 | 共享配置由 Helm/部署配置管理，不写单副本本地文件 |
-| `backups/` 与自动备份设置 | HA 下 `PUT /api/admin/backup/auto`、`PUT /api/admin/backup/remote` 返回 409；进程内自动备份调度禁用；`POST /backup/create`、`/backup/auto/run`、`/backup/import` 无共享远端目标返回 409；在线 `restore` 返回 409 | 备份必须配置共享远端目标（`OCTOP_BACKUP_REMOTE_ENABLED` / `OCTOP_BACKUP_REMOTE_BACKEND_ID` 或 Helm `backup.*`）并由外部调度触发；恢复走停副本后的离线 CLI；`secrets` 表独立加密托管（§11.3） |
-| `feishu-dedup.sqlite` | 节点本地快速缓存；readiness 告警提示 | `octop-gateway` 飞书 adapter 的本地预过滤；跨副本重复由控制面 `channel_inbound_dedup` 统一兜底 |
-| 其他 IM 渠道进程内去重 | 由控制面 `channel_inbound_dedup` 跨副本兜底 | 要求平台消息 ID 可从 `InboundMessage.metadata` 提取；无稳定 ID 的消息跳过并计数 |
-| `connector-cli/` 登录态 | 控制面 `connector_cli_state` 加密保存，本机目录仅作缓存 | 飞书 / 企微 / 钉钉 / Agently 每实例快照按 revision 跨副本恢复与回写；登出写空快照，删除实例清理；Agently 使用实例隔离 `HOME`（升级时尽力迁移旧本机状态） |
-| `sessions/*.jsonl` 兜底 | HA 下禁用本地目录兜底 | 历史以共享 PostgreSQL checkpoint/投影或可迁移 workspace 为准 |
-| `plugins/`、`skill-packages/`、`knowledge/`、头像目录 | PG 模式下 DB/Blob 为源，本地目录为缓存/镜像 | 技能包在非宿主 workspace 会复制到 `skills/<slug>/...` |
-| `security/tool_guard/` 本地缓存 | 每次配置收敛从 DB 重写 | 规则文本以 `settings` 为源 |
-| 专家 workspace | 必须使用可迁移 backend；`OCTOP_HA_STRICT_WORKSPACE=1` 强制拒绝本地 | `local_shell`/`filesystem`/`docker` 默认仅告警 |
-| 日志、browser profile、终端/远程浏览器会话 | 节点本地 / 进程本地（降级） | 长连接不跨副本迁移，故障后重连；见能力矩阵 |
-| `obsidian-cli` 连接器 | HA 下禁用 | 依赖本机 Obsidian 桌面应用与 vault；创建/凭证测试/调用返回 `HA_CAPABILITY_UNSUPPORTED` |
+| `config.json`、`env` | HA 下 `PUT /api/admin/app-config`、`/raw` 与 `PUT/DELETE /api/envs` 返回 409；配置来自 Helm/部署 env（`OCTOP_*`） | 共享配置不落单副本文件；`tests/unit/api/test_ha_local_state_guards.py`、`tests/integration/test_envs_api.py`、WP1.4 |
+| `backups/` 与自动备份设置 | 进程内自动调度禁用；配置写入、在线恢复、无远端目标的 create/import 返回 409；仅共享远端目标 + 外部调度 | `infra/backup/ha_policy.py`、`api/routers/backup.py`；WP1.4 测试与 `deploy/docker/ha-drill.sh backup` |
+| `octop.db`（SQLite 控制面） | `OCTOP_HA=1` 启动/绑定拒绝 SQLite | 控制面必须为 PostgreSQL；`tests/unit/infra/test_ha_guard.py` |
+| `octop-login.txt` / `credential.txt` | 仅首次引导文件；HA 禁用 setup wizard，用 `OCTOP_DEFAULT_PASSWORD` / `octop init` 初始化 | 不承载运行时状态；`test_ha_disables_setup_wizard_tls_and_auto_renewal` |
+| `logs/` | 节点本地运行日志（逐 Pod 抓取、轮转）；结构化日志带 `instance_id`/trace | 日志不作为跨副本状态；保留期/轮转按节点独立 |
+| `.maintenance` | 节点本地排空标记（Helm preStop、`octop admin drain`、管理台 `POST /api/admin/maintenance` 也设置进程内标记） | 只让本副本 `/ready` 返回 503 `draining` 并拒绝新 turn/WS，不跨副本传播；`tests/unit/api/test_maintenance.py` |
+| `sessions/*.jsonl` 兜底 | HA 下关闭本地写入（harness 配置 `session_log_enabled=false`、`memory_jsonl_enabled=false`）并跳过本地读取兜底 | 历史/checkpoint 以共享 PostgreSQL 投影/checkpoint 或可迁移 workspace 为准；`tests/unit/agents/test_agent_manager.py::test_ha_disables_local_session_jsonl_*` |
+| `feishu-dedup.sqlite` | 节点本地快速预过滤缓存；readiness 告警提示；跨副本幂等由控制面 `channel_inbound_dedup` 账本统一兜底 | `octop-gateway` 本地缓存 + Octop ingress 账本（migration 062）；`tests/unit/gateway/test_inbound_dedup.py`（含双副本同消息去重/接管） |
+| `connector-cli/` 登录态 | 控制面 `connector_cli_state` 加密保存（`connector_fernet`），本机目录仅作缓存；调用前 materialize、登录/刷新/登出后 CAS 写回 | 飞书 / 企微 / 钉钉 / Agently 共用；`tests/unit/connectors/test_cli_state_sharing.py`（含 PostgreSQL） |
+| `users/`（旧版用户目录） | 不再写入运行时状态；仅删除用户时清理遗留目录 | `infra/users/manager.py`；无跨副本状态 |
+| `agents/` 与专家 workspace | 必须使用可迁移 backend；`local_shell`/`filesystem`/`docker` 默认 `warn`，`OCTOP_HA_STRICT_WORKSPACE=1` 拒绝启动与使用 | 本地目录不得当作共享 workspace；远端 workspace 用 `GET/POST /api/agents/{agent_id}/workspace/archive` 或后端快照；WP1.1/WP1.5 测试 |
+| `expert_market/` | 节点本地 SkillHub 模板缓存；可重新从市场刷新 | 非权威数据；各副本可独立缓存 |
+| `published_experts/`、`skill-packages/`、`plugins/`、`knowledge/`、`avatars/` | PG 模式下以控制面 DB/Blob 为源，本地目录仅为缓存/迁移镜像（`adopt_local_*` 仅首次导入） | `skill_packages` / `knowledge_bases` / `control_blobs` / `profile_avatars` 为权威；本地目录损坏可从 DB 重建 |
+| `security/tool_guard/` 本地缓存 | 每次配置收敛从 DB `settings` 重写规则文件 | 规则文本以 DB 为源；各副本通过 WP1.0 reconcile 收敛 |
+| `ssl/` | HA 禁用内置 ACME/TLS 管理（409 `TLS_NOT_ELIGIBLE`）；TLS 由外部 Ingress/LB 终止 | 本机证书/ACME 文件不参与 HA 运行；`tests/unit/infra/test_ha_guard.py` |
+| `browser` profile、桌面/终端会话、录屏/缓存 | 节点/进程本地（降级）；故障后在新副本重连/重录 | 见 §9 能力矩阵；不要在 HA 依赖本机会话延续 |
+| 专家 workspace（远端 backend 内容） | 不在节点本地状态表内：PG/S3/COS/OpenSandbox 等由 backend 持久化，备份/恢复按 backend 快照或 workspace archive 单独处理 | 见 §11.1；`system_archive` 只打包本机 `workspace_dir` 目录 |
 
 ## 9. HA 本地能力矩阵
 
