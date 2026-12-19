@@ -1,0 +1,364 @@
+"""Two-instance PostgreSQL concurrency tests for the MiniApp control plane.
+
+Each test gets a throwaway schema shared by two independent :class:`PostgresPool`
+instances (simulated replicas), so it can run in parallel with other PostgreSQL
+tests without touching ``public``.
+
+Gateway: ``OCTOP_TEST_DATABASE_URL`` must point at a database where the test
+role can create schemas.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+
+from tests.support.postgresql import postgres_test_schema, requires_postgresql
+
+pytestmark = [requires_postgresql, pytest.mark.postgresql]
+
+
+@contextmanager
+def _two_replicas(prefix: str) -> Iterator[tuple[Any, Any, str]]:
+    from octop.infra.db.migrate import run_migrations
+    from octop.infra.db.pool import PostgresPool
+
+    with postgres_test_schema(prefix) as url:
+        first = PostgresPool(url)
+        second = PostgresPool(url)
+        try:
+            run_migrations(first)
+            yield first, second, url
+        finally:
+            first.close()
+            second.close()
+
+
+def _seed_app(pool: Any, *, table_key: str = "main") -> tuple[Any, str]:
+    from octop.infra.db.repos.agents import AgentRepo
+    from octop.infra.db.repos.apps import LightAppRepo
+    from octop.infra.db.repos.users import UserRepo
+
+    user_id = UserRepo(pool).create(
+        username=f"u_{uuid.uuid4().hex[:8]}", password_hash="h", role="admin"
+    )
+    agent_id = f"agent_{uuid.uuid4().hex[:8]}"
+    AgentRepo(pool).create(agent_id=agent_id, user_id=user_id, name="bot")
+    repo = LightAppRepo(pool)
+    app_id = f"app_{uuid.uuid4().hex[:8]}"
+    repo.create(
+        agent_id=agent_id,
+        owner_user_id=user_id,
+        name="Test",
+        app_id=app_id,
+        storage_version=2,
+    )
+    repo.create_table(app_id, table_key)
+    return repo, app_id
+
+
+def test_secret_get_or_create_concurrent_first_write() -> None:
+    """First-boot key derivation: both replicas must end with the same secret."""
+    from octop.infra.db.repos.secrets import SecretRepo
+
+    with _two_replicas("secret_race") as (first, second, _url):
+        repo_a = SecretRepo(first)
+        repo_b = SecretRepo(second)
+        for index in range(10):
+            key = f"race_{index}"
+            barrier = threading.Barrier(2)
+
+            def make(value: bytes, barrier: threading.Barrier = barrier) -> bytes:
+                barrier.wait(timeout=10)
+                return value
+
+            def worker(repo: SecretRepo, value: bytes, key: str = key) -> bytes:
+                return repo.get_or_create(key, lambda: make(value))
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                fut_a = workers.submit(worker, repo_a, b"A")
+                fut_b = workers.submit(worker, repo_b, b"B")
+                value_a = fut_a.result(timeout=30)
+                value_b = fut_b.result(timeout=30)
+            assert value_a == value_b
+            assert repo_a.get(key) == value_a
+
+
+def test_append_data_row_client_request_id_is_idempotent_across_replicas() -> None:
+    from octop.infra.db.repos.apps import LightAppRepo
+
+    with _two_replicas("append_idem") as (first, second, _url):
+        seed_repo, app_id = _seed_app(first)
+        repo_a = LightAppRepo(first)
+        repo_b = LightAppRepo(second)
+        for index in range(5):
+            client_request_id = f"req_{index}"
+            barrier = threading.Barrier(2)
+
+            def worker(
+                repo: LightAppRepo,
+                value: str,
+                *,
+                barrier: threading.Barrier = barrier,
+                client_request_id: str = client_request_id,
+            ) -> Any:
+                barrier.wait(timeout=10)
+                return repo.append_data_row(
+                    app_id,
+                    "main",
+                    {"name": value},
+                    client_request_id=client_request_id,
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                fut_a = workers.submit(worker, repo_a, "A")
+                fut_b = workers.submit(worker, repo_b, "B")
+                _idx_a, row_a = fut_a.result(timeout=30)
+                _idx_b, row_b = fut_b.result(timeout=30)
+            assert row_a.row_id == row_b.row_id
+            assert seed_repo.count_data_rows(app_id, "main") == index + 1
+
+
+def test_append_data_row_source_key_concurrent_update_keeps_stats() -> None:
+    from octop.infra.db.repos.apps import LightAppRepo
+
+    with _two_replicas("source_key") as (first, second, _url):
+        seed_repo, app_id = _seed_app(first)
+        seed_repo.append_data_row(
+            app_id,
+            "main",
+            {"name": "initial"},
+            source="sync",
+            source_id="src1",
+            source_key="key1",
+        )
+        repo_a = LightAppRepo(first)
+        repo_b = LightAppRepo(second)
+        for _attempt in range(3):
+            barrier = threading.Barrier(2)
+            payloads = {"name": "A" * 20}, {"name": "B" * 30}
+
+            def worker(
+                repo: LightAppRepo,
+                values: dict[str, str],
+                *,
+                barrier: threading.Barrier = barrier,
+            ) -> Any:
+                barrier.wait(timeout=10)
+                return repo.append_data_row(
+                    app_id,
+                    "main",
+                    values,
+                    source="sync",
+                    source_id="src1",
+                    source_key="key1",
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                fut_a = workers.submit(worker, repo_a, payloads[0])
+                fut_b = workers.submit(worker, repo_b, payloads[1])
+                fut_a.result(timeout=30)
+                fut_b.result(timeout=30)
+            table = seed_repo.get_table(app_id, "main")
+            row = seed_repo.find_data_row_by_source(app_id, "main", "src1", "key1")
+            assert table is not None and row is not None
+            expected = len(json.dumps(row.values, ensure_ascii=False).encode("utf-8"))
+            assert table.data_bytes == expected
+            assert table.row_count == 1
+
+
+def test_app_event_create_duplicate_event_id_returns_same_row() -> None:
+    from octop.infra.db.repos.app_events import AppEventRepo
+
+    with _two_replicas("event_idem") as (first, second, _url):
+        _seed_repo, app_id = _seed_app(first)
+        repo_a = AppEventRepo(first)
+        repo_b = AppEventRepo(second)
+        event_id = f"ext_{uuid.uuid4().hex[:10]}"
+        barrier = threading.Barrier(2)
+
+        def worker(repo: AppEventRepo) -> Any:
+            barrier.wait(timeout=10)
+            return repo.create(
+                app_id=app_id,
+                event_type="test.event",
+                source="src",
+                summary="dup",
+                event_id=event_id,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            fut_a = workers.submit(worker, repo_a)
+            fut_b = workers.submit(worker, repo_b)
+            row_a = fut_a.result(timeout=30)
+            row_b = fut_b.result(timeout=30)
+        assert row_a.event_id == event_id
+        assert row_b.event_id == event_id
+        assert row_a.pk == row_b.pk
+        rows, _latest = repo_a.list_after(app_id)
+        assert len(rows) == 1
+
+
+def test_concurrent_appends_keep_row_count_and_bytes() -> None:
+    from octop.infra.db.repos.apps import LightAppRepo
+
+    with _two_replicas("append_stats") as (first, second, _url):
+        seed_repo, app_id = _seed_app(first)
+        n_threads = 16
+        barrier = threading.Barrier(n_threads)
+
+        def worker(index: int) -> None:
+            repo = LightAppRepo(first if index % 2 == 0 else second)
+            barrier.wait(timeout=10)
+            repo.append_data_row(
+                app_id,
+                "main",
+                {"name": f"row-{index:02d}"},
+                client_request_id=f"req-{index}",
+            )
+
+        with ThreadPoolExecutor(max_workers=n_threads) as workers:
+            futs = [workers.submit(worker, i) for i in range(n_threads)]
+            for fut in futs:
+                fut.result(timeout=60)
+        table = seed_repo.get_table(app_id, "main")
+        app = seed_repo.get(app_id)
+        assert table is not None and app is not None
+        assert table.row_count == n_threads
+        assert seed_repo.count_data_rows(app_id, "main") == n_threads
+        assert app.row_count == n_threads
+        rows = seed_repo.list_all_data_rows(app_id, "main")
+        expected_bytes = sum(
+            len(json.dumps(row.values, ensure_ascii=False).encode("utf-8")) for row in rows
+        )
+        assert table.data_bytes == expected_bytes
+        assert app.data_bytes == expected_bytes
+
+
+def test_concurrent_schema_change_has_one_winner() -> None:
+    from octop.infra.db.repos.apps import LightAppRepo
+    from octop.infra.errors import ErrorCode, OctopError
+
+    with _two_replicas("schema_cas") as (first, second, _url):
+        seed_repo, app_id = _seed_app(first)
+        seed_repo.set_table_schema(app_id, "main", '{"columns": []}', 1)
+        repo_a = LightAppRepo(first)
+        repo_b = LightAppRepo(second)
+        barrier = threading.Barrier(2)
+
+        def worker(repo: Any, version: int, *, barrier: threading.Barrier = barrier) -> Any:
+            barrier.wait(timeout=10)
+            try:
+                repo.apply_schema_change(
+                    app_id,
+                    "main",
+                    expected_version=1,
+                    new_schema_json='{"columns": []}',
+                    new_version=version,
+                    transform=lambda rows: [(row.row_id, row.values) for row in rows],
+                )
+                return "ok"
+            except OctopError as exc:
+                return exc.code
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            fut_a = workers.submit(worker, repo_a, 2)
+            fut_b = workers.submit(worker, repo_b, 2)
+            results = [fut_a.result(timeout=30), fut_b.result(timeout=30)]
+        assert results.count("ok") == 1
+        assert results.count(ErrorCode.APP_CONFLICT) == 1
+
+
+def test_update_data_row_version_cas_has_one_winner() -> None:
+    from octop.infra.db.repos.apps import LightAppRepo
+
+    with _two_replicas("row_cas") as (first, second, _url):
+        seed_repo, app_id = _seed_app(first)
+        _idx, row = seed_repo.append_data_row(
+            app_id, "main", {"name": "initial"}, client_request_id="seed"
+        )
+        repo_a = LightAppRepo(first)
+        repo_b = LightAppRepo(second)
+        barrier = threading.Barrier(2)
+
+        def worker(
+            repo: LightAppRepo,
+            value: str,
+            *,
+            barrier: threading.Barrier = barrier,
+        ) -> Any:
+            barrier.wait(timeout=10)
+            return repo.update_data_row(
+                app_id,
+                row.row_id,
+                {"name": value},
+                expected_version=row.version,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            fut_a = workers.submit(worker, repo_a, "A")
+            fut_b = workers.submit(worker, repo_b, "B")
+            results = [fut_a.result(timeout=30), fut_b.result(timeout=30)]
+        assert sum(1 for item in results if item is not None) == 1
+        final = seed_repo.get_data_row(app_id, row.row_id)
+        assert final is not None
+        assert final.version == row.version + 1
+
+
+def test_delivery_claim_same_target_is_single_flight_across_replicas() -> None:
+    from octop.infra.db.repos.users import UserRepo
+    from octop.infra.db.services import RepoBundle
+    from octop.infra.events.service import ExternalEventService
+
+    with _two_replicas("delivery_single") as (first, second, _url):
+        repos_a = RepoBundle.from_pool(first)
+        repos_b = RepoBundle.from_pool(second)
+        user_id = UserRepo(first).create(
+            username=f"u_{uuid.uuid4().hex[:8]}", password_hash="h", role="admin"
+        )
+        service = ExternalEventService(repos=repos_a, secret_repo=repos_a.secret_repo)
+        source, _secret = service.create_source(owner_user_id=user_id, name="Orders")
+        repos_a.external_subscription_repo.create(
+            source_id=source.source_id,
+            target_type="app",
+            target_id="app-serial",
+            mode="app.import",
+            created_by=user_id,
+        )
+        for external_id in ("e1", "e2"):
+            service.ingest(
+                source=source,
+                event_type="order.created",
+                external_id=external_id,
+                occurred_at=None,
+                payload={"summary": external_id},
+            )
+        deliveries = repos_a.external_delivery_repo.list_for_target("app", "app-serial")
+        assert len(deliveries) == 2
+        barrier = threading.Barrier(2)
+
+        def worker(
+            repo: Any,
+            delivery_id: str,
+            *,
+            barrier: threading.Barrier = barrier,
+        ) -> Any:
+            barrier.wait(timeout=10)
+            return repo.claim(delivery_id, lease_seconds=60)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            fut_a = workers.submit(
+                worker, repos_a.external_delivery_repo, deliveries[0].delivery_id
+            )
+            fut_b = workers.submit(
+                worker, repos_b.external_delivery_repo, deliveries[1].delivery_id
+            )
+            results = [fut_a.result(timeout=30), fut_b.result(timeout=30)]
+        assert sum(1 for item in results if item is not None) == 1

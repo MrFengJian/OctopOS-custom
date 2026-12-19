@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from octop.infra.apps import access as app_access
 from octop.infra.apps import capabilities as app_capabilities
+from octop.infra.apps.limits import app_llm_slot
 from octop.infra.apps.model_access import resolve_app_model
 from octop.infra.apps.models import MAIN_TABLE_KEY, Schema
 from octop.infra.apps.service import AppRecord, AppService
@@ -270,6 +271,12 @@ class AppTaskService:
         spec = get_task_type(task.task_type)
         if spec is None:
             raise ValueError(f"unknown task type: {task.task_type!r}")
+        # Process-local LLM slot: rejects immediately with APP_BUSY; the runner
+        # releases the task without consuming an attempt and retries next tick.
+        async with app_llm_slot(task.app_id):
+            return await self._execute(task, spec)
+
+    async def _execute(self, task: AppTaskRow, spec: TaskType) -> AppTaskResult:
         row = self._app_service.get(task.app_id)
         row_record = self._app_repo.get_data_row(task.app_id, task.row_id)
         if row_record is None:
@@ -597,12 +604,13 @@ class AppTaskService:
             error=error,
             finished_at=int(self._clock()),
         )
-        self._audit(
-            f"user:{task.actor_user_id}",
-            "miniapp.agent_task.finish",
-            task,
-            {"status": status, "error": error[:500]},
-        )
+        if finished:
+            self._audit(
+                f"user:{task.actor_user_id}",
+                "miniapp.agent_task.finish",
+                task,
+                {"status": status, "error": error[:500]},
+            )
         return finished
 
     # ----- helpers -------------------------------------------------------

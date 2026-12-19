@@ -1,0 +1,37 @@
+# MiniApp 一致性契约（多副本）
+
+> 适用形态：多副本共享 PostgreSQL 控制面（`OCTOP_HA=1`）；单机 SQLite 默认形态语义不变。
+> 相关：[ADR 004](./adr/004-high-availability.md)、[企业 HA 部署](./enterprise-ha.md)
+
+## 1. 可承诺
+
+| 场景 | 承诺 | 机制 |
+|---|---|---|
+| 同一行并发更新/删除 | 仅一个成功，其余 `409 APP_CONFLICT`；不丢更新（客户端仍可显式传 `expectedVersion`） | 行版本 CAS + 事务内 `UPDATE ... WHERE version=?` |
+| 追加幂等 | 同一 `client_request_id` / `source_key` 重试不产生第二行 | 唯一索引 + 事务内回查 + `ON CONFLICT DO NOTHING` |
+| 收件箱事件 | 同一 `(app_id, event_id)` 幂等；至少一次投递；消费方按事件 id 幂等 | `ON CONFLICT (app_id,event_id)` + 同事务回读；delivery 租约 fencing |
+| 收件箱游标 | 同 app 的 `list_after(since)`（`id > since`）不漏事件 | 同 app 写事务持有 `light_app:{app_id}` 事务级 advisory lock，id 分配/提交按锁顺序 |
+| 行写入与触发器事件 | 行写入与 inbox 触发事件同事务提交/回滚 | 事务内 `on_write(conn)` 回调写事件 |
+| 状态机 | 基于过期状态的非法转移不会落库（更新与导入/upsert 路径均拒绝） | 服务层已读版本透传给 repo 版本 CAS |
+| 计数与限额 | 并发追加/更新/导入不超 `MAX_ROWS`/`MAX_CSV_BYTES`；`row_count`/`data_bytes` 与行数据一致；字节按 UTF-8 计算 | 校验与写入在同一事务；统计条件增量 UPDATE |
+| 结构变更/整表替换 | 并发 `alter_schema`/`add_columns`/导入 PII/`replace` 下无 schema/行错位、无两份行集、无半写 | `light_app` 事务锁 + schema 版本 CAS + 单事务重写 |
+| 外部 source 运行 | 同 app 同时仅一个 source 运行（手动 / 调度 / app.refresh） | 会话级锁 `light_app_ops:{app_id}`；忙返回 `APP_BUSY` 且不记失败 |
+| 事件投递 | 同 `(target_type,target_id)` 同时最多一条 delivery 执行（webhook 与 coalesced expert 例外）；失租结果被 fencing 丢弃 | 事务内 per-target advisory lock + `lease_until` token 校验 + 心跳续约 |
+| 后台任务 | task/schedule/delivery/system job/cron/channel 租约到期后由其他副本接管（约 ≤90s，视租期）；同一槽位只执行一次 | DB 时钟租约 + 条件 UPDATE + 槽位去重 |
+| readiness | `/api/health/live` 恒 200；`/api/health/ready` 仅在已 boot、DB 可达、core/fork schema 版本均等于本二进制期望版本时 200 | `health.py` |
+
+## 2. 不承诺 / 已知限制
+
+- **不承诺严格 FIFO**：同 target 事件按“同时最多一条执行”串行，但失败重试可能让后续 delivery 先成功。崩溃循环的 delivery 在 `attempt >= MAX_ATTEMPTS` 后进入 `dead`，不会永久阻塞后续 delivery。
+- **coalesced expert 跨副本**：`expert.turn` + `coalesce_seconds > 0` 的批量合并是进程内行为；多副本下同一订阅的事件可能被拆成多回合（不保证合并，也不受同 target 单飞约束）。单机行为不变。
+- **跨表/跨应用**：最终一致，不做分布式事务。
+- **CRDT / 实时协同编辑**：不支持；多人同编是冲突-重试。
+- **in-flight turn**：副本故障时会话中断，刷新后继续；不保证跨副本接续生成中的回答。
+- **触发器事件语义**：触发事件与行写入同一事务——事件写入失败会回滚行写入（旧版本是行先提交、事件后写）。`import_rows`/`replace_data_rows` 不触发 `on_create`/`on_update` 触发器（保持既有行为）。
+- **app 并发单飞范围**：`external_deliveries` 同 target 单飞仅针对 app/expert（非 coalesce）/team；`webhook` 可并发。target 序列化使用现有 `(target_type,target_id)`，不新增 `app_id` 列。
+- **计数尝试口径**：delivery 在 `claim` 时 `attempt+1`；租约过期回收不额外递增；达到 `MAX_ATTEMPTS` 置 `dead`。
+- **每副本全量专家**：每个副本仍加载全部已启用专家（Agent/thread 归属属 Phase 3）。
+- **进程内限流/配额**：app LLM 槽、公开链接、事件发送等按副本计（Phase 3 再收敛为 DB 配额）。
+- **workspace 文件**：HA 必须使用可迁移 workspace backend（PostgreSQL/OpenSandbox/TOS 等）；本地盘/emptyDir 不共享；本机 `connector-cli`、飞书去重文件、本地 sessions JSONL 仍为单机文件。
+- **bridge 出站连接**：同连接在集群中由 DB 租约单 owner 持有并续约；其他副本周期尝试接管，失租后的旧连接可能短时间并存（依赖对端容忍重连）。
+- **HA 下内置 ACME 与 setup wizard**：`OCTOP_HA=1` 明确禁用（报错）；使用外部 Ingress/终止 TLS，首次初始化用 `octop init` 或 `OCTOP_DEFAULT_PASSWORD`。

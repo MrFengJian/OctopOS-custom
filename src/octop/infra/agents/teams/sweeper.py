@@ -69,6 +69,7 @@ class TeamSweeper:
             return {"skipped": 1}
         self._running = True
         try:
+            self.recover_inflight()
             now = int(self._clock())
             counts = {
                 "due": self._sweep_due(now),
@@ -84,15 +85,34 @@ class TeamSweeper:
 
     # -- startup recovery -----------------------------------------------------
 
-    def recover_inflight(self) -> int:
-        """Fail dispatches whose in-process inbox job died with the last process.
+    def _ha_state(self) -> Any | None:
+        db = getattr(self._repos, "db", None)
+        if db is None:
+            return None
+        if getattr(db, "dialect", None) not in {"sqlite", "postgresql"}:
+            return None
+        from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
 
-        The harness inbox is process-local, so every ``member_reply`` wait
-        still open at boot is stale: park the task and let a fresh decision
-        re-plan (docs/team-drive-v2.md §11.1 step 2).
+        return HaStateRepo(db)
+
+    def recover_inflight(self) -> int:
+        """Fail ``member_reply`` waits whose owning replica is gone.
+
+        The harness inbox is process-local, so wait rows carry the owner
+        instance id. Only waits with a dead owner (missing/stale presence) are
+        timed out; live replicas' waits and legacy owner-less rows are left to
+        the normal timeout sweep.
         """
+        from octop.infra.instance import PRESENCE_TTL_SECONDS  # noqa: PLC0415
+
+        ha = self._ha_state()
         count = 0
         for wait in self._repos.team_wait_repo.list_open_by_kind(WAIT_KIND_MEMBER_REPLY):
+            owner = getattr(wait, "owner_instance_id", None)
+            if owner is None:
+                continue
+            if ha is not None and ha.presence_alive(owner, ttl_seconds=PRESENCE_TTL_SECONDS):
+                continue
             if not self._repos.team_wait_repo.settle(wait.wait_id, status=WAIT_STATUS_TIMED_OUT):
                 continue
             self._notify_wait(wait.wait_id)

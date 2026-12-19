@@ -50,6 +50,7 @@ from octop.infra.db.repos.bridge_connections import BridgeConnectionRepo, Bridge
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.instance import get_instance_id
 from octop.infra.utils.ulid import new_short_id
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,8 @@ _AUTO_RECONNECT_BACKOFF_SEC = (2.0, 4.0, 8.0, 16.0, 30.0)
 MAX_CONNECTIONS_PER_USER = 10
 # Outbound supervisor is already redialing — wait this long before failing the request.
 _RECONNECT_GRACE_SEC = 5.0
+BRIDGE_CLAIM_LEASE_SECONDS = 90
+BRIDGE_RENEW_SECONDS = 30
 
 
 def _is_inbound(row: BridgeConnectionRow) -> bool:
@@ -233,33 +236,21 @@ def _advertise_host_label(url: str) -> str:
 
 
 def observe_ws_client_host(websocket: Any) -> str:
-    """Peer address of an inbound Bridge socket.
+    """Peer address of an inbound Bridge socket (same trust rules as HTTP)."""
+    from octop.infra.utils.client_ip import UNKNOWN_CLIENT, resolve_client_ip  # noqa: PLC0415
 
-    Trusts ``X-Forwarded-For`` only when the direct peer is loopback (a local
-    reverse proxy). The right-most hop is the one that proxy actually saw.
-    """
+    peer = ""
     client = getattr(websocket, "client", None)
-    host = ""
     if client is not None:
         raw_host = getattr(client, "host", None)
         if isinstance(raw_host, str) and raw_host.strip():
-            host = raw_host.strip()
+            peer = raw_host.strip()
         elif isinstance(client, (tuple, list)) and client:
-            host = str(client[0]).strip()
-    headers = getattr(websocket, "headers", None)
-    forwarded = ""
-    if headers is not None:
-        raw_fwd = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
-        if isinstance(raw_fwd, str) and raw_fwd.strip():
-            hops = [part.strip() for part in raw_fwd.split(",") if part.strip()]
-            forwarded = hops[-1] if hops else ""
-    try:
-        direct = ipaddress.ip_address(host) if host else None
-    except ValueError:
-        direct = None
-    if direct is not None and direct.is_loopback and forwarded:
-        return _host_label(forwarded) or _host_label(host)
-    return _host_label(host)
+            peer = str(client[0]).strip()
+    resolved = resolve_client_ip(websocket)
+    if resolved != UNKNOWN_CLIENT:
+        return _host_label(resolved) or _host_label(peer)
+    return _host_label(peer)
 
 
 def _looks_like_ip_label(name: str) -> bool:
@@ -993,8 +984,24 @@ class BridgeManager:
                 return self._repo.get(connection_id) or updated
         return self._repo.get(connection_id) or updated
 
+    def _ha_state(self) -> Any | None:
+        db = getattr(self._repo, "db", None)
+        if db is None:
+            return None
+        if getattr(db, "dialect", None) not in {"sqlite", "postgresql"}:
+            return None
+        from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+        return HaStateRepo(db)
+
+    @staticmethod
+    def _bridge_job_key(connection_id: str) -> str:
+        return f"bridge:{connection_id}"
+
     async def resume_auto_connections(self) -> None:
-        """Boot-time: dial every connection with auto_reconnect enabled."""
+        """Dial every auto-reconnect connection this replica can claim."""
+        ha = self._ha_state()
+        owner = get_instance_id()
         for row in self._repo.list_auto_reconnect():
             if _is_inbound(row):
                 continue
@@ -1002,6 +1009,16 @@ class BridgeManager:
                 continue
             live = self._sessions.get(row.connection_id)
             if live is not None and not live.closed:
+                continue
+            existing = self._client_tasks.get(row.connection_id)
+            if existing is not None and not existing.done():
+                continue
+            if ha is not None and not ha.claim_job(
+                self._bridge_job_key(row.connection_id),
+                owner,
+                lease_seconds=BRIDGE_CLAIM_LEASE_SECONDS,
+                allow_same_owner=True,
+            ):
                 continue
             try:
                 await self.connect(row.connection_id, owner_user_id=row.owner_user_id)
@@ -1013,6 +1030,57 @@ class BridgeManager:
                 )
 
     async def _outbound_supervisor(self, connection_id: str) -> None:
+        """Own one outbound connection for this replica (DB lease + heartbeat)."""
+        ha = self._ha_state()
+        owner = get_instance_id()
+        job_key = self._bridge_job_key(connection_id)
+        if ha is not None and not ha.claim_job(
+            job_key,
+            owner,
+            lease_seconds=BRIDGE_CLAIM_LEASE_SECONDS,
+            allow_same_owner=True,
+        ):
+            logger.info("bridge connection %s is owned by another replica", connection_id)
+            return
+        stop = asyncio.Event()
+
+        async def heartbeat() -> None:
+            state = ha
+            if state is None:
+                return
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=BRIDGE_RENEW_SECONDS)
+                    return
+                except TimeoutError:
+                    try:
+                        renewed = await asyncio.to_thread(
+                            state.renew_job,
+                            job_key,
+                            owner,
+                            lease_seconds=BRIDGE_CLAIM_LEASE_SECONDS,
+                        )
+                    except Exception:
+                        logger.warning("bridge lease renewal failed", exc_info=True)
+                        continue
+                    if not renewed:
+                        logger.warning("bridge connection %s lost its lease", connection_id)
+                        return
+
+        beat = asyncio.create_task(heartbeat()) if ha is not None else None
+        try:
+            await self._outbound_supervisor_loop(connection_id)
+        finally:
+            stop.set()
+            if beat is not None:
+                beat.cancel()
+                with suppress(asyncio.CancelledError):
+                    await beat
+            if ha is not None:
+                with suppress(Exception):
+                    await asyncio.to_thread(ha.release_job, job_key, owner)
+
+    async def _outbound_supervisor_loop(self, connection_id: str) -> None:
         """Keep an outbound Bridge WS alive while auto_reconnect is on."""
         retried_auth = False
         while True:

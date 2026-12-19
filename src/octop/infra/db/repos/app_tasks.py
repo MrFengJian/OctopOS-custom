@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from octop.infra.db.lease import unix_now_sql
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import (
     DbRow,
@@ -183,45 +184,83 @@ class AppTaskRepo:
             raise RuntimeError(f"task insert failed: {app_id}/{task_id}")
         return row
 
-    def recover_expired(self, *, now: int) -> int:
+    def _lease_now(self, now: int | None) -> tuple[str, tuple[int, ...]]:
+        """SQL clock expression for lease arithmetic.
+
+        PostgreSQL always evaluates the database clock so replicas with skewed
+        clocks cannot steal each other's leases. SQLite is single-writer; an
+        explicit ``now`` is kept for deterministic tests.
+        """
+        if self._db.dialect == "postgresql" or now is None:
+            return unix_now_sql(self._db.dialect), ()
+        return "?", (int(now),)
+
+    def recover_expired(self, *, now: int | None = None) -> int:
         """Requeue running tasks whose lease expired (runner crash/restart)."""
+        now_expr, now_params = self._lease_now(now)
         with self._db.transaction() as conn:
             cursor = conn.execute(
                 "UPDATE light_app_tasks SET status = 'queued', lease_until = NULL "
-                "WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?",
-                (int(now),),
+                "WHERE status = 'running' AND lease_until IS NOT NULL "
+                f"AND lease_until <= {now_expr}",
+                now_params,
             )
         return int(cursor.rowcount)
 
-    def claim(self, task_id: str, *, now: int, lease_seconds: int) -> int | None:
+    def claim(self, task_id: str, *, now: int | None = None, lease_seconds: int) -> int | None:
         """Move one queued task to running; returns the lease expiry or None."""
-        lease_until = int(now) + max(1, int(lease_seconds))
+        now_expr, now_params = self._lease_now(now)
+        seconds = max(1, int(lease_seconds))
         with self._db.transaction() as conn:
             cursor = conn.execute(
                 "UPDATE light_app_tasks SET status = 'running', "
-                "started_at = COALESCE(started_at, ?), lease_until = ?, "
-                "attempts = attempts + 1 "
+                f"started_at = COALESCE(started_at, {now_expr}), "
+                f"lease_until = {now_expr} + ?, attempts = attempts + 1 "
                 "WHERE task_id = ? AND status = 'queued' AND cancel_requested = 0",
-                (int(now), lease_until, task_id),
+                (*now_params, *now_params, seconds, task_id),
             )
-        return lease_until if int(cursor.rowcount) > 0 else None
+            if int(cursor.rowcount) == 0:
+                return None
+            row = conn.execute(
+                "SELECT lease_until FROM light_app_tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+        return int(row["lease_until"]) if row is not None else None
 
     def heartbeat(
         self,
         task_id: str,
         *,
         lease_until: int,
-        now: int,
+        now: int | None = None,
         lease_seconds: int,
     ) -> int | None:
-        renewed = int(now) + max(1, int(lease_seconds))
+        now_expr, now_params = self._lease_now(now)
+        seconds = max(1, int(lease_seconds))
         with self._db.transaction() as conn:
             cursor = conn.execute(
-                "UPDATE light_app_tasks SET lease_until = ? "
+                f"UPDATE light_app_tasks SET lease_until = {now_expr} + ? "
                 "WHERE task_id = ? AND status = 'running' AND lease_until = ?",
-                (renewed, task_id, lease_until),
+                (*now_params, seconds, task_id, lease_until),
             )
-        return renewed if int(cursor.rowcount) > 0 else None
+            if int(cursor.rowcount) == 0:
+                return None
+            row = conn.execute(
+                "SELECT lease_until FROM light_app_tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+        return int(row["lease_until"]) if row is not None else None
+
+    def release(self, task_id: str, *, lease_until: int) -> bool:
+        """Return a running task to the queue without consuming an attempt."""
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE light_app_tasks SET status = 'queued', lease_until = NULL, "
+                "attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END "
+                "WHERE task_id = ? AND status = 'running' AND lease_until = ?",
+                (task_id, lease_until),
+            )
+        return int(cursor.rowcount) > 0
 
     def finish(
         self,

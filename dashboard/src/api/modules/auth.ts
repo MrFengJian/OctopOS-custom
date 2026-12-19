@@ -517,6 +517,28 @@ export const authApi = {
     return { ...raw, ...result };
   },
 
+  /** Read an apps-portal (MiniApp list) login link without consuming it. */
+  previewPortalAccess: (code: string) =>
+    request<AppAccessPreview>("/auth/app-access/portal/preview", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
+  /** Consume an apps-portal link and return a regular user session. */
+  exchangePortalAccess: async (code: string): Promise<AppAccessExchange> => {
+    const raw = await request<
+      RawLoginResponse & { redirect: string; scope: string; app_id: string }
+    >("/auth/app-access/portal/exchange", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+    const result = toLoginResult(raw);
+    if (isMfaChallenge(result)) {
+      throw new Error("Unexpected MFA challenge on portal exchange");
+    }
+    return { ...raw, ...result };
+  },
+
   /** Mint a one-time code to send to an agent's IM bot as `/bind <code>`. */
   createChannelBindCode: () =>
     request<ChannelBindCode>("/auth/channel-bindings/code", {

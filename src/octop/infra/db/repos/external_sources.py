@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from octop.infra.db.lease import unix_now_sql
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import (
     UNSET,
@@ -142,44 +143,97 @@ class ExternalSourceRepo:
             ).fetchone()
         return ExternalSourceRow.from_row(row) if row is not None else None
 
-    def list_due_polls(self, now: int, *, limit: int = 10) -> list[ExternalSourceRow]:
+    def _lease_now(self, now: int | None) -> tuple[str, tuple[int, ...]]:
+        """PostgreSQL uses the DB clock; SQLite keeps an explicit test override."""
+        if self._db.dialect == "postgresql" or now is None:
+            return unix_now_sql(self._db.dialect), ()
+        return "?", (int(now),)
+
+    def list_due_polls(self, now: int | None = None, *, limit: int = 10) -> list[ExternalSourceRow]:
+        now_expr, now_params = self._lease_now(now)
         with self._db.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM external_sources "
                 "WHERE kind = 'connector_poll' AND enabled = 1 "
-                "AND COALESCE(next_run_at, 0) <= ? ORDER BY id LIMIT ?",
-                (now, limit),
+                f"AND COALESCE(next_run_at, 0) <= {now_expr} ORDER BY id LIMIT ?",
+                (*now_params, limit),
             ).fetchall()
         return map_rows(rows, ExternalSourceRow)
 
-    def claim_poll(self, source_id: str, *, now: int, lease_seconds: int) -> bool:
+    def claim_poll(self, source_id: str, *, now: int | None = None, lease_seconds: int) -> bool:
+        now_expr, now_params = self._lease_now(now)
+        seconds = max(1, int(lease_seconds))
         with self._db.transaction() as conn:
             cur = conn.execute(
-                "UPDATE external_sources SET next_run_at = ?, updated_at = ? "
+                "UPDATE external_sources SET "
+                f"next_run_at = {now_expr} + ?, updated_at = {now_expr} "
                 "WHERE source_id = ? AND kind = 'connector_poll' AND enabled = 1 "
-                "AND COALESCE(next_run_at, 0) <= ?",
-                (now + lease_seconds, now_ts(), source_id, now),
+                f"AND COALESCE(next_run_at, 0) <= {now_expr}",
+                (*now_params, seconds, *now_params, source_id, *now_params),
             )
         return bool(cur.rowcount)
 
-    def record_poll_success(self, source_id: str, *, cursor_json: str, next_run_at: int) -> None:
-        now = now_ts()
+    def _poll_next_run_sql(
+        self,
+        now: int | None,
+        next_run_at: int | None,
+        next_run_delay_seconds: int | None,
+    ) -> tuple[str, tuple[int, ...]]:
+        now_expr, now_params = self._lease_now(now)
+        if next_run_delay_seconds is not None:
+            return f"{now_expr} + ?", (*now_params, max(0, int(next_run_delay_seconds)))
+        if next_run_at is not None:
+            return "?", (int(next_run_at),)
+        raise ValueError("next_run_at or next_run_delay_seconds is required")
+
+    def record_poll_success(
+        self,
+        source_id: str,
+        *,
+        cursor_json: str,
+        next_run_at: int | None = None,
+        next_run_delay_seconds: int | None = None,
+        now: int | None = None,
+    ) -> None:
+        now_expr, now_params = self._lease_now(now)
+        next_sql, next_params = self._poll_next_run_sql(now, next_run_at, next_run_delay_seconds)
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE external_sources SET cursor_json = ?, next_run_at = ?, "
-                "fail_count = 0, last_poll_at = ?, last_error = '', updated_at = ? "
-                "WHERE source_id = ?",
-                (cursor_json, next_run_at, now, now, source_id),
+                f"UPDATE external_sources SET cursor_json = ?, next_run_at = {next_sql}, "
+                f"fail_count = 0, last_poll_at = {now_expr}, last_error = '', "
+                f"updated_at = {now_expr} WHERE source_id = ?",
+                (
+                    cursor_json,
+                    *next_params,
+                    *now_params,
+                    *now_params,
+                    source_id,
+                ),
             )
 
-    def record_poll_error(self, source_id: str, *, error: str, next_run_at: int) -> None:
-        now = now_ts()
+    def record_poll_error(
+        self,
+        source_id: str,
+        *,
+        error: str,
+        next_run_at: int | None = None,
+        next_run_delay_seconds: int | None = None,
+        now: int | None = None,
+    ) -> None:
+        now_expr, now_params = self._lease_now(now)
+        next_sql, next_params = self._poll_next_run_sql(now, next_run_at, next_run_delay_seconds)
         with self._db.transaction() as conn:
             conn.execute(
                 "UPDATE external_sources SET fail_count = fail_count + 1, "
-                "next_run_at = ?, last_poll_at = ?, last_error = ?, updated_at = ? "
-                "WHERE source_id = ?",
-                (next_run_at, now, error[:2000], now, source_id),
+                f"next_run_at = {next_sql}, last_poll_at = {now_expr}, "
+                f"last_error = ?, updated_at = {now_expr} WHERE source_id = ?",
+                (
+                    *next_params,
+                    *now_params,
+                    error[:2000],
+                    *now_params,
+                    source_id,
+                ),
             )
 
     def delete(self, source_id: str) -> bool:

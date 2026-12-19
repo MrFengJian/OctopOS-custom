@@ -11,6 +11,8 @@ from typing import Any
 
 from octop.config import OctopConfig
 from octop.i18n import tr
+from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.ha import ha_enabled
 from octop.infra.setup.tls.acme_issue import issue_certificate_http01
 from octop.infra.setup.tls.listeners import TLS_HTTP_PORT, TLS_HTTPS_PORT
 from octop.infra.setup.tls.modes import (
@@ -169,6 +171,12 @@ class TlsManager:
         staging: bool = False,
         locale: str = "en",
     ) -> PreflightResult:
+        if ha_enabled():
+            raise OctopError(
+                ErrorCode.TLS_NOT_ELIGIBLE,
+                "built-in ACME is disabled in HA mode; terminate TLS outside Octop",
+                status=409,
+            )
         normalized = validate_issue_domain(domain, config)
         mode = tls_issue_mode(config)
         if mode == TlsIssueMode.NONE:

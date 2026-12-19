@@ -16,6 +16,12 @@ from octop.infra.apps.limits import public_slot
 from octop.infra.apps.service import AppService
 from octop.infra.apps.wiring import build_app_service
 from octop.infra.auth.guest_sessions import AppSessionService
+from octop.infra.auth.portal_links import (
+    PORTAL_REDIRECT,
+    consume_portal_link,
+    mint_apps_scope_token,
+    preview_portal_link,
+)
 from octop.infra.db.repos.users import UserRow
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.server import OctopServer
@@ -199,4 +205,83 @@ async def exchange_app_access(
         refresh_token=guest.refresh_token if guest is not None else None,
         guest_expires_in=guest.guest_expires_in if guest is not None else None,
         refresh_expires_in=guest.refresh_expires_in if guest is not None else None,
+    )
+
+
+# ----- apps portal (MiniApp list) links -------------------------------------
+
+
+@router.post(
+    "/portal/preview",
+    response_model=AppAccessPreviewOut,
+    dependencies=[Depends(_limit)],
+    summary="Preview a MiniApp list (apps portal) login link",
+    description=(
+        "Read-only: returns the Dashboard user the link will sign in as. Does not "
+        "consume the code, so link previews are harmless."
+    ),
+)
+async def preview_apps_portal_link(
+    body: AppAccessCodeBody,
+    response: Response,
+    server: OctopServer = Depends(get_server),
+) -> AppAccessPreviewOut:
+    if server.services is None:
+        raise OctopError(ErrorCode.INTERNAL_ERROR, "server is not started")
+    row = preview_portal_link(server.services, body.code)
+    if row is None or row.user_id is None:
+        raise _invalid()
+    user = _linked_user(server, int(row.user_id))
+    _no_store(response)
+    return AppAccessPreviewOut(
+        app_id="apps",
+        app_name="所有小程序",
+        username=user.username,
+        display_name=user.display_name or "",
+        expires_at=row.expires_at,
+    )
+
+
+@router.post(
+    "/portal/exchange",
+    response_model=AppAccessExchangeOut,
+    dependencies=[Depends(_limit)],
+    summary="Exchange an apps portal link for a regular user session",
+    description=(
+        "Consumes the one-time code and returns a normal OctopOS access token so "
+        "the dashboard opens /apps/all with the user's full permissions. The code "
+        "is single-use; a second exchange returns APP_ACCESS_LINK_INVALID."
+    ),
+)
+async def exchange_apps_portal_link(
+    body: AppAccessCodeBody,
+    response: Response,
+    server: OctopServer = Depends(get_server),
+) -> AppAccessExchangeOut:
+    if server.services is None:
+        raise OctopError(ErrorCode.INTERNAL_ERROR, "server is not started")
+    row = consume_portal_link(server.services, body.code)
+    if row is None or row.user_id is None:
+        raise _invalid()
+    user_row = _linked_user_row(server, int(row.user_id))
+    if str(user_row.kind or "member") != "member":
+        raise _invalid()
+    user = principal_from_user_row(user_row).user
+    if user is None:
+        raise _invalid()
+    token, ttl = mint_apps_scope_token(server.services, user_row=user_row)
+    server.services.audit_repo.write(
+        actor=f"user:{user.id}",
+        action="auth.portal_link.exchange",
+        target="apps",
+        payload=json.dumps({"scope": "apps", "redirect": PORTAL_REDIRECT}),
+    )
+    _no_store(response)
+    return AppAccessExchangeOut(
+        access_token=token,
+        expires_in=ttl,
+        scope="apps",
+        app_id="apps",
+        user=_user_json(user, locale=user.locale),
+        redirect=PORTAL_REDIRECT,
     )

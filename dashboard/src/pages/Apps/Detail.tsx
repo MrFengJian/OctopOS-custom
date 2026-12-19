@@ -1685,7 +1685,7 @@ export default function AppDetailPage({
           <Tag style={{ marginInlineEnd: 0 }}>{permissionText}</Tag>
         ) : undefined
       }
-      fill
+      fill={!isMobile}
       actions={
         <Space size={isMobile ? 4 : 8}>
           <Tooltip title={t("apps.assistantTitle")}>
@@ -1768,19 +1768,30 @@ export default function AppDetailPage({
               key: "ui",
               label: t("apps.uiTab"),
               children: (
-                <AppInterfaceTab
-                  loading={htmlLoading}
-                  escaped={appEscaped}
-                  blocked={htmlBlocked}
-                  hasHtml={detail.has_html}
-                  html={html}
-                  reloadKey={htmlReloadKey}
-                  frameRef={iframeRef}
-                  srcDoc={srcDoc}
-                  onOpenChat={() =>
-                    navigate(`/chat/${encodeURIComponent(detail.agent_id)}`)
-                  }
-                />
+                <div
+                  style={{
+                    // On mobile/narrow previews the page scrolls instead of
+                    // pinning the pane, so the iframe has no flex height to
+                    // fill — give its wrapper an explicit viewport height.
+                    height: isMobile
+                      ? "max(360px, calc(100dvh - 300px))"
+                      : "100%",
+                  }}
+                >
+                  <AppInterfaceTab
+                    loading={htmlLoading}
+                    escaped={appEscaped}
+                    blocked={htmlBlocked}
+                    hasHtml={detail.has_html}
+                    html={html}
+                    reloadKey={htmlReloadKey}
+                    frameRef={iframeRef}
+                    srcDoc={srcDoc}
+                    onOpenChat={() =>
+                      navigate(`/chat/${encodeURIComponent(detail.agent_id)}`)
+                    }
+                  />
+                </div>
               ),
             },
             ...(canViewMembers

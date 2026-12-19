@@ -25,6 +25,7 @@ from octop.infra.db.repos.team_waits import (
     WAIT_STATUS_CANCELLED,
     WAIT_STATUS_TIMED_OUT,
 )
+from octop.infra.instance import get_instance_id
 
 logger = logging.getLogger(__name__)
 
@@ -400,6 +401,7 @@ class TeamDispatcher:
                 "mode": "autopilot",
                 "attempt": attempt,
             },
+            owner_instance_id=get_instance_id(),
         )
         if wait is None:
             return DispatchOutcome(step.task_id, step.action, "skipped", "dispatch wait exists")

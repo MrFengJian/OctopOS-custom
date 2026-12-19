@@ -9,7 +9,7 @@ from typing import Any
 from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos._base import (
     DbRow,
-    insert_returning_id,
+    lock_light_app,
     map_rows,
     now_ts,
 )
@@ -63,27 +63,54 @@ class AppEventRepo:
         event_id: str | None = None,
     ) -> AppEventRow:
         event_id = event_id or f"evt_{new_short_id(14)}"
-        ts = now_ts()
         with self._db.transaction() as conn:
-            insert_returning_id(
+            lock_light_app(conn, self._db.dialect, app_id)
+            return self.create_in_conn(
                 conn,
-                "INSERT INTO light_app_events("
-                "event_id, app_id, event_type, source, summary, payload_json, created_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    event_id,
-                    app_id,
-                    event_type,
-                    source,
-                    summary,
-                    json.dumps(payload or {}, ensure_ascii=False),
-                    ts,
-                ),
+                app_id=app_id,
+                event_type=event_type,
+                source=source,
+                summary=summary,
+                payload=payload,
+                event_id=event_id,
             )
-        row = self.get_for_app(app_id, event_id)
+
+    def create_in_conn(
+        self,
+        conn: Any,
+        *,
+        app_id: str,
+        event_type: str,
+        source: str = "",
+        summary: str = "",
+        payload: dict[str, Any] | None = None,
+        event_id: str | None = None,
+    ) -> AppEventRow:
+        """Insert+read an inbox event inside a caller-held, app-locked transaction."""
+        event_id = event_id or f"evt_{new_short_id(14)}"
+        ts = now_ts()
+        conn.execute(
+            "INSERT INTO light_app_events("
+            "event_id, app_id, event_type, source, summary, payload_json, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (app_id, event_id) DO NOTHING",
+            (
+                event_id,
+                app_id,
+                event_type,
+                source,
+                summary,
+                json.dumps(payload or {}, ensure_ascii=False),
+                ts,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM light_app_events WHERE app_id = ? AND event_id = ?",
+            (app_id, event_id),
+        ).fetchone()
         if row is None:
             raise RuntimeError("event insert failed")
-        return row
+        return AppEventRow.from_row(row)
 
     def get_for_app(self, app_id: str, event_id: str) -> AppEventRow | None:
         """One app's inbox row; event ids are only unique within an app."""

@@ -56,6 +56,8 @@ spec:
               value: {{ .Values.service.port | quote }}
             - name: OCTOP_DATABASE_DRIVER
               value: postgresql
+            - name: OCTOP_HA
+              value: "1"
             - name: OCTOP_DATABASE_HOST
               value: {{ include "octop.database.host" . | quote }}
             - name: OCTOP_DATABASE_PORT
@@ -121,20 +123,20 @@ spec:
             {{- end }}
           startupProbe:
             httpGet:
-              path: /api/health
+              path: /api/health/ready
               port: http
             periodSeconds: 5
-            failureThreshold: 36
+            failureThreshold: 60
             timeoutSeconds: 5
           readinessProbe:
             httpGet:
-              path: /api/health
+              path: /api/health/ready
               port: http
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             httpGet:
-              path: /api/health
+              path: /api/health/live
               port: http
             periodSeconds: 30
             timeoutSeconds: 5

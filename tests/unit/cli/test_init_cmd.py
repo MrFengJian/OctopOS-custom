@@ -291,3 +291,27 @@ def test_init_env_vars_supply_credentials(fake_home: Path, monkeypatch: pytest.M
     paths = PathLayout(fake_home / ".octop")
     repo = UserRepo(SqlitePool(paths.db))
     assert repo.get_by_username("fromenv") is not None
+
+
+def test_init_handles_concurrent_admin_insert(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two replicas bootstrapping at once: the loser treats UNIQUE(username) as done."""
+    import sqlite3
+
+    from octop.infra.db.repos.users import UserRepo
+
+    real_create = UserRepo.create
+
+    def racing_create(self, *args, **kwargs):
+        real_create(self, *args, **kwargs)
+        raise sqlite3.IntegrityError("UNIQUE constraint failed: users.username")
+
+    monkeypatch.setattr(UserRepo, "create", racing_create)
+    runner = CliRunner()
+    result = runner.invoke(
+        cli,
+        ["init", "--admin-username", "alice", "--admin-password", "TestPass12", "--yes"],
+    )
+    assert result.exit_code == 0, result.output or str(result.exception)
+    assert "already exists, skipping" in result.output

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { readAppAccessParams } from "./AppAccessComplete";
+import {
+  readAppAccessParams,
+  readAppAccessTarget,
+} from "./AppAccessComplete";
 
 describe("readAppAccessParams", () => {
   it("prefers the hash and keeps the code out of the query string", () => {
@@ -16,5 +19,11 @@ describe("readAppAccessParams", () => {
 
   it("returns null when the link has no code", () => {
     expect(readAppAccessParams("", "")).toEqual({ code: null });
+  });
+
+  it("reads the apps-portal target from the query or hash", () => {
+    expect(readAppAccessTarget("", "?code=c&target=apps")).toBe("apps");
+    expect(readAppAccessTarget("#code=c&target=apps", "")).toBe("apps");
+    expect(readAppAccessTarget("", "?code=c")).toBeNull();
   });
 });

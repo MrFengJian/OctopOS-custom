@@ -49,6 +49,10 @@ class ProactiveCareConfigRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
 
+    @property
+    def db(self) -> DatabasePool:
+        return self._db
+
     def get(self, agent_id: str) -> ProactiveCareConfig:
         """Read the agent's proactive care configuration, returning defaults if not configured.
 

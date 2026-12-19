@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import inspect
 import logging
 import random
 import uuid
@@ -812,16 +813,72 @@ class CronManager:
             channel_chat_type=chat_type,
         )
 
+    def _system_job_period_seconds(self, trigger: Any) -> int:
+        """Best-effort period between consecutive firings for slot dedupe."""
+        try:
+            now = dt.datetime.now(ZoneInfo(self._timezone))
+            first = trigger.get_next_fire_time(None, now)
+            if first is not None:
+                second = trigger.get_next_fire_time(first, first + dt.timedelta(seconds=1))
+                if second is not None:
+                    return max(60, int((second - first).total_seconds()))
+        except Exception:
+            logger.warning("could not derive system job period; using 60s", exc_info=True)
+        return 60
+
+    def _wrap_system_job(self, job_id: str, period_seconds: int, func: Any) -> Any:
+        from octop.infra.db.repos.ha_state import HaStateRepo  # noqa: PLC0415
+
+        def claim() -> bool:
+            db = getattr(self._repos, "db", None)
+            if db is None:
+                return True
+            try:
+                return HaStateRepo(db).claim_system_job(job_id, period_seconds=period_seconds)
+            except Exception:
+                logger.exception("system job %s slot claim failed", job_id)
+                return False
+
+        if inspect.iscoroutinefunction(func):
+
+            async def _run_async(*args: Any, **kwargs: Any) -> Any:
+                if not await asyncio.to_thread(claim):
+                    logger.info("system job %s skipped: slot owned elsewhere", job_id)
+                    return None
+                return await func(*args, **kwargs)
+
+            return _run_async
+
+        def _run_sync(*args: Any, **kwargs: Any) -> Any:
+            if not claim():
+                logger.info("system job %s skipped: slot owned elsewhere", job_id)
+                return None
+            result = func(*args, **kwargs)
+            if inspect.isawaitable(result):
+
+                async def _await() -> Any:
+                    return await result
+
+                return asyncio.create_task(_await())
+            return result
+
+        return _run_sync
+
     def schedule_system_job(self, job_id: str, *, trigger: str, func: Any) -> None:
-        """Register a process-level job that is not stored in the cron DB."""
+        """Register a process-level job that is not stored in the cron DB.
+
+        Each firing claims a DB slot (``system_job_runs``) keyed by ``job_id``
+        so concurrently firing replicas run the job once per period.
+        """
         built = build_trigger(trigger, timezone=self._timezone)
         if isinstance(built, AgentlyMailTrigger):
             raise OctopError(
                 ErrorCode.CRON_TRIGGER_INVALID, "system jobs cannot use Agent Mail triggers"
             )
+        period = self._system_job_period_seconds(built)
         self._system_job_ids.add(job_id)
         self._scheduler.add_job(
-            func,
+            self._wrap_system_job(job_id, period, func),
             trigger=built,
             id=job_id,
             replace_existing=True,

@@ -16,6 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Any
 
+from octop.infra.db.lease import RENEW_SECONDS
+from octop.infra.db.repos.ha_state import ha_state_for_services
+from octop.infra.instance import get_instance_id
 from octop.infra.knowledge.graph_extract import GraphExtractor, get_graph_capability
 from octop.infra.knowledge.graph_store import (
     STATUS_FAILED,
@@ -37,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 # One document at a time; its chunks are extracted by a few parallel model calls.
 GRAPH_CONCURRENCY = 1
+GRAPH_JOB_LEASE_SECONDS = 600
 _CHUNK_WORKERS = 4
 _graph_semaphore: asyncio.Semaphore | None = None
 # Documents queued in this process, so a second build click does not queue them twice.
@@ -150,20 +154,57 @@ def build_document_graph(
 
 
 def enqueue_document_graph(services: Any, kb_id: str, doc_id: str) -> asyncio.Task[None]:
-    """Schedule one document's extraction outside the event loop."""
+    """Schedule one document's extraction outside the event loop.
+
+    A DB job claim (``job_claims``) prevents other replicas from extracting the
+    same document concurrently.
+    """
     loop = asyncio.get_running_loop()
     sem = _get_graph_semaphore()
     job = (kb_id, doc_id)
+    ha = ha_state_for_services(services)
+    owner = get_instance_id()
+    job_key = f"knowledge_graph:{kb_id}:{doc_id}"
+    if ha is not None and not ha.claim_job(
+        job_key, owner, lease_seconds=GRAPH_JOB_LEASE_SECONDS, allow_same_owner=True
+    ):
+
+        async def _skip() -> None:
+            return None
+
+        return asyncio.create_task(_skip())
     _queued.add(job)
 
     async def _run() -> None:
         async with sem:
+            if ha is not None and not ha.claim_job(
+                job_key, owner, lease_seconds=GRAPH_JOB_LEASE_SECONDS, allow_same_owner=True
+            ):
+                return
             # Leaving the queue before the build starts lets a reindex during it queue a rerun.
             _queued.discard(job)
+            future = loop.run_in_executor(None, build_document_graph, services, kb_id, doc_id)
             try:
-                await loop.run_in_executor(None, build_document_graph, services, kb_id, doc_id)
-            except Exception:
-                logger.warning("knowledge graph build failed for %s", doc_id, exc_info=True)
+                while True:
+                    done, _pending = await asyncio.wait({future}, timeout=RENEW_SECONDS)
+                    if done:
+                        try:
+                            future.result()
+                        except Exception:
+                            logger.warning(
+                                "knowledge graph build failed for %s", doc_id, exc_info=True
+                            )
+                        break
+                    if ha is not None:
+                        await asyncio.to_thread(
+                            ha.renew_job,
+                            job_key,
+                            owner,
+                            lease_seconds=GRAPH_JOB_LEASE_SECONDS,
+                        )
+            finally:
+                if ha is not None:
+                    await asyncio.to_thread(ha.release_job, job_key, owner)
 
     return asyncio.create_task(_run())
 

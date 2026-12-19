@@ -1,0 +1,73 @@
+# 企业高可用部署（多副本共享 PostgreSQL）
+
+> 决策依据：[ADR 004](./adr/004-high-availability.md)；分解与验收：[design/ha-final-execution-plan.md](../design/ha-final-execution-plan.md)；一致性契约：[consistency-contract.md](./consistency-contract.md)。
+> 中文快速上手仍见 [cluster_CN.md](./cluster_CN.md)。
+
+## 1. 拓扑
+
+```text
+             入口 LB / Ingress（TLS 终止、cookie 亲和 OCTOP_AFFINITY、长 WS 超时）
+                    │                         │
+              Octop 副本 A               Octop 副本 B
+              HTTP / MiniApp / WS        HTTP / MiniApp / WS
+              cron / channel / task 租约  cron / channel / task 租约
+                    └────────────┬────────────┘
+                         PostgreSQL（控制面 + memory/checkpoint + KB/向量 + 租约/状态）
+                         workspace：可迁移 backend（PG / OpenSandbox / TOS 等）
+                         PG 备份/高可用由客户或托管服务提供
+```
+
+## 2. 前置条件
+
+- **PostgreSQL 控制面**：`OCTOP_HA=1` 时拒绝 SQLite（`open_database` 与启动/绑定路径均校验，明确报错）。`pyproject`/镜像需带 `psycopg`。
+- **同版本副本**：滚动升级期间新副本启动会执行迁移；旧副本 readiness 变 503 后退出流量（见 §5）。
+- **可迁移 workspace backend**：专家工作区不得依赖本机盘或 Pod `emptyDir`；用用户策略 `allowed_backend_types` 禁止 `local_shell` 一类本机 backend。
+- **入口**：按 cookie 固定同一浏览器到同一副本；WS 长连接超时足够大；健康检查使用 `/api/health/ready`。
+- **时钟**：主机与 PostgreSQL 需要 NTP 同步；租约/抢占/续约在 SQL 内使用 DB 时钟，但业务时间戳（cron/展示）仍依赖节点时钟。
+- **初始化与 TLS**：`OCTOP_HA=1` 禁用内置 ACME 与 setup wizard 写入。使用 Ingress/负载均衡终止 TLS；首次管理员通过 `octop init`（容器 entrypoint 读 `OCTOP_DEFAULT_PASSWORD`）完成，扩副本前先完成引导。
+- **PostgreSQL HA/备份**：Octop 不负责数据库故障转移；同步复制 RPO=0，异步复制为秒级；定期 `pg_dump`/`pg_restore` 演练。
+
+## 3. 故障切换语义与 RTO/RPO
+
+| 故障对象 | 行为 | 目标 |
+|---|---|---|
+| HTTP / 浏览器 | 断开 → LB 路由到存活副本 → 刷新续聊（历史/checkpoint/memory 在 PG）；in-flight turn 中断 | LB 健康检查周期 10–30s 级 |
+| Cron / IM 通道 / 连接器租约 | 行级租约到期后其他副本接管；cron 至少一次；IM 重连一次 | ≤90s |
+| 专家 workspace | 必须置于可迁移 backend | 部署前置 |
+| PostgreSQL | 由托管服务或流复制提供；RPO 由复制模式决定 | 客户/DBA 定义 |
+| 后台单例（system job / proactive / team sweeper / knowledge 索引 / bridge） | DB 槽位/租约 + 心跳；崩溃后由其他副本在租期到期后接管 | 与租期一致（≤90s 级，coalesce/expert 900s 除外） |
+
+## 4. 多副本关键机制
+
+- **行级租约**：cron、channel、app schedule、app task、external delivery、system job（`system_job_runs`）、proactive（`proactive_care_state`）、knowledge index/graph 与 bridge（`job_claims`）均在 DB 内抢占，使用 DB 时钟 + 条件 UPDATE。
+- **副本存活**：每副本每 15s 写 `instance_presence`，TTL 60s；优雅退出删除。team `member_reply` wait 记录 `owner_instance_id`，只回收失联 owner 的 wait。
+- **MiniApp 并发**：同 app 短写事务用事务级 advisory lock 串行；长操作（source run）用会话级锁 `light_app_ops:{app_id}`（PG）；同 target delivery 单飞使用 `(target_type,target_id)` + 事务锁。
+- **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查 `_started`、`database_bound`、DB ping、core/fork schema 均等于期望版本。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
+- **可信代理**：`launch.py` 关闭 uvicorn `proxy_headers`，由 `client_ip.py` 单一路径按 `OCTOP_TRUSTED_PROXIES`（逗号分隔 CIDR，默认 loopback）从右往左解析 XFF；`setup.py`、bridge WS 使用同一解析。
+- **部署清单**：Helm 与 `docker-compose.cluster.yml` 已设 `OCTOP_HA=1` 与探针；compose 自带本地 volume 仅用于控制面演练降级，真实 HA 需共享/可迁移 workspace backend。
+
+## 5. 滚动升级
+
+- 新副本启动在 advisory lock 下运行迁移（只跑一次），就绪后 LB 放量；旧副本因 schema 版本不再等于期望版本而 `/ready` 503 退出流量。
+- 要求新旧副本共存时，迁移必须只加列/加表，并将 readiness 语义放宽为 `current >= expected`（需同步调整测试与本文档）。
+- 升级前先备份；回滚需使用兼容旧版本的 schema（向后兼容迁移）。
+
+## 6. 演练
+
+`deploy/docker/ha-drill.sh`：
+
+```bash
+# 启两副本 + PG（需要本机 docker 与 curl）
+bash deploy/docker/ha-drill.sh up
+# 等两副本 /api/health/ready 均 200 后强杀 A，观察 B 保持 ready 并接管后台任务
+bash deploy/docker/ha-drill.sh kill-a
+# 查看状态 / 日志
+bash deploy/docker/ha-drill.sh check
+bash deploy/docker/ha-drill.sh down
+```
+
+脚本仅验证控制面与单例租约接管；workspace 使用共享 backend 时再验证文件可见性。
+
+## 7. 已知限制
+
+见 [consistency-contract.md](./consistency-contract.md) §2（不承诺严格 FIFO、coalesced expert 跨副本可能拆分、每副本全量专家、进程内限流、本机文件/connector-cli/飞书去重、bridge 失租短时并存等）。

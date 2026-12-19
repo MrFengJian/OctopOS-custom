@@ -125,10 +125,12 @@ async def test_integration_list_and_health(world: World) -> None:
         payload={"summary": "created"},
     )
     delivery = world.repos.external_delivery_repo.list_by_event(ingested.event.event_id)[0]
+    claimed = world.repos.external_delivery_repo.claim(delivery.delivery_id, lease_seconds=60)
+    assert claimed is not None and claimed.lease_until is not None
     world.repos.external_delivery_repo.finish(
         delivery.delivery_id,
+        lease_until=claimed.lease_until,
         status="dead",
-        attempt=6,
         last_error="app target is no longer writable",
     )
 

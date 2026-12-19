@@ -3144,6 +3144,95 @@ def _ensure_light_app_external_write_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_oauth_server_schema(db: DatabasePool) -> None:
+    """Create v54 OAuth 2.1 authorization server tables (clients/codes/refresh)."""
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oauth_clients ("
+            "client_id TEXT PRIMARY KEY, "
+            "client_name TEXT NOT NULL DEFAULT '', "
+            "client_secret_hash TEXT, "
+            "redirect_uris_json TEXT NOT NULL DEFAULT '[]', "
+            "grant_types_json TEXT NOT NULL DEFAULT "
+            '\'["authorization_code","refresh_token"]\', '
+            "response_types_json TEXT NOT NULL DEFAULT '[\"code\"]', "
+            "token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none', "
+            "scope TEXT NOT NULL DEFAULT '', "
+            "created_at INTEGER NOT NULL, "
+            "created_ip TEXT NOT NULL DEFAULT '', "
+            "disabled_at INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oauth_authorization_codes ("
+            "code_hash TEXT PRIMARY KEY, "
+            "client_id TEXT NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "redirect_uri TEXT NOT NULL, "
+            "scope TEXT NOT NULL DEFAULT '', "
+            "code_challenge TEXT NOT NULL, "
+            "code_challenge_method TEXT NOT NULL DEFAULT 'S256', "
+            "resource TEXT NOT NULL DEFAULT '', "
+            "expires_at INTEGER NOT NULL, "
+            "consumed_at INTEGER, "
+            "created_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires "
+            "ON oauth_authorization_codes(expires_at)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS oauth_refresh_tokens ("
+            "token_hash TEXT PRIMARY KEY, "
+            "family_id TEXT NOT NULL, "
+            "client_id TEXT NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "scope TEXT NOT NULL DEFAULT '', "
+            "resource TEXT NOT NULL DEFAULT '', "
+            "password_version INTEGER NOT NULL DEFAULT 0, "
+            "mfa_version INTEGER NOT NULL DEFAULT 0, "
+            "expires_at INTEGER NOT NULL, "
+            "created_at INTEGER NOT NULL, "
+            "rotated_at INTEGER, "
+            "revoked_at INTEGER, "
+            "revoked_reason TEXT NOT NULL DEFAULT '')"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_refresh_family ON oauth_refresh_tokens(family_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_refresh_client ON oauth_refresh_tokens(client_id)"
+        )
+
+
+def _ensure_ha_leases_schema(db: DatabasePool) -> None:
+    """Create v53 HA lease/state tables, team wait owner and delivery single-flight index."""
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS system_job_runs ("
+            "job_id TEXT PRIMARY KEY, next_due_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS proactive_care_state ("
+            "agent_id TEXT PRIMARY KEY, next_allowed_at INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS instance_presence ("
+            "instance_id TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS job_claims ("
+            "job_key TEXT PRIMARY KEY, owner_instance_id TEXT NOT NULL, "
+            "lease_until INTEGER NOT NULL)"
+        )
+        if _table_exists(db, "external_deliveries"):
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_external_deliveries_target_delivering "
+                "ON external_deliveries(target_type, target_id) WHERE status = 'delivering'"
+            )
+    if _table_exists(db, "team_waits"):
+        _ensure_column(db, "team_waits", "owner_instance_id", "TEXT")
+
+
 def _ensure_app_setup_plans_schema(db: DatabasePool) -> None:
     """Create the v45 setup-plan table and app link idempotently."""
     pk = _integer_pk_sql(db)
@@ -4244,6 +4333,16 @@ def _max_discovered_version(dialect: str) -> int:
     return max(versions) if versions else 0
 
 
+def current_core_schema_version(db: DatabasePool) -> int:
+    """Public alias for the applied core schema version (0 when table is missing)."""
+    return _current_version(db)
+
+
+def max_core_schema_version(dialect: str) -> int:
+    """Public alias for the highest core migration known to this build."""
+    return _max_discovered_version(dialect)
+
+
 def _reconcile_pre_squash_schema_version(db: DatabasePool) -> None:
     """Clamp develop DBs that applied split 005–009 down to the consolidated max.
 
@@ -4697,6 +4796,8 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     50: _ensure_light_app_tasks_schema,
     51: _ensure_usage_attribution_schema,
     52: _ensure_light_app_external_write_schema,
+    53: _ensure_ha_leases_schema,
+    54: _ensure_oauth_server_schema,
 }
 
 

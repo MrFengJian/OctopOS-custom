@@ -40,6 +40,20 @@ def is_unique_violation(exc: BaseException) -> bool:
     return pg_errors is not None and isinstance(exc, pg_errors.UniqueViolation)
 
 
+def lock_light_app(conn: Any, dialect: str, app_id: str) -> None:
+    """Serialize short MiniApp write transactions per app on PostgreSQL.
+
+    Must be the first statement of the transaction. Transaction-scoped, so it
+    releases on commit/rollback and cannot deadlock with itself. SQLite already
+    runs a single writer, so this is a no-op there.
+    """
+    if dialect == "postgresql":
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(?::text))",
+            (f"light_app:{app_id}",),
+        )
+
+
 def map_rows[R_co](rows: Sequence[DbRow], cls: type[_FromRow[R_co]]) -> list[R_co]:
     return [cls.from_row(r) for r in rows]
 
