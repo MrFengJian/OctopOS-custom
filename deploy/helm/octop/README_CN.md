@@ -44,9 +44,10 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 | `replicaCount` | 可选 | 默认 2。没有 HPA，要改副本数就改这个值再 upgrade |
 | `config.timezone` | 可选 | 默认 `Asia/Shanghai` |
 | `postgresql.enabled` | 可选 | 默认 true，仅部署单副本 pgvector 供试用。生产 HA 必须设为 false 并接入外部高可用 PostgreSQL |
-| `production` | 可选 | `values.production.yaml` 中为 true；生产 profile 拒绝继续使用自带 PostgreSQL |
+| `production` | 可选 | `values.production.yaml` 中为 true；拒绝自带 PostgreSQL、`config.strictWorkspace=false` 与 `backup.remoteEnabled=false` |
 | `database.caSecret` / `caSecretKey` | 可选 | 已有 Secret，存放数据库 CA（默认 key `ca.crt`）；只读挂载并作为 `OCTOP_DATABASE_SSLROOTCERT` |
 | `backup.remoteEnabled` / `remoteBackendId` | 生产 HA | 注入 `OCTOP_BACKUP_REMOTE_ENABLED` + `OCTOP_BACKUP_REMOTE_BACKEND_ID`；HA 必须有共享远端备份目标并由外部调度 |
+| `metrics.tokenSecret` / `tokenSecretKey` | 可选（生产样例已设置） | 从已有 Secret（默认 key `token`）注入 `OCTOP_METRICS_TOKEN`，供 Prometheus 只读抓取 |
 | `podSecurityContext` / `containerSecurityContext` | 可选 | 非 root UID 10001、只读根文件系统、drop capabilities、RuntimeDefault seccomp（`/data` 与 `/tmp` 为可写 emptyDir） |
 | `networkPolicy.enabled` | 可选 | 生成限制服务端入站的 NetworkPolicy；如 CNI 强制出站策略，在 `networkPolicy.egress` 补规则 |
 | `topologySpreadConstraints` | 可选 | 留空使用 hostname + zone 打散约束（`ScheduleAnyway`） |
@@ -210,10 +211,12 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
   --version 1.0.3-b9 -n octop -f my-production-values.yaml
 ```
 
-生产 profile 下若仍启用 `postgresql.enabled`，chart 会直接渲染失败：自带单副本数据库
-仅作试用，没有 HA/PITR。生产应使用托管 PostgreSQL 或带 WAL/PITR 的自建流复制。
-数据库凭据、管理员、TLS 证书与私有 CA（`database.caSecret`）都用预创建的 Secret；
-chart 不渲染口令或证书。
+生产 profile 下若仍启用 `postgresql.enabled`、`config.strictWorkspace=false`
+或 `backup.remoteEnabled=false`，chart 会直接渲染失败：自带单副本数据库仅作试用，
+没有 HA/PITR；节点本地 workspace 在 Pod 丢失后会丢数据；备份需要共享远端目标。
+生产应使用托管 PostgreSQL 或带 WAL/PITR 的自建流复制。数据库凭据、管理员、TLS 证书、
+指标抓取 token（`metrics.tokenSecret`）与私有 CA（`database.caSecret`）都用预创建的
+Secret；chart 不渲染口令或证书。
 
 默认 Pod 加固：非 root UID/GID 10001、只读根文件系统、禁止提权、drop 全部
 capabilities、RuntimeDefault seccomp；`/data` 与 `/tmp` 挂可写 emptyDir；

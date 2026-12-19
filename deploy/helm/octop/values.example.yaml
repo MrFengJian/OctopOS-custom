@@ -46,6 +46,12 @@ backup:
   remoteEnabled: false
   remoteBackendId: ""
 
+# Read-only bearer token for Prometheus scraping. Create a Secret with key
+# `token` and set tokenSecret to its name; leave empty to require an admin JWT.
+metrics:
+  tokenSecret: ""
+  tokenSecretKey: token
+
 # Pod hardening. The image runs as numeric UID 10001; /data and /tmp are
 # writable emptyDir mounts while the root filesystem stays read-only.
 podSecurityContext:

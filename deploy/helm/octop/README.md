@@ -44,9 +44,10 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 | `replicaCount` | Optional | Default 2. There is no HPA; change this value and upgrade |
 | `config.timezone` | Optional | Default `Asia/Shanghai` |
 | `postgresql.enabled` | Optional | Default true deploys a single-replica pgvector StatefulSet for trial use only. Production HA must set false and use external HA PostgreSQL |
-| `production` | Optional | `true` in `values.production.yaml`; rejects bundled PostgreSQL and denotes the production profile |
+| `production` | Optional | `true` in `values.production.yaml`; rejects bundled PostgreSQL, `config.strictWorkspace=false`, and `backup.remoteEnabled=false` |
 | `database.caSecret` / `caSecretKey` | Optional | Existing Secret with DB CA bundle (default key `ca.crt`); mounted read-only and used as `OCTOP_DATABASE_SSLROOTCERT` |
 | `backup.remoteEnabled` / `remoteBackendId` | Production HA | Inject `OCTOP_BACKUP_REMOTE_ENABLED` + `OCTOP_BACKUP_REMOTE_BACKEND_ID`; HA requires a shared remote backup destination and external scheduling |
+| `metrics.tokenSecret` / `tokenSecretKey` | Optional (production sample sets it) | Inject `OCTOP_METRICS_TOKEN` from an existing Secret (default key `token`) for read-only Prometheus scraping |
 | `podSecurityContext` / `containerSecurityContext` | Optional | Non-root UID 10001, read-only root filesystem, dropped capabilities, RuntimeDefault seccomp (`/data` and `/tmp` are writable emptyDir mounts) |
 | `networkPolicy.enabled` | Optional | Renders a NetworkPolicy restricting server ingress; add `networkPolicy.egress` rules if your CNI enforces egress |
 | `topologySpreadConstraints` | Optional | Empty uses hostname + zone spread constraints (`ScheduleAnyway`) |
@@ -212,12 +213,15 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
   --version 1.0.3-b9 -n octop -f my-production-values.yaml
 ```
 
-The production profile fails to render if `postgresql.enabled` is still true:
-the bundled single-replica database is trial-only and has no HA/PITR. Use a
-managed PostgreSQL or a replicated PostgreSQL service with WAL/PITR backups.
-Create existing Secrets for the database credentials, admin account, TLS
-certificate, and (for private CA) the database CA (`database.caSecret`); the
-chart never renders passwords or certificates.
+The production profile fails to render if `postgresql.enabled` is still true,
+`config.strictWorkspace` is false, or `backup.remoteEnabled` is false: the
+bundled single-replica database is trial-only and has no HA/PITR, node-local
+workspaces lose data on pod loss, and backups need a shared remote target.
+Use a managed PostgreSQL or a replicated PostgreSQL service with WAL/PITR
+backups. Create existing Secrets for the database credentials, admin account,
+TLS certificate, metrics scrape token (`metrics.tokenSecret`), and (for
+private CA) the database CA (`database.caSecret`); the chart never renders
+passwords or certificates.
 
 Pod hardening defaults: non-root UID/GID 10001, read-only root filesystem,
 `allowPrivilegeEscalation: false`, all capabilities dropped, RuntimeDefault

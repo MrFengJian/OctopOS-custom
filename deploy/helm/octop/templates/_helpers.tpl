@@ -61,7 +61,15 @@ app.kubernetes.io/component: postgres
 {{- end -}}
 
 {{- define "octop.validateProduction" -}}
-{{- if and .Values.production .Values.postgresql.enabled -}}
+{{- if .Values.production -}}
+{{- if .Values.postgresql.enabled -}}
 {{- fail "production profile requires external HA PostgreSQL: set postgresql.enabled=false and database.host" -}}
+{{- end -}}
+{{- if not .Values.config.strictWorkspace -}}
+{{- fail "production profile requires config.strictWorkspace=true (reject node-local expert workspaces)" -}}
+{{- end -}}
+{{- if not .Values.backup.remoteEnabled -}}
+{{- fail "production profile requires backup.remoteEnabled=true with a shared remote backup target" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}

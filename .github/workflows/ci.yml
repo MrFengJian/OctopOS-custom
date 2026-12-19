@@ -212,7 +212,8 @@ jobs:
             exit 1
           fi
           for needle in 'kind: NetworkPolicy' 'readOnlyRootFilesystem: true' \
-            'runAsNonRoot: true' 'topologySpreadConstraints:' 'OCTOP_BACKUP_REMOTE_ENABLED'; do
+            'runAsNonRoot: true' 'topologySpreadConstraints:' 'OCTOP_BACKUP_REMOTE_ENABLED' \
+            'OCTOP_METRICS_TOKEN'; do
             grep -q "$needle" /tmp/octop-prod.yaml || {
               echo "production render missing: $needle"
               exit 1
@@ -222,6 +223,18 @@ jobs:
             -f deploy/helm/octop/values.production.yaml \
             --set postgresql.enabled=true >/dev/null 2>/tmp/helm-err; then
             echo "expected production profile with bundled PostgreSQL to fail"
+            exit 1
+          fi
+          if helm template octop deploy/helm/octop -n octop \
+            -f deploy/helm/octop/values.production.yaml \
+            --set config.strictWorkspace=false >/dev/null 2>/tmp/helm-err; then
+            echo "expected production profile without strictWorkspace to fail"
+            exit 1
+          fi
+          if helm template octop deploy/helm/octop -n octop \
+            -f deploy/helm/octop/values.production.yaml \
+            --set backup.remoteEnabled=false >/dev/null 2>/tmp/helm-err; then
+            echo "expected production profile without remote backup to fail"
             exit 1
           fi
           helm template octop deploy/helm/octop -n octop \

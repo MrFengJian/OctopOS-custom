@@ -1,8 +1,8 @@
 # Production HA profile sample for deploy/helm/octop.
 #
 # Copy this file, replace the placeholder host and backup backend id, create the
-# referenced Secrets (database credentials, admin password, TLS, optional DB CA)
-# before install, then render/install with:
+# referenced Secrets (database credentials, admin password, TLS, optional DB CA,
+# metrics scrape token) before install, then render/install with:
 #
 #   helm template octop deploy/helm/octop -n octop -f my-production-values.yaml
 #   helm upgrade --install octop deploy/helm/octop -n octop -f my-production-values.yaml
@@ -33,6 +33,7 @@ database:
   statementTimeoutMs: 30000
 
 config:
+  # Required by `production: true`; rejects node-local workspaces at startup/readiness.
   strictWorkspace: true
 
 backup:
@@ -41,6 +42,12 @@ backup:
   # disables the in-process automatic backup scheduler.
   remoteEnabled: true
   remoteBackendId: "1"
+
+metrics:
+  # Existing Secret with key `token` holding the read-only scrape token
+  # (same value as Prometheus credentials_file / OCTOP_METRICS_TOKEN).
+  tokenSecret: octop-metrics
+  tokenSecretKey: token
 
 networkPolicy:
   enabled: true

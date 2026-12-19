@@ -157,6 +157,13 @@ spec:
             - name: OCTOP_BACKUP_REMOTE_BACKEND_ID
               value: {{ required "backup.remoteBackendId is required when backup.remoteEnabled is true" .Values.backup.remoteBackendId | quote }}
             {{- end }}
+            {{- with .Values.metrics.tokenSecret }}
+            - name: OCTOP_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $.Values.metrics.tokenSecretKey | default "token" | quote }}
+            {{- end }}
             {{- if .Values.cubeSandbox.enabled }}
             {{- $secret := required "cubeSandbox.existingSecret is required when CubeSandbox is enabled" .Values.cubeSandbox.existingSecret }}
             - name: CUBE_API_URL
