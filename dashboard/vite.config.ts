@@ -227,6 +227,7 @@ export default defineConfig(({ mode }) => {
           "logo_horizontal_white.png",
           "pwa-192.png",
           "pwa-512.png",
+          "pwa-512-maskable.png",
           "apple-touch-icon.png",
         ],
         workbox: {
