@@ -42,6 +42,10 @@ jobs:
             OCTOP_IMAGE_VARIANT=lite
           tags: octop:ha-drill
           load: true
+          # --load cannot export buildx provenance/SBOM attestations; match
+          # docker-publish.yml so the image loads locally for the drill.
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=ha-drill
           cache-to: type=gha,mode=max,scope=ha-drill
 
