@@ -59,3 +59,9 @@ app.kubernetes.io/component: postgres
 {{- printf "https://%s" .Values.ingress.host -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "octop.validateProduction" -}}
+{{- if and .Values.production .Values.postgresql.enabled -}}
+{{- fail "production profile requires external HA PostgreSQL: set postgresql.enabled=false and database.host" -}}
+{{- end -}}
+{{- end -}}

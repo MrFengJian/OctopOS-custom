@@ -261,12 +261,21 @@ async def run_auto_backup(server: OctopServer) -> BackupFileInfo | None:
     failed/unverified mirror raises ``BACKUP_REMOTE_FAILED`` after the local
     archive is written (and local prune has already run).
     """
+    config = load_config(server.paths.config)
+    from octop.infra.ha import assert_ha_capability_allowed  # noqa: PLC0415
+
+    if not config.backup.remote_enabled:
+        assert_ha_capability_allowed(
+            "backup.auto",
+            "HA mode disables node-local automatic backups; set a shared remote backup "
+            "target (OCTOP_BACKUP_REMOTE_ENABLED and OCTOP_BACKUP_REMOTE_BACKEND_ID) "
+            "and trigger backups from an external scheduler",
+        )
     if _lock.locked():
         logger.info("auto backup skipped: another backup is already running")
         return None
 
     async with hold_backup_lock("auto"):
-        config = load_config(server.paths.config)
         if server.services is None:
             logger.warning("auto backup skipped: server services not ready")
             return None
@@ -358,6 +367,14 @@ async def run_auto_backup(server: OctopServer) -> BackupFileInfo | None:
 def apply_auto_backup_schedule(cron_manager: CronManager, *, server: OctopServer) -> None:
     """Register or remove the auto-backup system job from current config."""
     cron_manager.unschedule_system_job(AUTO_BACKUP_JOB_ID)
+    from octop.infra.ha import ha_enabled  # noqa: PLC0415
+
+    if ha_enabled():
+        logger.info(
+            "HA mode disables in-process automatic backup scheduling; "
+            "use a shared remote backup target with an external scheduler"
+        )
+        return
     config = load_config(server.paths.config)
     if not config.backup.auto_enabled:
         logger.info("auto backup disabled; system job not scheduled")

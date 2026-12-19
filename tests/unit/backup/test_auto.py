@@ -137,3 +137,23 @@ def test_apply_auto_backup_schedule_registers_when_enabled(tmp_path: Path) -> No
     kwargs = cron.schedule_system_job.call_args
     assert kwargs.args[0] == AUTO_BACKUP_JOB_ID
     assert kwargs.kwargs["trigger"] == "cron:0 4 * * *"
+
+
+def test_apply_auto_backup_schedule_disabled_in_ha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOP_HA", "1")
+    paths = MagicMock()
+    paths.config = tmp_path / "config.json"
+    load_config(paths.config)
+    persist_backup_config(
+        paths.config,
+        BackupConfig(auto_enabled=True, schedule="cron:0 4 * * *", retention_count=7),
+    )
+    cron = MagicMock()
+    server = MagicMock()
+    server.paths = paths
+
+    apply_auto_backup_schedule(cron, server=server)
+    cron.unschedule_system_job.assert_called_once_with(AUTO_BACKUP_JOB_ID)
+    cron.schedule_system_job.assert_not_called()

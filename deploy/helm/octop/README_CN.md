@@ -43,7 +43,14 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 | `image.tag` | 建议填写 | 留空则用 chart 的 `appVersion`。请写成仓库里真实存在的版本 |
 | `replicaCount` | 可选 | 默认 2。没有 HPA，要改副本数就改这个值再 upgrade |
 | `config.timezone` | 可选 | 默认 `Asia/Shanghai` |
-| `postgresql.enabled` | 可选 | 默认 true，由 chart 部署 pgvector。托管库设为 false，并填写 `database.host` |
+| `postgresql.enabled` | 可选 | 默认 true，仅部署单副本 pgvector 供试用。生产 HA 必须设为 false 并接入外部高可用 PostgreSQL |
+| `production` | 可选 | `values.production.yaml` 中为 true；生产 profile 拒绝继续使用自带 PostgreSQL |
+| `database.caSecret` / `caSecretKey` | 可选 | 已有 Secret，存放数据库 CA（默认 key `ca.crt`）；只读挂载并作为 `OCTOP_DATABASE_SSLROOTCERT` |
+| `backup.remoteEnabled` / `remoteBackendId` | 生产 HA | 注入 `OCTOP_BACKUP_REMOTE_ENABLED` + `OCTOP_BACKUP_REMOTE_BACKEND_ID`；HA 必须有共享远端备份目标并由外部调度 |
+| `podSecurityContext` / `containerSecurityContext` | 可选 | 非 root UID 10001、只读根文件系统、drop capabilities、RuntimeDefault seccomp（`/data` 与 `/tmp` 为可写 emptyDir） |
+| `networkPolicy.enabled` | 可选 | 生成限制服务端入站的 NetworkPolicy；如 CNI 强制出站策略，在 `networkPolicy.egress` 补规则 |
+| `topologySpreadConstraints` | 可选 | 留空使用 hostname + zone 打散约束（`ScheduleAnyway`） |
+| `podDisruptionBudget` | 可选 | `maxUnavailable: 1`；`replicaCount=1` 时不渲染 PDB |
 | `shm.enabled` | 完整版镜像时打开 | 精简版保持 false。虚拟桌面、本地向量、OCR 需要 `<版本>-full`，并打开这项 |
 
 管理员口令至少 8 位，同时包含字母和数字，并且不要用常见弱密码。不合格时不会创建管理员，每个 Pod 各自进入设置向导。初始化完成后，再改 `octop-admin` 不会改掉已经建好的控制台密码；再改 `octop-pg` 也不会改掉数据卷里已经建好的数据库账号。数据库账号要先在库里 `ALTER USER`，再更新 Secret。控制台密码在登录后自行修改。
@@ -189,6 +196,41 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 ```
 
 升级后，在管理后台添加 CubeSandbox 后端，填写 Template ID 并运行连通性测试，随后为专家选择该后端。使用同一专家跨 Pod 访问工作区，可验证副本之间能复用沙箱。修改 Secret 后需重启 Octop Pod 才能读到新值。
+
+## 生产 HA profile
+
+`values.production.yaml` 是生产 profile 样例：`production: true`、关闭自带
+PostgreSQL、开启 `strictWorkspace`、NetworkPolicy 与远端备份 env 约定。安装前替换
+`database.host`、`backup.remoteBackendId`、域名与镜像：
+
+```bash
+cp deploy/helm/octop/values.production.yaml my-production-values.yaml
+# 编辑 database.host、ingress.host、backup.remoteBackendId、image.tag 与 Secret 名
+helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
+  --version 1.0.3-b9 -n octop -f my-production-values.yaml
+```
+
+生产 profile 下若仍启用 `postgresql.enabled`，chart 会直接渲染失败：自带单副本数据库
+仅作试用，没有 HA/PITR。生产应使用托管 PostgreSQL 或带 WAL/PITR 的自建流复制。
+数据库凭据、管理员、TLS 证书与私有 CA（`database.caSecret`）都用预创建的 Secret；
+chart 不渲染口令或证书。
+
+默认 Pod 加固：非 root UID/GID 10001、只读根文件系统、禁止提权、drop 全部
+capabilities、RuntimeDefault seccomp；`/data` 与 `/tmp` 挂可写 emptyDir；
+`terminationGracePeriodSeconds` 60，preStop 写维护标记并等待 `preStopSleepSeconds`
+（默认 10s）；hostname/zone 拓扑打散；`replicaCount > 1` 时才创建 PDB。preStop 写入
+的 `.maintenance` 会让 `/api/health/ready` 返回 503 `draining` 并拒绝新聊天 turn/WS。
+
+HA 备份：每个 Pod 的 `/data/.octop/backups` 是 emptyDir。必须启用共享远端备份目标
+（`backup.remoteEnabled: true`，`backup.remoteBackendId` 指向已有 `storage_backends`
+行），由外部调度调用 `POST /api/admin/backup/auto/run`（或 `/backup/create`）并携带
+管理员 token。HA 下备份配置写入与在线恢复返回 409。数据库加密密钥用
+`octop backup secrets export/import` 独立托管，离线恢复流程（停全部副本 → 等 presence
+过期 → restore → import secrets → verify → 启动）见 `docs/enterprise-ha.md` 第 11.4 节。
+
+迁移在 advisory lock 下执行并带超时（`OCTOP_MIGRATION_LOCK_TIMEOUT_MS` 默认 30s、
+`OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS` 默认 240s，与 300s startupProbe 对齐）。滚动升级只
+允许 expand；破坏性 DDL 必须有显式 contract/stop-the-world 标记并走停机或分阶段发布。
 
 ## 托管 PostgreSQL
 

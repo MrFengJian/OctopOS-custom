@@ -494,7 +494,16 @@ Commands:
   create     Create a backup archive (DB + workspaces + config).
   restore    Restore a backup archive into ~/.octop.
   auto       Automatic backup status and one-shot run.
+  secrets    Export/import the encrypted DB signing and Fernet keys.
 ```
+
+HA/profile notes: under `OCTOP_HA=1`, `create` requires `--output` pointing at a
+persistent path, `auto run` is rejected (no in-process local rotation), and
+`restore` refuses while live replicas are heartbeating in `instance_presence`.
+Use `octop backup secrets export --output FILE` (passphrase from
+`OCTOP_SECRETS_PASSPHRASE` or hidden prompt), `secrets import FILE`, and
+`secrets verify` to check encrypted connector credentials decrypt after a
+cross-instance restore.
 
 ### `octop backup auto`
 
@@ -516,6 +525,18 @@ Default schedule when enabled: `cron:0 4 * * *` (daily 04:00, server
 timezone). Automatic archives are named `octop-auto-backup-*.tar.gz`;
 retention only deletes those files and never touches manual
 `octop-backup-*.tar.gz` archives.
+
+## `octop admin drain`
+
+```bash
+octop admin drain --server-url http://127.0.0.1:8088 --reason "rolling upgrade"
+octop admin drain --server-url http://127.0.0.1:8088 --status
+octop admin drain --server-url http://127.0.0.1:8088 --resume
+```
+
+Calls `/api/admin/maintenance` on the targeted replica with an admin bearer token
+(`OCTOP_ACCESS_TOKEN` or hidden prompt). Draining makes `/api/health/ready` return
+503 `draining` and rejects new chat turns/WS; `--resume` clears the mode.
 
 ## `octop update`
 

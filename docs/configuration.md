@@ -209,6 +209,11 @@ Each variable, when set, takes precedence over the matching key in
 | `OCTOP_DATABASE_SSLROOTCERT` | path | empty | CA certificate path added to the libpq DSN (must exist inside the container; also honored by pg_dump/restore) |
 | `OCTOP_DATABASE_POOLING_MODE` | `session` \| `transaction` | `session` | Use `transaction` behind PgBouncer/RDS Proxy transaction pooling; requires `OCTOP_DATABASE_DIRECT_URL` |
 | `OCTOP_DATABASE_DIRECT_URL` | DSN | empty | Direct PostgreSQL DSN for LISTEN, migrations, session advisory locks and content-table adoption when transaction pooling is used |
+| `OCTOP_MIGRATION_LOCK_TIMEOUT_MS` | int (ms) | `30000` | PostgreSQL migration advisory-lock wait timeout; `0` waits indefinitely |
+| `OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS` | int (ms) | `240000` | `SET LOCAL statement_timeout` for PostgreSQL migration transactions; `0` leaves the server/connection setting |
+| `OCTOP_BACKUP_REMOTE_ENABLED` | bool | `false` | Enable remote backup mirroring (`config.json` backup.remote_enabled) |
+| `OCTOP_BACKUP_REMOTE_BACKEND_ID` | int | empty | `storage_backends.id` of the remote backup target (required when remote enabled) |
+| `OCTOP_SECRETS_PASSPHRASE` | string | empty | Non-interactive passphrase for `octop backup secrets export/import`; prefer a file descriptor/secret env, never commit |
 | `OCTOP_ADMIN_USERNAME` | string | empty | Pre-fills the first-admin username in `octop init` |
 | `OCTOP_ADMIN_PASSWORD` | string | empty | Pre-fills the first-admin password in `octop init` |
 | `OCTOP_ADMIN_DISPLAY_NAME` | string | empty | Pre-fills the admin display name |

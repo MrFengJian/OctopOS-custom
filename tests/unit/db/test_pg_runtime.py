@@ -147,3 +147,37 @@ def test_assert_postgres_runtime_supported_rejects_transaction_without_direct() 
     )
     assert_postgres_runtime_supported(good)
     assert_postgres_runtime_supported(DatabaseConfig())
+
+
+def test_migration_timeout_settings_and_local_apply(monkeypatch) -> None:
+    from octop.infra.db.pg_runtime import (
+        apply_migration_lock_timeout,
+        apply_migration_transaction_timeouts,
+        migration_timeouts_ms,
+    )
+
+    calls: list[tuple[str, object]] = []
+
+    class _Conn:
+        def execute(self, sql: str, params: object = None) -> None:
+            calls.append((sql, params))
+
+    monkeypatch.delenv("OCTOP_MIGRATION_LOCK_TIMEOUT_MS", raising=False)
+    monkeypatch.delenv("OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS", raising=False)
+    assert migration_timeouts_ms() == (30_000, 240_000)
+    assert apply_migration_lock_timeout(_Conn()) == 30_000
+    apply_migration_transaction_timeouts(_Conn())
+    assert calls[0] == ("SELECT set_config(%s, %s, false)", ("lock_timeout", "30000ms"))
+    assert calls[1] == ("SELECT set_config(%s, %s, true)", ("lock_timeout", "30000ms"))
+    assert calls[2] == (
+        "SELECT set_config(%s, %s, true)",
+        ("statement_timeout", "240000ms"),
+    )
+
+    monkeypatch.setenv("OCTOP_MIGRATION_LOCK_TIMEOUT_MS", "0")
+    monkeypatch.setenv("OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS", "0")
+    calls.clear()
+    assert migration_timeouts_ms() == (0, 0)
+    apply_migration_lock_timeout(_Conn())
+    apply_migration_transaction_timeouts(_Conn())
+    assert calls == []

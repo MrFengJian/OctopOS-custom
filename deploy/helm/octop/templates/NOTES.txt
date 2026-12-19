@@ -9,6 +9,19 @@ to add Pods. The Ingress cookie OCTOP_AFFINITY pins one browser to one Pod.
 Agent workspaces in this cluster use PostgreSQL, OpenSandbox, or another
 movable backend. Each Pod's OCTOP_HOME is an emptyDir and is not a shared
 workspace. Use allowed_backend_types to keep experts off the local filesystem.
+{{- if .Values.postgresql.enabled }}
+
+WARNING: the bundled PostgreSQL is a single-replica trial database, not a
+production HA control plane. Production deployments must use an external
+HA PostgreSQL (managed service or replicated PostgreSQL with WAL/PITR
+backups); see docs/enterprise-ha.md.
+{{- end }}
+{{- if not .Values.backup.remoteEnabled }}
+
+WARNING: HA mode has no automatic in-process local backup. Configure a shared
+remote backup destination (backup.remoteEnabled + backup.remoteBackendId or
+deployment env) and run backups from an external scheduler.
+{{- end }}
 
 {{- if and .Values.ingress.enabled .Values.ingress.tls.enabled }}
 

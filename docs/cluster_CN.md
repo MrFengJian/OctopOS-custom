@@ -359,6 +359,8 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 
 备份使用 `pg_dump`。每台本地目录里主要是这台自己的运行文件。如果还有专家使用默认的本机工作区，那台机器的数据目录要单独备份。原来的 SQLite 备份不能直接还原到这套 PostgreSQL。
 
+HA 下必须使用外部高可用 PostgreSQL（Helm 自带单副本 PG 仅作试用），生产推荐 WAL/PITR + 定期 `pg_dump`。Octop 的 `backups/` 在每个 Pod 内是 emptyDir：HA 下管理台拒绝本地备份配置，禁用进程内自动备份；只有配置了共享远端目标（`OCTOP_BACKUP_REMOTE_ENABLED` + `OCTOP_BACKUP_REMOTE_BACKEND_ID`，Helm `backup.*`）才允许创建/上传/手动触发备份，并由外部调度执行；在线恢复接口返回 409。`secrets` 表不随业务 dump 导出，跨实例恢复需用 `octop backup secrets export/import/verify` 加密 escrow 单独托管并验证加密凭据可解密。恢复前必须停止/排空全部副本并阻止写入，再离线 `octop backup restore`；完整 Runbook 见 [enterprise-ha.md](./enterprise-ha.md) 第 11 节。
+
 ### 7.3 当前限制
 
 - chart 自带的数据库没有自动故障转移，也没有定时备份。
@@ -368,7 +370,7 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 - 非 turn 的 workspace 写入（启动初始化、技能/头像编辑、团队配置、checkpoint 回滚、发布快照）与对话共用同一个 `agent_turn:{agent_id}` 租约；冲突时接口返回 409 `AGENT_BUSY`，避免多台同时改同一专家的文件。
 - `obsidian-cli` 连接器依赖本机 Obsidian 桌面应用与 vault，HA 下禁用并返回明确错误 `HA_CAPABILITY_UNSUPPORTED`；browser、desktop、终端等仍是节点本地能力，故障切换后需重新连接。完整能力矩阵见 [enterprise-ha.md](./enterprise-ha.md) 第 9 节。
 - HITL 审批卡片在 owner 副本失联或租约到期后会收敛为 `interrupted`/`expired`，对应定时任务等待记录标为失败；非 owner 副本审批返回冲突/过期提示。
-- 维护模式可通过 `POST /api/admin/maintenance` 让本副本 readiness 返回 503 并拒绝新聊天 turn；HA 下管理台写入本副本 `config.json`/自动备份设置会被拒绝。
+- 维护模式可通过 `POST /api/admin/maintenance`（或 `octop admin drain`、Helm preStop 的 `.maintenance` 标记）让本副本 readiness 返回 503 并拒绝新聊天 turn；HA 下管理台写入本副本 `config.json`/自动备份配置会被拒绝，进程内自动备份不调度。
 - 已有的 SQLite 数据不会自动迁入 PostgreSQL。
 - Chart 不提供 HorizontalPodAutoscaler，副本数在 values 里手写。
 
@@ -387,4 +389,4 @@ helm upgrade octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 - **定时任务与通道**：持有租约的副本停止后，约 90 秒内由其他副本接手（见 [第 2 节](#2-存在数据库里的内容)）。定时任务为至少执行一次语义；通道会重连一次。飞书通道在切换后短时间内可能重复处理消息（见 [第 7.3 节](#73-当前限制)）。
 - **数据丢失**：只取决于 PostgreSQL 的复制与备份策略，与 Octop 副本数无关。
 
-运维细节（探针 `/api/health/live` 与 `/api/health/ready`、`OCTOP_HA=1` 校验、HA 下内置 ACME 与 setup wizard 禁用、system job/proactive/knowledge/bridge 的 DB 槽位与 owner 租约、滚动升级语义、`deploy/docker/ha-drill.sh` 演练）见 [enterprise-ha.md](./enterprise-ha.md)。
+运维细节（探针 `/api/health/live` 与 `/api/health/ready`、`OCTOP_HA=1` 校验、HA 下内置 ACME 与 setup wizard 禁用、system job/proactive/knowledge/bridge 的 DB 槽位与 owner 租约、滚动升级 expand/contract 语义、备份/密钥/恢复 Runbook、`deploy/docker/ha-drill.sh` 断言型演练与 CI 夜间/发版门禁）见 [enterprise-ha.md](./enterprise-ha.md)。

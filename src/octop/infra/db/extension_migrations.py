@@ -139,6 +139,12 @@ def apply(
         if handler is not None:
             handler(db)
             with db.transaction() as conn:
+                if db.dialect == "postgresql":
+                    from octop.infra.db.pg_runtime import (  # noqa: PLC0415
+                        apply_migration_transaction_timeouts,
+                    )
+
+                    apply_migration_transaction_timeouts(conn)
                 _lock(conn, db)
                 version = _read_version(conn, db, spec.namespace)
                 if file_version <= version:
@@ -148,6 +154,12 @@ def apply(
             continue
         statements = _statements(path.read_text(encoding="utf-8"))
         with db.transaction() as conn:
+            if db.dialect == "postgresql":
+                from octop.infra.db.pg_runtime import (  # noqa: PLC0415
+                    apply_migration_transaction_timeouts,
+                )
+
+                apply_migration_transaction_timeouts(conn)
             _lock(conn, db)
             # Another process may have applied it since we last looked.
             version = _read_version(conn, db, spec.namespace)

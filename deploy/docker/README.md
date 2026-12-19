@@ -107,6 +107,20 @@ embeddings stops working until you switch back.
 - `docker run` example uses named volume `octop-data`
 - First boot: a valid `OCTOP_DEFAULT_PASSWORD` runs `octop init` and writes `credential.txt`; unset or rejected passwords skip admin creation and write the wizard unlock password to `/data/.octop/octop-login.txt`. The container does not exit because of a weak default.
 
+### HA drill
+
+`deploy/docker/ha-drill.sh` runs an assertion-based drill against
+`docker-compose.cluster.yml` (bare invocation runs `drill`):
+
+```bash
+OCTOP_DEFAULT_PASSWORD='DrillPass123' bash deploy/docker/ha-drill.sh drill
+```
+
+It checks readiness continuity across a hard kill, DB-clock lease takeover,
+cross-replica notification WebSocket fanout, maintenance drain/resume, HA backup
+guards, and an offline PostgreSQL backup/restore roundtrip. Add a shared
+movable workspace backend to verify workspace visibility after failover.
+
 ### Kubernetes
 
 The Helm chart for multiple replicas, a shared PostgreSQL (with pgvector), and one external entrypoint is in [../helm/octop/README.md](../helm/octop/README.md).

@@ -1,0 +1,63 @@
+# Production HA profile sample for deploy/helm/octop.
+#
+# Copy this file, replace the placeholder host and backup backend id, create the
+# referenced Secrets (database credentials, admin password, TLS, optional DB CA)
+# before install, then render/install with:
+#
+#   helm template octop deploy/helm/octop -n octop -f my-production-values.yaml
+#   helm upgrade --install octop deploy/helm/octop -n octop -f my-production-values.yaml
+#
+# The production profile requires an external HA PostgreSQL (managed service or
+# replicated PostgreSQL with PITR). The bundled single-replica PostgreSQL is a
+# trial database only and is rejected when `production: true`.
+
+production: true
+replicaCount: 2
+
+postgresql:
+  enabled: false
+
+database:
+  # Replace with your managed/replicated PostgreSQL endpoint.
+  host: "postgres.example.internal"
+  port: 5432
+  # Require TLS; use verify-full (plus caSecret) when the database certificate
+  # uses a private CA or a hostname you must verify.
+  sslmode: "require"
+  # Name of an existing Secret with key `ca.crt` for verify-ca / verify-full.
+  caSecret: ""
+  caSecretKey: ca.crt
+  poolingMode: session
+  # Recommended production timeouts (milliseconds); tune with your DBA.
+  lockTimeoutMs: 5000
+  statementTimeoutMs: 30000
+
+config:
+  strictWorkspace: true
+
+backup:
+  # Replace with the id of the remote backup storage backend row in
+  # storage_backends (S3/COS/WebDAV). Octop HA rejects local-only backups and
+  # disables the in-process automatic backup scheduler.
+  remoteEnabled: true
+  remoteBackendId: "1"
+
+networkPolicy:
+  enabled: true
+  # Restrict sources to the ingress controller / monitoring namespaces in
+  # production; this sample allows TCP 8088 from in-cluster Pods.
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8088
+  egress: []
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+ingress:
+  host: octop.example.com
+  tls:
+    enabled: true
+    secretName: octop-tls

@@ -282,22 +282,8 @@ class UsageRepo:
                     task_id,
                 ),
             )
-            if int(user_id) > 0:
-                conn.execute(
-                    "INSERT INTO usage_user_totals(user_id, total_tokens) VALUES (?, ?) "
-                    "ON CONFLICT(user_id) DO UPDATE SET "
-                    "total_tokens = usage_user_totals.total_tokens + excluded.total_tokens",
-                    (int(user_id), total_count),
-                )
-            if app_id:
-                day_start = (int(ts_val) // _DAY_S) * _DAY_S
-                conn.execute(
-                    "INSERT INTO usage_app_daily_totals(app_id, day_start, total_tokens) "
-                    "VALUES (?, ?, ?) "
-                    "ON CONFLICT(app_id, day_start) DO UPDATE SET "
-                    "total_tokens = usage_app_daily_totals.total_tokens + excluded.total_tokens",
-                    (app_id, day_start, total_count),
-                )
+            # Rollups are maintained by database INSERT triggers so older
+            # replicas keep them current during a rolling upgrade.
             if reservation_id:
                 conn.execute(
                     "DELETE FROM usage_reservations WHERE reservation_id = ? AND user_id = ?",

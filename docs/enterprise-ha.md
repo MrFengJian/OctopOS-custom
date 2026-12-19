@@ -20,7 +20,8 @@
 ## 2. 前置条件
 
 - **PostgreSQL 控制面**：`OCTOP_HA=1` 时拒绝 SQLite（`open_database` 与启动/绑定路径均校验，明确报错）。`pyproject`/镜像需带 `psycopg`。默认与验证版本为 PostgreSQL 16（Helm 自带 `pgvector/pgvector:pg16`）；数据库需支持 `LISTEN/NOTIFY`、session/transaction advisory lock 与 `GENERATED ... AS IDENTITY`。**PgBouncer/RDS Proxy** 只能使用 session pooling，或按 §10 配置 `OCTOP_DATABASE_POOLING_MODE=transaction` + 直连 `OCTOP_DATABASE_DIRECT_URL`；缺少直连 URL 时启动/readiness 直接失败。
-- **同版本副本**：滚动升级期间新副本启动会执行迁移；旧副本 readiness 变 503 后退出流量（见 §5）。
+- **生产 HA 数据库**：生产环境必须使用外部高可用 PostgreSQL（托管 PG 或自建流复制/PITR）；Helm 自带的单副本 `pgvector` StatefulSet 仅用于试用。`values.production.yaml` 设置 `production: true` 与 `postgresql.enabled: false`，chart 会拒绝生产 profile 继续使用自带数据库。
+- **滚动升级与版本**：不支持 N/N-1 任意破坏性共存；滚动升级期间允许旧副本在共享库已升级到新 schema 时继续服务，前提是该迁移只做 expand（加表/加列/回填，保持旧代码可读写）。删除列/改语义/重命名必须作为独立 contract 阶段并显式标记（见 §5、§11.6），或安排停机发布。
 - **可迁移 workspace backend**：专家工作区不得依赖本机盘或 Pod `emptyDir`；使用 PostgreSQL、S3/COS/OSS/OBS/TOS、OpenSandbox/CubeSandbox 或持久化 e2b_compat 等可迁移存储。`local_shell`、`filesystem`、`docker` 等节点本地 workspace 在 HA 下不可迁移。
   - 首个 HA 版本默认 `warn`：启动/readiness 成功但输出明确告警（`/api/health/ready` 响应附 `warnings`）；
   - 完成 workspace 迁移后设置 `OCTOP_HA_STRICT_WORKSPACE=1`：启动直接失败，`/ready` 返回 503 `workspace_backend_not_migratable`；
@@ -30,7 +31,7 @@
 - **可信代理**：Helm 通过 `config.trustedProxies`（默认常用集群私网 CIDR + loopback）注入 `OCTOP_TRUSTED_PROXIES`；生产环境应收窄到实际 Ingress/代理网段。仅信任 loopback 会给出配置告警，非法 IP/CIDR 在 HA 启动/ready 直接报错。
 - **时钟**：主机与 PostgreSQL 需要 NTP 同步；租约/抢占/续约在 SQL 内使用 DB 时钟，但业务时间戳（cron/展示）仍依赖节点时钟。
 - **初始化与 TLS**：`OCTOP_HA=1` 禁用内置 ACME 与 setup wizard 写入。使用 Ingress/负载均衡终止 TLS；首次管理员通过 `octop init`（容器 entrypoint 读 `OCTOP_DEFAULT_PASSWORD`）完成，扩副本前先完成引导。
-- **PostgreSQL HA/备份**：Octop 不负责数据库故障转移；同步复制 RPO=0，异步复制为秒级；定期 `pg_dump`/`pg_restore` 演练。主备切换、提升与 split-brain fencing（避免旧主继续写入）由 DBA/托管服务负责；应用侧连接池恢复、LISTEN 重订阅、advisory lock 释放与游标重同步见 §10。
+- **PostgreSQL HA/备份**：Octop 不负责数据库故障转移；同步复制 RPO=0，异步复制为秒级；生产推荐基于 WAL 归档/PITR（RPO 由归档间隔决定）配合定期 `pg_dump`/`pg_restore` 演练。主备切换、提升与 split-brain fencing（避免旧主继续写入）由 DBA/托管服务负责；应用侧连接池恢复、LISTEN 重订阅、advisory lock 释放与游标重同步见 §10。Octop 自己在 HA 下只允许共享远端目标的备份与外部调度，恢复必须停掉全部副本后离线执行（见 §11）。
 - **存量单机 → HA 迁移边界**：HA 从新的 PostgreSQL 控制面与新的可迁移 workspace 开始。本仓库不提供 SQLite→PostgreSQL 自动迁移，也不提供本地 workspace→远程 backend 的自动复制工具；存量专家需在上线前把工作区文件手动复制到目标可迁移 backend（或重新创建/安装），否则只能继续使用节点本地盘（`warn`）或无法满足 HA 前提。可先以 `warn` 过渡并完成迁移，再用 `OCTOP_HA_STRICT_WORKSPACE=1` 强制拒绝本机 backend。
 
 ## 3. 故障切换语义与 RTO/RPO
@@ -73,26 +74,36 @@
 ## 5. 滚动升级
 
 - 新副本启动在 advisory lock 下运行迁移（只跑一次），迁移完成前 `current < expected` 时 `/ready` 返回 503，不接流量；完成后 LB 放量。
-- readiness 语义为 `current >= expected`：迁移只加列/加表（向后兼容）时，旧副本在共享库已升级后仍保持 ready，可与新副本短暂共存。
-- 不兼容迁移（删列/改语义）必须拆成 expand/contract 多阶段发布或在发布说明中安排停机；不要依赖 readiness 阻止旧代码读取新 schema。
-- 升级前先备份；回滚需使用兼容旧版本的 schema（向后兼容迁移）。
-- HA 下 `PUT /api/admin/app-config`（含 `/raw`）与 `PUT /api/admin/backup/auto` 返回 409，避免把共享配置只写到单个副本的本地 `config.json`；共享配置走 Helm/部署配置，备份走共享远端目标。
+- readiness 语义为 `current >= expected`：迁移只做 expand（加表/加列/回填，旧代码忽略新列）时，旧副本在共享库已升级后仍保持 ready，可与新副本短暂共存并持续收发流量。
+- **统一口径（expand/contract）**：滚动升级禁止破坏性 DDL。删除列/表、重命名、`ALTER COLUMN ... TYPE`、改变语义或 `TRUNCATE` 只能拆成 expand → 双写/回填 → contract 多阶段发布，或在发布说明中安排停机窗口。确需破坏性 DDL 的迁移文件必须显式写 `-- migration-compat: contract` 或 `-- migration-compat: stop-the-world`，否则 `tests/unit/db/test_migration_compat.py` 在 CI 中拒绝（core v28+、octopos v49+ 起强制）。
+- **迁移超时**：PostgreSQL 迁移使用独立 advisory lock（`OCTOP_MIGRATION_LOCK_TIMEOUT_MS`，默认 30s）并在每个迁移事务中设置 `SET LOCAL lock_timeout/statement_timeout`（`OCTOP_MIGRATION_LOCK_TIMEOUT_MS` / `OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS`，默认 30s / 240s；0 表示不覆盖）。超时会明确报错而不是无限等待；大表回填/索引创建应拆批或安排在维护窗口并调高阈值。Helm `startupProbe` 为 5s × 60 = 300s，默认 240s 语句超时与之对齐；如迁移预计超过 5 分钟，应调整探针预算或拆成可重复的小迁移。
+- **旧副本写入兼容**：schema 变更应考虑旧副本仍可能写入共享库。例如 usage rollup（migration 065）由 `usage_log` 的 INSERT 触发器维护，因此 N-1 旧副本写入 `usage_log` 时新副本读取的 `usage_user_totals` / `usage_app_daily_totals` 仍保持正确；`tests/integration/test_pg_rolling_upgrade.py` 用双连接模拟 v64 旧副本 + v65 新副本的读写兼容。
+- 升级前先备份；回滚需使用兼容旧版本的 schema（向后兼容迁移），contract 阶段的回滚必须依赖备份/PITR。
+- HA 下 `PUT /api/admin/app-config`（含 `/raw`）、`PUT /api/admin/backup/auto` 与 `PUT /api/admin/backup/remote` 返回 409，避免把共享配置只写到单个副本的本地 `config.json`；共享配置走 Helm/部署配置，备份走共享远端目标。备份远端配置通过 `OCTOP_BACKUP_REMOTE_ENABLED=1` + `OCTOP_BACKUP_REMOTE_BACKEND_ID=<storage_backends.id>`（Helm `backup.remoteEnabled` / `backup.remoteBackendId`）注入。
 
 ## 6. 演练
 
-`deploy/docker/ha-drill.sh`：
+`deploy/docker/ha-drill.sh` 是断言型演练脚本（默认无参数执行 `drill`；需要本机 docker compose v2、curl、python3 与强密码 `OCTOP_DEFAULT_PASSWORD`）：
 
 ```bash
-# 启两副本 + PG（需要本机 docker 与 curl）
-bash deploy/docker/ha-drill.sh up
-# 等两副本 /api/health/ready 均 200 后强杀 A，观察 B 保持 ready 并接管后台任务
-bash deploy/docker/ha-drill.sh kill-a
-# 查看状态 / 日志
-bash deploy/docker/ha-drill.sh check
-bash deploy/docker/ha-drill.sh down
+bash deploy/docker/ha-drill.sh drill   # 全量：up + ws + drain + kill-a + kill-b + backup
+bash deploy/docker/ha-drill.sh up      # 启两副本 + PG
+bash deploy/docker/ha-drill.sh ws      # A 触发用户级通知 -> 连在 B 上的 WS 收到帧
+bash deploy/docker/ha-drill.sh drain   # A 进入维护模式 /ready 503，再恢复 200
+bash deploy/docker/ha-drill.sh kill-a  # 硬杀 A：B ready 不中断、DB 时钟租约接管、A 重启
+bash deploy/docker/ha-drill.sh backup  # HA 备份/在线恢复 409 守卫 + 离线 PG 备份/恢复
+bash deploy/docker/ha-drill.sh check   # 查看状态
+bash deploy/docker/ha-drill.sh down    # 停止并清理
 ```
 
-脚本仅验证控制面与单例租约接管；workspace 使用共享 backend 时再验证文件可见性。
+断言内容：
+
+- **ready 不中断**：杀掉目标副本期间持续探测存活副本 `/api/health/ready`，出现任何非 200 或存活副本重启即失败；同时验证数据库 `job_claims` 租约在 owner 进程被杀后 2s 过期、存活副本成功接管。
+- **跨副本 WS 广播**：WS 连接建立在 `octop-b`，`POST /api/notifications/read-all` 发到 `octop-a`，验收 `notification.read_all` 帧经 `realtime_frames` + `LISTEN/NOTIFY` 送达。
+- **备份/恢复**：HA 下无远端目标的 `POST /api/admin/backup/create` 与在线 `restore` 返回 409；`octop backup create -o /data/.octop/...` 生成 PG dump 归档，停止全部副本并清理 presence 后离线 `octop backup restore`，重启后双副本 ready 且管理员可重新登录。轮转/远端 workspace 与加密密钥恢复由 §11.3 的 escrow 流程与 PG 集成测试覆盖。
+- **CI**：`.github/workflows/ha-drill.yml` 在每日定时任务运行，并作为 `release.yml` 的 `ha-drill` gate 在发布 PyPI 前执行；工作流从当前源码构建 lite 镜像并用 `OCTOP_IMAGE=octop:ha-drill` 覆盖 compose 镜像。
+
+脚本验证控制面、租约、WS 与 PG 备份恢复；workspace 使用共享 backend 时再单独验证文件可见性。
 
 ## 7. 已知限制
 
@@ -103,7 +114,7 @@ bash deploy/docker/ha-drill.sh down
 | 本地路径 / 状态 | HA 行为 | 归属 / 说明 |
 |---|---|---|
 | `config.json`（管理台 app-config） | HA 下 `PUT /api/admin/app-config` 返回 409 | 共享配置由 Helm/部署配置管理，不写单副本本地文件 |
-| `backups/` 与自动备份设置 | HA 下 `PUT /api/admin/backup/auto` 返回 409 | 备份使用共享远端目标 + 外部调度；数据库 PITR/备份由部署方负责 |
+| `backups/` 与自动备份设置 | HA 下 `PUT /api/admin/backup/auto`、`PUT /api/admin/backup/remote` 返回 409；进程内自动备份调度禁用；`POST /backup/create`、`/backup/auto/run`、`/backup/import` 无共享远端目标返回 409；在线 `restore` 返回 409 | 备份必须配置共享远端目标（`OCTOP_BACKUP_REMOTE_ENABLED` / `OCTOP_BACKUP_REMOTE_BACKEND_ID` 或 Helm `backup.*`）并由外部调度触发；恢复走停副本后的离线 CLI；`secrets` 表独立加密托管（§11.3） |
 | `feishu-dedup.sqlite` | 节点本地快速缓存；readiness 告警提示 | `octop-gateway` 飞书 adapter 的本地预过滤；跨副本重复由控制面 `channel_inbound_dedup` 统一兜底 |
 | 其他 IM 渠道进程内去重 | 由控制面 `channel_inbound_dedup` 跨副本兜底 | 要求平台消息 ID 可从 `InboundMessage.metadata` 提取；无稳定 ID 的消息跳过并计数 |
 | `connector-cli/` 登录态 | 控制面 `connector_cli_state` 加密保存，本机目录仅作缓存 | 飞书 / 企微 / 钉钉 / Agently 每实例快照按 revision 跨副本恢复与回写；登出写空快照，删除实例清理；Agently 使用实例隔离 `HOME`（升级时尽力迁移旧本机状态） |
@@ -125,7 +136,8 @@ bash deploy/docker/ha-drill.sh down
 | `obsidian-cli` 连接器 | 禁用 | 需要本机 Obsidian 桌面应用与 vault；创建/测试/调用返回 `HA_CAPABILITY_UNSUPPORTED` |
 | Browser / 远程浏览器 / 录制回放 | 降级（节点/进程本地） | browser profile、录制会话和浏览器连接不跨副本；故障后在新副本重连/重录 |
 | Desktop shell / 终端 / 本机浏览器会话 | 降级（节点/进程本地） | 长连接与本地 shell 绑定副本；不要期望故障切换后保持会话 |
-| 管理台 `config.json` / 本地自动备份配置 | 禁用共享写入 | HA 下 `PUT /api/admin/app-config`、`PUT /api/admin/backup/auto` 返回 409；共享配置走 Helm/部署配置，备份走共享远端目标 |
+| 管理台 `config.json` / 本地自动备份配置 | 禁用共享写入 | HA 下 `PUT /api/admin/app-config`、`PUT /api/admin/backup/*` 配置写入返回 409；进程内自动备份不调度；共享配置走 Helm/部署配置，备份走共享远端目标与外部调度 |
+| 在线备份 / 在线恢复 | 仅远端备份；禁止在线恢复 | HA 下有共享远端目标时可创建/上传/下载/列出并 fail-closed 镜像；`POST /backup/files/{name}/restore` 返回 409；离线 `octop backup restore` 要求所有副本停止且 `instance_presence` 过期（60s TTL） |
 | 存量单机 SQLite / 本地 workspace | 不自动迁移 | HA 从新 PostgreSQL + 新可迁移 workspace 部署；存量 workspace 需手工复制或重建，见 §2 |
 
 
@@ -226,3 +238,73 @@ OCTOP_TEST_DOCKER_PG=1 uv run pytest tests/integration/test_pg_failover_containe
 ```
 
 该测试实际启动 primary/standby 容器，验证流复制、standby 只读拒绝、promote 后已有连接可写、DB 时钟租约接管、旧主连接死亡后的 session advisory lock 释放、迁移锁重取与 `realtime_frames` 再发布。`tests/integration/test_ha_failover.py` 的双副本租约测试与 `deploy/docker/ha-drill.sh` 的进程级故障演练继续保留；完整主备复制 RPO/split-brain 验证属于 DBA/托管数据库侧演练。
+
+
+## 11. 备份、恢复、密钥与升级演练（WP1.4）
+
+### 11.1 备份范围、RPO/RTO 边界
+
+| 数据面 | 备份/恢复方式 | 一致性 / RPO / RTO |
+|---|---|---|
+| 控制面 + memory/checkpoint + KB/向量 + 内容表（PG 中所有 Octop 表） | 生产推荐 PostgreSQL WAL 归档/PITR（RPO = 归档间隔，通常秒~分钟；RTO 由托管服务或恢复流程决定）；`pg_dump --format=custom`（`octop backup create` / 管理台远端备份）作为逻辑兜底（RPO = 最近一次备份，RTO = 恢复时长 + 迁移） | 逻辑备份是一个快照；PITR 需 DBA 保证恢复到一致时间点；Octop 不负责主备/fencing |
+| 专家 workspace（可迁移 backend：PG/S3/COS/OpenSandbox 等） | **不在** `system_archive` 的 PG dump 内；`system_archive` 只打包本机 `workspace_dir` 目录。可迁移 workspace 使用各自存储的快照/版本控制/PITR：PG workspace 与内容表随 PG 备份；对象存储启用 bucket versioning/跨区复制/快照；沙箱/远端 workspace 通过每专家 workspace zip 归档（`GET /api/agents/{agent_id}/workspace/archive` 导出、`POST` 同路径 `mode=replace|merge` 导入；需专家可运行并由 `agent_turn` 写租约串行）或存储后端原生快照 | 与控制面备份**不是同一事务点**；恢复时先恢复控制面，再按 backend 快照/zip 恢复 workspace，并接受两者时间差内的不一致（RPO 取较旧者） |
+| `config.json` / `env` | 远端/离线归档中可选包含；Helm 部署以 values/ConfigMap/Secret 为准，HA 不接受本地配置写入 | 恢复后按部署配置核对，进程重启生效 |
+| `secrets` 表（JWT 签名键、各 `*_fernet` 用途键、OAuth/签名/云凭据密钥） | **刻意不进入业务 dump**；同实例恢复保留当前库中的 `secrets` 行；跨实例/灾备使用 `octop backup secrets export` 加密 escrow（PBKDF2-HMAC-SHA256 200k + Fernet，0600），由 KMS/Secret 管理器托管，恢复后 `import` 并 `verify` | 密钥丢失则加密凭据不可解密；escrow 必须与备份分开存放并限制访问 |
+
+本地/远端 workspace 快照边界：system archive 的 `manifest.json` 记录 `includes_workspaces` 但不会遍历远端 workspace 协议；HA 生产请约定“PG PITR/逻辑备份 + workspace backend 快照”两套策略，并用下方恢复演练验证加密凭据可解密。
+
+### 11.2 HA 备份目标与调度语义
+
+- **进程内自动备份调度在 HA 下禁用**（`apply_auto_backup_schedule` 直接不注册系统任务）；`PUT /api/admin/backup/auto` 与 `PUT /api/admin/backup/remote` 返回 409，因为 `config.json` 是 Pod 本地文件。
+- **远端目标为必需项**：HA 下 `POST /api/admin/backup/auto/run`、`POST /api/admin/backup/create`、`POST /api/admin/backup/import` 在未配置共享远端目标时返回 409 `HA_CAPABILITY_UNSUPPORTED`。配置通过部署 env：
+  - `backup.remoteEnabled` → `OCTOP_BACKUP_REMOTE_ENABLED=1`
+  - `backup.remoteBackendId` → `OCTOP_BACKUP_REMOTE_BACKEND_ID=<storage_backends.id>`（S3/COS/WebDAV 目标行；可用管理台存储后端接口创建，凭据由 `storage_fernet` 加密）。
+- 外部调度器（Kubernetes CronJob 等）使用管理员 token 调 `POST /api/admin/backup/auto/run` 或 `/backup/create`；归档写入本地 cache 后必须 `remote_ok` 才成功，远端 prune 只删除 `octop-auto-backup-*` 且仅在新镜像校验成功后执行；手动归档不自动清理。HA 下 `POST /backup/import` 同样要求远端目标并 fail-closed 镜像。
+- **在线恢复在 HA 禁用**：`POST /api/admin/backup/files/{filename}/restore` 返回 409，避免一个副本在其它副本仍读写共享 PG 时替换 schema。
+- **CLI 边界**：`octop backup auto run` 在 HA 下拒绝（CLI 不做远端镜像）；`octop backup create` 必须显式 `-o/--output` 指向持久路径（临时 `.tar.gz` 才允许受控删除）；`octop backup restore` 在 `OCTOP_HA=1` 下检查 `instance_presence`，仍有存活副本（60s TTL 内）时拒绝并列出实例 ID，需先缩容全部副本并等待 presence 过期（或确认停机后清理）。
+- **维护/排空**：`POST /api/admin/maintenance`（或 Helm preStop 写入 `{OCTOP_HOME}/.maintenance`）使 `/api/health/ready` 返回 503 `draining` 并拒绝新聊天 turn/WS；`octop admin drain --status|--resume --reason ... --server-url ...` 可操作指定副本。排空不会阻止已运行 turn 完成或取消；恢复/升级需等其完成或强杀后依赖租约接管。
+
+### 11.3 密钥托管与恢复（secrets escrow）
+
+`secrets` 表保存：`jwt`（会话签名）、`connector_fernet`、`provider_fernet`、`storage_fernet`、`sso_fernet`、`bridge_fernet`、`voice_fernet`、`settings_secret_fernet`、`mfa_fernet`，以及 OAuth/发布签名等少量密钥。虽然业务 dump 排除了该表，但 `connectors.credential_blob`、`providers.api_key`、存储后端 `secret_key` 等仍以密文在业务表内——**没有对应 Fernet key 就无法解密**。
+
+1. **导出 escrow**（建议在首次上线及每次密钥轮换后执行；与业务备份分开保存到 KMS/Secret 管理器）：
+
+```bash
+OCTOP_SECRETS_PASSPHRASE='...' \
+  octop backup secrets export --home /data/.octop --output /secure/secrets.escrow.json
+```
+
+   文件为 JSON envelope（format/version/PBKDF2 iterations/salt/Fernet ciphertext，权限 0600；未设置 `OCTOP_SECRETS_PASSPHRASE` 时交互式隐藏输入并二次确认）。不要把 passphrase 与 escrow 文件放在一起。
+2. **灾备恢复后导入**：
+
+```bash
+octop backup restore --home /data/.octop --yes /restore/backup.tar.gz
+OCTOP_SECRETS_PASSPHRASE='...' \
+  octop backup secrets import --home /data/.octop /secure/secrets.escrow.json
+octop backup secrets verify --home /data/.octop
+```
+
+   `verify` 会用当前 `connector_fernet` 实际解密 `connectors.credential_blob` 与 `connector_cli_state.blob` 并报告 checked/failed；任何解密失败返回非零退出码。集成测试 `test_pg_backup_roundtrip` 验证“PG dump 不含 secrets → 新实例无法解密 → 导入 escrow 后可解密”。
+3. **同实例恢复**：`restore_system_backup` 在恢复前后捕获并写回 live `secrets` 行（并在缺失时生成新 JWT），因此已登录会话/加密凭据仍可用；不会从归档恢复任何密钥。若需强制所有会话失效，可在恢复后执行 `octop admin rotate-jwt-secret` 并重新导出 escrow。
+
+### 11.4 HA 恢复 Runbook（一次性/灾备）
+
+1. **确认故障与备份点**：选择最近一致备份（或 PITR 时间点），记录业务/workspace 恢复点；通知用户停机。
+2. **停止并阻止写入**：将所有 Octop 副本缩容到 0（或 `kubectl scale deploy/octop --replicas=0`），由 DBA 阻断应用写入/切到恢复库（旧主 fencing，避免 split-brain）。不要只停一个副本。
+3. **等待 presence 过期**：至少等待 60s（`instance_presence` TTL）或确认无存活副本后用 SQL 清理 `instance_presence` 行；离线 CLI 仍会做存在性检查。
+4. **离线恢复控制面**：在干净的一次性容器/主机（同一 `OCTOP_HOME` 与数据库 env）执行：
+   ```bash
+   octop backup restore --home /data/.octop --yes /restore/backup.tar.gz
+   ```
+   恢复会自动跑当前版本迁移；跨引擎备份会被拒绝，高于当前 schema 的归档会被拒绝。
+5. **恢复密钥**：导入 escrow（§11.3），执行 `octop backup secrets verify`。
+6. **恢复 workspace**：按 §11.1 恢复可迁移 workspace 快照/对象存储版本；本地 workspace 文件若在归档内已随 restore 写回。
+7. **启动一个副本并验证**：`replicas=1` 启动，确认 `/api/health/ready` 200、管理员可登录、专家/会话/知识库加载、`GET /api/admin/backup/list` 指向远端目标；再扩到目标副本数。
+8. **演练**：每次演练用 `bash deploy/docker/ha-drill.sh backup` + 集成测试验证；恢复演练不仅要查表行数，还要跑 `secrets verify` / 实际访问需要解密的凭据。
+
+### 11.5 迁移兼容与 N-1 测试
+
+- 静态检查：`tests/unit/db/test_migration_compat.py` 拒绝未标记的破坏性 DDL，并要求新迁移同时提供 `.sql` 与 `.pg.sql`；CI `quality` 作业显式执行。
+- 动态 N-1：`tests/integration/test_pg_rolling_upgrade.py` 在 PostgreSQL 上模拟 v64 旧副本 + v65 新副本：新副本升级后旧副本读取/新建 thread 正常，旧流程写入 `usage_log` 经触发器仍反映到新副本 rollup。
+- 升级前先做一次逻辑备份 + escrow 导出；破坏性变更按 expand/contract 分版本发布并单独演练回滚。

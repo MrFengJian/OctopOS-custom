@@ -101,6 +101,19 @@ Compose 可在 `deploy/docker/.env` 中配置上述变量。注意：`.env` 只�
 - `docker run` 示例使用命名卷 `octop-data`
 - 首次启动：`OCTOP_DEFAULT_PASSWORD` 合格则执行 `octop init` 并写入 `credential.txt`；未设置或不合格则不建管理员，向导口令写入 `/data/.octop/octop-login.txt`，打开页面完成设置（容器不会因弱密码退出）。
 
+### HA 演练
+
+`deploy/docker/ha-drill.sh` 对 `docker-compose.cluster.yml` 执行断言型演练（无参数即
+`drill`）：
+
+```bash
+OCTOP_DEFAULT_PASSWORD='DrillPass123' bash deploy/docker/ha-drill.sh drill
+```
+
+断言包括：硬杀副本期间存活副本 readiness 不中断、DB 时钟租约接管、跨副本通知
+WebSocket 扇出、维护排空/恢复、HA 备份守卫以及离线 PostgreSQL 备份/恢复。验证故障切换
+后的 workspace 文件可见性时需另行配置共享/可迁移 workspace backend。
+
 ### Kubernetes
 
 多副本、共用 PostgreSQL（含 pgvector）和统一入口的 Helm chart 在 [../helm/octop/README_CN.md](../helm/octop/README_CN.md)。

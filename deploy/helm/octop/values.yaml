@@ -7,6 +7,10 @@
 #   octop-tls    TLS secret when ingress.tls.enabled (default)
 # See README.md "What you set" for the full list.
 
+# Set true for the production HA profile (external PostgreSQL required; see
+# values.production.yaml). The bundled PostgreSQL is a trial-only database.
+production: false
+
 replicaCount: 2
 
 image:
@@ -30,6 +34,55 @@ config:
   trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1"
   # false: warn on node-local expert workspaces; true: reject startup/readiness.
   strictWorkspace: false
+
+# HA backup settings are injected through env because each Pod's config.json is
+# node-local. Create a remote backup storage backend in the database first and
+# set remoteBackendId to its id; run backups from an external scheduler.
+backup:
+  remoteEnabled: false
+  remoteBackendId: ""
+
+# Pod hardening. The image runs as numeric UID 10001; /data and /tmp are
+# writable emptyDir mounts while the root filesystem stays read-only.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# Empty uses one spread constraint per hostname and zone (ScheduleAnyway).
+topologySpreadConstraints: []
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+# Restrict server Pod ingress in production. Add egress rules for DNS/database/
+# LLM/object storage if your CNI enforces egress policies. egress: [] omits the
+# Egress policy type so egress stays unrestricted.
+networkPolicy:
+  enabled: false
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8088
+  egress: []
+
+terminationGracePeriodSeconds: 60
+preStopSleepSeconds: 10
 
 secrets:
   database: octop-pg

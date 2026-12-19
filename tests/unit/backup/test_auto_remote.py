@@ -174,3 +174,26 @@ async def test_create_backup_mirrors_when_enabled(
     assert result["ok"] is True
     assert result["item"]["remote_status"] == "remote_ok"
     mirror.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_run_auto_backup_requires_remote_in_ha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout = PathLayout(tmp_path / "home")
+    layout.config.parent.mkdir(parents=True, exist_ok=True)
+    from octop.config import load_config
+
+    load_config(layout.config)
+    from octop.infra.backup.auto import persist_backup_config as persist
+
+    persist(layout.config, BackupConfig(remote_enabled=False))
+    monkeypatch.setenv("OCTOP_HA", "1")
+    server = MagicMock()
+    server.paths = layout
+    server.services = MagicMock()
+
+    with pytest.raises(OctopError) as exc:
+        await auto_mod.run_auto_backup(server)
+    assert exc.value.code == ErrorCode.HA_CAPABILITY_UNSUPPORTED
+    assert exc.value.status == 409

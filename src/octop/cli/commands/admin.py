@@ -7,6 +7,7 @@ import os
 import sys
 
 import click
+import httpx
 
 from octop.cli.support.errors import fail_octop
 from octop.infra.errors import OctopError
@@ -100,6 +101,50 @@ def delete_admin_provider(provider_id: str) -> None:
     except OctopError as exc:
         fail_octop(exc)
     click.echo("deleted")
+
+
+@admin.command("drain")
+@click.option(
+    "--server-url",
+    envvar="OCTOP_SERVER_URL",
+    default="http://127.0.0.1:8088",
+    show_default=True,
+    help="Octop server URL for the targeted replica.",
+)
+@click.option("--resume", is_flag=True, help="Disable maintenance and accept traffic again.")
+@click.option("--status", "show_status", is_flag=True, help="Show maintenance mode only.")
+@click.option("--reason", default="", help="Operator note recorded in the audit log.")
+def drain(server_url: str, resume: bool, show_status: bool, reason: str) -> None:
+    """Drain or resume one replica through its maintenance API."""
+    token = os.environ.get("OCTOP_ACCESS_TOKEN", "").strip()
+    if not token:
+        token = click.prompt("Admin access token", hide_input=True)
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        with httpx.Client(base_url=server_url, timeout=30.0, headers=headers) as client:
+            if show_status:
+                resp = client.get("api/admin/maintenance")
+            else:
+                resp = client.post(
+                    "api/admin/maintenance",
+                    json={"enabled": not resume, "reason": reason},
+                )
+    except httpx.RequestError as exc:
+        raise click.ClickException(f"cannot reach {server_url}: {exc}") from exc
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not resp.is_success:
+        message = resp.reason_phrase
+        if isinstance(data, dict):
+            error = data.get("error")
+            if isinstance(error, dict):
+                message = str(error.get("message") or message)
+            elif data.get("detail"):
+                message = str(data["detail"])
+        raise click.ClickException(f"HTTP {resp.status_code}: {message}")
+    click.echo(_json.dumps(data, ensure_ascii=False, indent=2))
 
 
 @admin.command("rotate-jwt-secret")

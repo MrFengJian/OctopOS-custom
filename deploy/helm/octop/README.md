@@ -43,7 +43,14 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 | `image.tag` | Set this | Empty uses the chart `appVersion`. Use a tag that exists in the registry |
 | `replicaCount` | Optional | Default 2. There is no HPA; change this value and upgrade |
 | `config.timezone` | Optional | Default `Asia/Shanghai` |
-| `postgresql.enabled` | Optional | Default true deploys pgvector. Set false and set `database.host` for a managed database |
+| `postgresql.enabled` | Optional | Default true deploys a single-replica pgvector StatefulSet for trial use only. Production HA must set false and use external HA PostgreSQL |
+| `production` | Optional | `true` in `values.production.yaml`; rejects bundled PostgreSQL and denotes the production profile |
+| `database.caSecret` / `caSecretKey` | Optional | Existing Secret with DB CA bundle (default key `ca.crt`); mounted read-only and used as `OCTOP_DATABASE_SSLROOTCERT` |
+| `backup.remoteEnabled` / `remoteBackendId` | Production HA | Inject `OCTOP_BACKUP_REMOTE_ENABLED` + `OCTOP_BACKUP_REMOTE_BACKEND_ID`; HA requires a shared remote backup destination and external scheduling |
+| `podSecurityContext` / `containerSecurityContext` | Optional | Non-root UID 10001, read-only root filesystem, dropped capabilities, RuntimeDefault seccomp (`/data` and `/tmp` are writable emptyDir mounts) |
+| `networkPolicy.enabled` | Optional | Renders a NetworkPolicy restricting server ingress; add `networkPolicy.egress` rules if your CNI enforces egress |
+| `topologySpreadConstraints` | Optional | Empty uses hostname + zone spread constraints (`ScheduleAnyway`) |
+| `podDisruptionBudget` | Optional | `maxUnavailable: 1`; no PDB is rendered when `replicaCount` is 1 |
 | `shm.enabled` | On for the full image | Leave false for the lite image. The virtual desktop, local embeddings, and OCR need a `<version>-full` tag and this flag |
 
 The admin password must be at least 8 characters, contain both letters and digits, and must not be a common password. Otherwise no admin is created and each Pod starts the setup wizard on its own. After the first boot, changing `octop-admin` does not change the console password already stored. Changing `octop-pg` does not change the database role already stored in the volume. Change that role with `ALTER USER`, then update the Secret. Change the console password after you sign in.
@@ -190,6 +197,50 @@ helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
 ```
 
 In the admin console, add a CubeSandbox backend, enter the template ID, and run the connectivity test. Assign the backend to an expert, then access that expert's workspace from two different Pods to verify that both replicas reuse the same sandbox. Restart the Octop Pods after updating the Secret so they pick up the new values.
+
+## Production HA profile
+
+`values.production.yaml` is the production profile sample. It sets
+`production: true`, disables the bundled PostgreSQL, enables `strictWorkspace`,
+a NetworkPolicy, and the remote backup env contract. Replace
+`database.host` and `backup.remoteBackendId` before installing:
+
+```bash
+cp deploy/helm/octop/values.production.yaml my-production-values.yaml
+# edit database.host, ingress.host, backup.remoteBackendId, image tag, secrets
+helm upgrade --install octop oci://ghcr.io/tencentcloud/octop/charts/octop \
+  --version 1.0.3-b9 -n octop -f my-production-values.yaml
+```
+
+The production profile fails to render if `postgresql.enabled` is still true:
+the bundled single-replica database is trial-only and has no HA/PITR. Use a
+managed PostgreSQL or a replicated PostgreSQL service with WAL/PITR backups.
+Create existing Secrets for the database credentials, admin account, TLS
+certificate, and (for private CA) the database CA (`database.caSecret`); the
+chart never renders passwords or certificates.
+
+Pod hardening defaults: non-root UID/GID 10001, read-only root filesystem,
+`allowPrivilegeEscalation: false`, all capabilities dropped, RuntimeDefault
+seccomp, writable `/data` and `/tmp` emptyDir mounts, `terminationGracePeriodSeconds`
+60 with a preStop drain marker (`preStopSleepSeconds` 10), hostname/zone
+topology spread, and a PDB only when `replicaCount > 1`. The preStop marker
+makes `/api/health/ready` return 503 `draining` and rejects new chat turns/WS.
+
+HA backup: each Pod's `/data/.octop/backups` is an emptyDir. Enable a shared
+remote backup target (`backup.remoteEnabled: true` and `backup.remoteBackendId`
+pointing at an existing `storage_backends` row), and trigger backups from an
+external scheduler calling `POST /api/admin/backup/auto/run` (or
+`/backup/create`) with an admin token. `PUT /api/admin/backup/*` config writes
+and live restore return 409 in HA. Use `octop backup secrets export/import` with
+an externally escrowed passphrase to recover DB encryption keys; follow the
+runbook in `docs/enterprise-ha.md` §11.4 for offline restore (stop all replicas,
+wait for presence TTL, restore, import secrets, verify, restart).
+
+Migrations run under an advisory lock with bounded timeouts
+(`OCTOP_MIGRATION_LOCK_TIMEOUT_MS` 30s and `OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS`
+240s by default, matching the 300s startupProbe budget). Rolling upgrades are
+expand-only: destructive DDL requires an explicit contract/stop-the-world marker
+and downtime or a phased release.
 
 ## Managed PostgreSQL
 

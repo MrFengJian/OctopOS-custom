@@ -1,3 +1,4 @@
+{{- if and (gt (int .Values.replicaCount) 1) .Values.podDisruptionBudget.enabled }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -6,7 +7,8 @@ metadata:
     {{- include "octop.labels" . | nindent 4 }}
     app.kubernetes.io/component: server
 spec:
-  maxUnavailable: 1
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable | default 1 }}
   selector:
     matchLabels:
       {{- include "octop.selectorLabels" . | nindent 6 }}
+{{- end }}

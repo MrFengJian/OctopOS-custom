@@ -43,3 +43,6 @@ async def test_maintenance_marker_file_reports_not_ready(tmp_path: Path) -> None
     body = response.body.decode("utf-8")
     assert '"reason":"draining"' in body
     assert "maintenance marker file present" in body
+    assert server.is_draining is True
+    server.set_draining(False)
+    assert server.is_draining is False

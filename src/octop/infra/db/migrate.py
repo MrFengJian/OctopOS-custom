@@ -20,6 +20,10 @@ from octop.infra.db.octopos_migrations import (
     adopt_legacy_layout,
     apply_octopos_migrations,
 )
+from octop.infra.db.pg_runtime import (
+    apply_migration_lock_timeout,
+    apply_migration_transaction_timeouts,
+)
 from octop.infra.db.pool import DatabasePool
 from octop.infra.utils.ulid import new_ulid
 
@@ -3437,6 +3441,90 @@ def _ensure_usage_rollups_schema(db: DatabasePool) -> None:
             ON CONFLICT(app_id, day_start) DO NOTHING
             """
         )
+        _ensure_usage_rollup_triggers_conn(conn, db.dialect)
+
+
+def _ensure_usage_rollup_triggers_conn(conn: Any, dialect: str) -> None:
+    """Create the usage_log -> rollup INSERT triggers (idempotent)."""
+    if dialect == "postgresql":
+        if _table_exists_on_conn(conn, dialect, "usage_log"):
+            existing = conn.execute(
+                "SELECT 1 FROM pg_trigger WHERE tgname = ? AND tgrelid = to_regclass('usage_log')",
+                ("usage_log_rollup_ai",),
+            ).fetchone()
+            if existing is not None:
+                return
+        conn.execute(
+            "CREATE OR REPLACE FUNCTION octop_usage_rollup_ai() RETURNS trigger "
+            "LANGUAGE plpgsql AS $$BEGIN "
+            "IF NEW.user_id > 0 THEN "
+            "INSERT INTO usage_user_totals(user_id, total_tokens) "
+            "VALUES (NEW.user_id, NEW.total_tokens) "
+            "ON CONFLICT (user_id) DO UPDATE SET total_tokens = "
+            "usage_user_totals.total_tokens + EXCLUDED.total_tokens; END IF; "
+            "IF NEW.app_id IS NOT NULL AND NEW.app_id <> '' THEN "
+            "INSERT INTO usage_app_daily_totals(app_id, day_start, total_tokens) "
+            "VALUES (NEW.app_id, (CAST(NEW.ts AS BIGINT) / 86400) * 86400, "
+            "NEW.total_tokens) "
+            "ON CONFLICT (app_id, day_start) DO UPDATE SET total_tokens = "
+            "usage_app_daily_totals.total_tokens + EXCLUDED.total_tokens; END IF; "
+            "RETURN NEW; END$$"
+        )
+        conn.execute("DROP TRIGGER IF EXISTS usage_log_rollup_ai ON usage_log")
+        conn.execute(
+            "CREATE TRIGGER usage_log_rollup_ai AFTER INSERT ON usage_log "
+            "FOR EACH ROW EXECUTE FUNCTION octop_usage_rollup_ai()"
+        )
+    else:
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS usage_log_rollup_user_ai
+            AFTER INSERT ON usage_log
+            WHEN NEW.user_id > 0
+            BEGIN
+              INSERT INTO usage_user_totals(user_id, total_tokens)
+              VALUES (NEW.user_id, NEW.total_tokens)
+              ON CONFLICT(user_id) DO UPDATE SET
+                total_tokens = usage_user_totals.total_tokens + excluded.total_tokens;
+            END
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS usage_log_rollup_app_ai
+            AFTER INSERT ON usage_log
+            WHEN NEW.app_id IS NOT NULL AND NEW.app_id <> ''
+            BEGIN
+              INSERT INTO usage_app_daily_totals(app_id, day_start, total_tokens)
+              VALUES (NEW.app_id, (CAST(NEW.ts AS INTEGER) / 86400) * 86400, NEW.total_tokens)
+              ON CONFLICT(app_id, day_start) DO UPDATE SET
+                total_tokens = usage_app_daily_totals.total_tokens + excluded.total_tokens;
+            END
+            """
+        )
+
+
+def _table_exists_on_conn(conn: Any, dialect: str, table: str) -> bool:
+    if dialect == "postgresql":
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_name = ?",
+            (table,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+    return row is not None
+
+
+def _ensure_usage_rollup_triggers(db: DatabasePool) -> None:
+    """Repair triggers for databases that recorded v65 before trigger support."""
+    if not _table_exists(db, "usage_log") or not _table_exists(db, "usage_user_totals"):
+        return
+    with db.transaction() as conn:
+        _ensure_usage_rollup_triggers_conn(conn, db.dialect)
 
 
 def _ensure_usage_reservations_schema(db: DatabasePool) -> None:
@@ -4671,6 +4759,7 @@ def _reconcile_pre_squash_schema_version(db: DatabasePool) -> None:
         path = next(path for version, path in _discover("postgresql") if version == max_version)
         sql = path.read_text(encoding="utf-8")
         with db.connect() as conn, conn.transaction():
+            apply_migration_transaction_timeouts(conn)
             _apply_postgresql_migration(conn, sql)
             conn.execute("UPDATE _schema_version SET version = %s", (max_version,))
         return
@@ -5209,6 +5298,7 @@ def _run_migrations_locked(db: DatabasePool) -> None:
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
             with db.connect() as conn, conn.transaction():
+                apply_migration_transaction_timeouts(conn)
                 _apply_postgresql_migration(conn, sql)
             if version == 3:
                 from octop.infra.db.repos.threads import repair_all_legacy_thread_titles
@@ -5229,6 +5319,7 @@ def _run_migrations_locked(db: DatabasePool) -> None:
     # Fork-owned 025-052 migrate last, against the finished core schema, in
     # their own namespace (``_extension_schema``).
     apply_octopos_migrations(db)
+    _ensure_usage_rollup_triggers(db)
     if fresh and db.dialect == "sqlite":
         _repair_legacy_schema(db)
     _ensure_knowledge_bases_schema(db)
@@ -5317,7 +5408,20 @@ def _postgres_migration_lock(db: DatabasePool) -> Iterator[None]:
     from octop.infra.db.pg_runtime import connect_postgres  # noqa: PLC0415
 
     with connect_postgres(db, autocommit=True, apply_timeouts=False) as lock_conn:
-        lock_conn.execute("SELECT pg_advisory_lock(%s)", (_PG_MIGRATION_LOCK_KEY,))
+        lock_ms = apply_migration_lock_timeout(lock_conn)
+        try:
+            lock_conn.execute("SELECT pg_advisory_lock(%s)", (_PG_MIGRATION_LOCK_KEY,))
+        except Exception as exc:
+            sqlstate = str(getattr(exc, "sqlstate", "") or "")
+            if sqlstate == "55P03" or "lock timeout" in str(exc).lower():
+                detail = (
+                    f"timed out after {lock_ms}ms waiting for the PostgreSQL migration lock; "
+                    "another replica is migrating"
+                    if lock_ms > 0
+                    else "failed to acquire the PostgreSQL migration lock"
+                )
+                raise RuntimeError(detail) from exc
+            raise
         try:
             yield
         finally:

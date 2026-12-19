@@ -63,9 +63,13 @@ jobs:
           name: dist
           path: dist/
 
+  ha-drill:
+    name: HA drill gate
+    uses: ./.github/workflows/ha-drill.yml
+
   publish:
     name: Publish to PyPI
-    needs: build
+    needs: [build, ha-drill]
     runs-on: ubuntu-latest
     environment: pypi
     steps:

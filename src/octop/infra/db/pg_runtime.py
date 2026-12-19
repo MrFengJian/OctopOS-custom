@@ -10,11 +10,19 @@ migrations, session advisory locks) use ``OCTOP_DATABASE_DIRECT_URL`` instead.
 
 from __future__ import annotations
 
+import logging
+import os
 from typing import Any
 
 from octop.infra.errors import ErrorCode, OctopError
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
+DEFAULT_MIGRATION_LOCK_TIMEOUT_MS = 30_000
+DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS = 240_000
+MIGRATION_LOCK_TIMEOUT_ENV = "OCTOP_MIGRATION_LOCK_TIMEOUT_MS"
+MIGRATION_STATEMENT_TIMEOUT_ENV = "OCTOP_MIGRATION_STATEMENT_TIMEOUT_MS"
 DEFAULT_POOL_MAX_SIZE = 8
 DEFAULT_SESSION_LOCK_CONNECTIONS = 4
 DEFAULT_RAW_CONNECTIONS = 2
@@ -25,6 +33,49 @@ def _attr(target: Any, name: str, default: Any = None) -> Any:
     if isinstance(target, dict):
         return target.get(name, default)
     return getattr(target, name, default)
+
+
+def _env_timeout_ms(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("env %s=%r is not an integer; using %dms", name, raw, default)
+        return default
+    if value < 0:
+        logger.warning("env %s=%r must be >= 0; using %dms", name, raw, default)
+        return default
+    return value
+
+
+def migration_timeouts_ms() -> tuple[int, int]:
+    """Return ``(lock_timeout_ms, statement_timeout_ms)`` for migration DDL."""
+    return (
+        _env_timeout_ms(MIGRATION_LOCK_TIMEOUT_ENV, DEFAULT_MIGRATION_LOCK_TIMEOUT_MS),
+        _env_timeout_ms(MIGRATION_STATEMENT_TIMEOUT_ENV, DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS),
+    )
+
+
+def apply_migration_lock_timeout(conn: Any) -> int:
+    """Set session ``lock_timeout`` on the dedicated migration lock connection."""
+    lock_ms, _statement_ms = migration_timeouts_ms()
+    if lock_ms > 0:
+        conn.execute("SELECT set_config(%s, %s, false)", ("lock_timeout", f"{lock_ms}ms"))
+    return lock_ms
+
+
+def apply_migration_transaction_timeouts(conn: Any) -> None:
+    """Apply ``lock_timeout`` / ``statement_timeout`` with SET LOCAL semantics."""
+    lock_ms, statement_ms = migration_timeouts_ms()
+    if lock_ms > 0:
+        conn.execute("SELECT set_config(%s, %s, true)", ("lock_timeout", f"{lock_ms}ms"))
+    if statement_ms > 0:
+        conn.execute(
+            "SELECT set_config(%s, %s, true)",
+            ("statement_timeout", f"{statement_ms}ms"),
+        )
 
 
 def connect_timeout_for(target: Any) -> int | None:

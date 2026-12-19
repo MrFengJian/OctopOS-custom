@@ -385,3 +385,23 @@ def test_codex_review_extracts_usage_in_scope(world: Any) -> None:
     assert row["total_tokens"] == 13
     assert row["model"] == "prov/light"
     pool.close()
+
+
+def test_rollup_triggers_repaired_for_existing_v65_database(world: Any) -> None:
+    """A DB already at v65 gets its rollup triggers restored on migration run."""
+    from octop.infra.db.migrate import run_migrations
+
+    pool, uid, _policies, usage, _quota, _budget = world
+    with pool.transaction() as conn:
+        conn.execute("DROP TRIGGER IF EXISTS usage_log_rollup_user_ai")
+        conn.execute("DROP TRIGGER IF EXISTS usage_log_rollup_app_ai")
+    run_migrations(pool)
+    usage.record(
+        agent_id="a1",
+        user_id=uid,
+        input_tokens=7,
+        output_tokens=3,
+        source="chat",
+    )
+    assert usage.total_tokens_for_user(uid) == 10
+    pool.close()

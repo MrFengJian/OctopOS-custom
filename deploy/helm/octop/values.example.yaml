@@ -7,6 +7,10 @@
 #   octop-pg     user / password / database   PostgreSQL login, not the console password
 #   octop-tls    hostname certificate. Required when ingress.tls.enabled is true
 
+# Set true for the production HA profile (external PostgreSQL required; see
+# values.production.yaml). The bundled PostgreSQL is a trial-only database.
+production: false
+
 # Replica count. There is no HPA. Change this value and upgrade.
 replicaCount: 2
 
@@ -34,6 +38,51 @@ config:
   trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1"
   # true rejects node-local expert workspace backends at startup/readiness.
   strictWorkspace: false
+
+# HA backup settings are injected through env because each Pod's config.json is
+# node-local. Create a remote backup storage backend in the database first and
+# set remoteBackendId to its id; run backups from an external scheduler.
+backup:
+  remoteEnabled: false
+  remoteBackendId: ""
+
+# Pod hardening. The image runs as numeric UID 10001; /data and /tmp are
+# writable emptyDir mounts while the root filesystem stays read-only.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+topologySpreadConstraints: []
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+networkPolicy:
+  enabled: false
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8088
+  egress: []
+
+terminationGracePeriodSeconds: 60
+preStopSleepSeconds: 10
 
 # Secret names. Create them with kubectl first. The chart does not render passwords.
 secrets:
@@ -127,6 +176,11 @@ database:
   sslmode: ""
   # CA bundle path visible inside the container for verify-ca / verify-full.
   sslrootcert: ""
+  # Existing Secret containing the CA bundle; mounted read-only at
+  # /etc/octop/db-ca/<caSecretKey> and used as OCTOP_DATABASE_SSLROOTCERT when
+  # sslrootcert is empty. Do not put certificates in values.
+  caSecret: ""
+  caSecretKey: ca.crt
   # session: direct PostgreSQL or PgBouncer session pooling.
   # transaction: PgBouncer/RDS Proxy transaction pooling. LISTEN, migrations
   # and session advisory locks then require a direct PostgreSQL URL secret.

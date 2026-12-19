@@ -181,9 +181,17 @@ def test_pg_backup_roundtrip(tmp_path: Path) -> None:
         pytest.skip("pg_dump/pg_restore not on PATH")
 
     from octop.config import DatabaseConfig
+    from octop.infra.backup.secrets_escrow import (
+        export_secrets_bundle,
+        import_secrets_bundle,
+        verify_decryptable_credentials,
+    )
     from octop.infra.backup.system_archive import create_system_backup, restore_system_backup
+    from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentials
     from octop.infra.db.migrate import run_migrations
     from octop.infra.db.pool import PostgresPool
+    from octop.infra.db.repos.connectors import ConnectorRepo
+    from octop.infra.db.repos.secrets import SecretRepo
     from octop.infra.db.repos.users import UserRepo
     from octop.infra.utils.paths import PathLayout
 
@@ -204,7 +212,20 @@ def test_pg_backup_roundtrip(tmp_path: Path) -> None:
         run_migrations(pool)
         repo = UserRepo(pool)
         username = f"pg_bak_{uuid.uuid4().hex[:8]}"
-        repo.create(username=username, password_hash="x", role="user")
+        uid = repo.create(username=username, password_hash="x", role="user")
+        secret_repo = SecretRepo(pool)
+        secret_repo.set("jwt", b"pg-backup-jwt-secret")
+        blob = encrypt_credentials(secret_repo, {"api_key": "pg-demo-token"})
+        ConnectorRepo(pool).create(
+            instance_id="conn-pg-bak",
+            user_id=uid,
+            kind="custom-mcp",
+            display_name="pg backup connector",
+            mcp_server_name="pg_bak",
+        )
+        ConnectorRepo(pool).upsert_credentials(instance_id="conn-pg-bak", blob=blob)
+        escrow = tmp_path / "pg-secrets.escrow.json"
+        assert export_secrets_bundle(pool, escrow, "pg-escrow-passphrase") >= 2
 
         layout = PathLayout(tmp_path / ".octop")
         layout.root.mkdir(parents=True, exist_ok=True)
@@ -235,6 +256,19 @@ def test_pg_backup_roundtrip(tmp_path: Path) -> None:
         assert result["database_driver"] == "postgresql"
         found = repo.get_by_username(username)
         assert found is not None
+        # Secrets are omitted from the business dump; the fresh instance cannot
+        # decrypt connector credentials until the escrow bundle is imported.
+        before = verify_decryptable_credentials(pool)
+        assert before["connector_credentials_checked"] == 1
+        assert before["connector_credentials_failed"] == 1
+        assert import_secrets_bundle(pool, escrow, "pg-escrow-passphrase") >= 2
+        after = verify_decryptable_credentials(pool)
+        assert after["connector_credentials_failed"] == 0
+        restored_connector = ConnectorRepo(pool).get("conn-pg-bak")
+        assert restored_connector is not None and restored_connector.credential_blob is not None
+        assert decrypt_credentials(secret_repo, restored_connector.credential_blob) == {
+            "api_key": "pg-demo-token"
+        }
     finally:
         pool.close()
 

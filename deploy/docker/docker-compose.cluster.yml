@@ -16,7 +16,7 @@
 
 services:
   octop-a:
-    image: ghcr.io/tencentcloud/octop:latest
+    image: ${OCTOP_IMAGE:-ghcr.io/tencentcloud/octop:latest}
     restart: unless-stopped
     ulimits:
       nofile:
@@ -56,7 +56,7 @@ services:
       retries: 6
 
   octop-b:
-    image: ghcr.io/tencentcloud/octop:latest
+    image: ${OCTOP_IMAGE:-ghcr.io/tencentcloud/octop:latest}
     restart: unless-stopped
     ulimits:
       nofile:

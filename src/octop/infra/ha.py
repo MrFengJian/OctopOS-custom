@@ -237,6 +237,23 @@ _LOCAL_ONLY_CAPABILITIES: dict[str, str] = {
 }
 
 
+def assert_ha_capability_allowed(
+    capability: str,
+    detail: str,
+    *,
+    status: int = 409,
+) -> None:
+    """Reject an operation that is not supported safely in the HA profile."""
+    if not ha_enabled():
+        return
+    raise OctopError(
+        ErrorCode.HA_CAPABILITY_UNSUPPORTED,
+        f"HA mode does not support {capability!r}: {detail}",
+        status=status,
+        details={"capability": capability, "detail": detail},
+    )
+
+
 def assert_ha_local_capability_allowed(capability: str) -> None:
     """Reject capabilities that cannot work across HA replicas with a clear error."""
     if not ha_enabled():
@@ -709,6 +726,7 @@ __all__ = [
     "WORKSPACE_PROBE_TIMEOUT_SECONDS",
     "WorkspaceBackendIssue",
     "assert_agent_workspace_backend_allowed",
+    "assert_ha_capability_allowed",
     "assert_ha_database_supported",
     "assert_ha_local_capability_allowed",
     "ha_enabled",

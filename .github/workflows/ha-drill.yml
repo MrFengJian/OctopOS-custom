@@ -1,0 +1,71 @@
+name: HA Drill
+
+# Nightly and release-gate assertion-based HA drill: builds the lite image from
+# source, starts PostgreSQL + two Octop replicas, and asserts readiness through
+# hard kills, DB-clock lease takeover, cross-replica WebSocket fanout, drain,
+# HA backup guards and an offline PostgreSQL backup/restore roundtrip.
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ha-drill-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: HA failover and backup drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OCTOP_DEFAULT_PASSWORD: HaDrillPass123
+      OCTOP_IMAGE: octop:ha-drill
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build lite image from source
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          build-args: |
+            OCTOP_IMAGE_VARIANT=lite
+          tags: octop:ha-drill
+          load: true
+          cache-from: type=gha,scope=ha-drill
+          cache-to: type=gha,mode=max,scope=ha-drill
+
+      - name: Run assertion-based HA drill
+        run: bash deploy/docker/ha-drill.sh drill
+
+      - name: Collect container logs on failure
+        if: failure()
+        run: |
+          set -euo pipefail
+          mkdir -p ha-drill-logs
+          docker compose -f deploy/docker/docker-compose.cluster.yml ps > ha-drill-logs/ps.txt || true
+          for svc in octop-a octop-b postgres; do
+            docker compose -f deploy/docker/docker-compose.cluster.yml logs --no-color "$svc" \
+              > "ha-drill-logs/${svc}.log" 2>&1 || true
+          done
+
+      - name: Upload drill logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ha-drill-logs
+          path: ha-drill-logs/
+
+      - name: Stop stack
+        if: always()
+        run: docker compose -f deploy/docker/docker-compose.cluster.yml down -v

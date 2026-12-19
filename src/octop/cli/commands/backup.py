@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
 import click
 
+from octop.cli.support.errors import fail_octop
 from octop.config import load_config
 from octop.infra.backup.auto import create_and_store_auto_backup
+from octop.infra.backup.ha_policy import (
+    assert_ha_cli_auto_backup_allowed,
+    assert_ha_cli_backup_output,
+    assert_no_live_ha_replicas,
+)
+from octop.infra.backup.secrets_escrow import (
+    export_secrets_bundle,
+    import_secrets_bundle,
+    verify_decryptable_credentials,
+)
 from octop.infra.backup.store import move_file_replace, place_backup_file
 from octop.infra.backup.system_archive import create_system_backup, restore_system_backup
 from octop.infra.db.factory import open_database
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import build_shared_services
+from octop.infra.errors import OctopError
 from octop.infra.utils.paths import PathLayout
 
 
@@ -50,6 +63,10 @@ def create(
     include_chats: bool,
 ) -> None:
     """Create a selected-content backup archive."""
+    try:
+        assert_ha_cli_backup_output(output)
+    except OctopError as exc:
+        fail_octop(exc)
     paths = _paths(home)
     config = load_config(paths.config)
     db = open_database(config, paths)
@@ -118,6 +135,10 @@ def auto_status(home: Path | None) -> None:
 )
 def auto_run(home: Path | None) -> None:
     """Create one automatic backup now and apply retention pruning."""
+    try:
+        assert_ha_cli_auto_backup_allowed()
+    except OctopError as exc:
+        fail_octop(exc)
     paths = _paths(home)
     config = load_config(paths.config)
     db = open_database(config, paths)
@@ -175,13 +196,115 @@ def restore(
     paths = _paths(home)
     config = load_config(paths.config)
     db = open_database(config, paths)
-    result = restore_system_backup(
-        archive,
-        paths=paths,
-        pool=db,
-        db_config=config.database,
-        restore_config=not no_config,
-        owner_user_id=owner_user_id,
-    )
-    db.close()
+    try:
+        try:
+            assert_no_live_ha_replicas(db)
+        except OctopError as exc:
+            fail_octop(exc)
+        result = restore_system_backup(
+            archive,
+            paths=paths,
+            pool=db,
+            db_config=config.database,
+            restore_config=not no_config,
+            owner_user_id=owner_user_id,
+        )
+    finally:
+        db.close()
     click.echo(f"restored: {result}")
+
+
+def _read_passphrase(*, confirm: bool) -> str:
+    env_value = os.environ.get("OCTOP_SECRETS_PASSPHRASE", "")
+    if env_value:
+        return env_value
+    return str(
+        click.prompt(
+            "Secrets escrow passphrase",
+            hide_input=True,
+            confirmation_prompt=confirm,
+        )
+    )
+
+
+@backup.group("secrets")
+def secrets_group() -> None:
+    """Export/import the encrypted secrets keys needed for disaster recovery."""
+
+
+@secrets_group.command("export")
+@click.option(
+    "-o",
+    "--output",
+    required=True,
+    type=click.Path(path_type=Path),
+    help="Encrypted escrow bundle output path.",
+)
+@click.option(
+    "--home", type=click.Path(path_type=Path), default=None, help="OctopOS home (default ~/.octop)."
+)
+def secrets_export(output: Path, home: Path | None) -> None:
+    """Export the database signing/Fernet keys encrypted under a passphrase."""
+    paths = _paths(home)
+    config = load_config(paths.config)
+    db = open_database(config, paths)
+    try:
+        try:
+            count = export_secrets_bundle(db, output, _read_passphrase(confirm=True))
+        except OctopError as exc:
+            fail_octop(exc)
+    finally:
+        db.close()
+    click.echo(f"exported {count} secret rows to {output}")
+
+
+@secrets_group.command("import")
+@click.argument("source", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--home", type=click.Path(path_type=Path), default=None, help="OctopOS home (default ~/.octop)."
+)
+@click.option(
+    "--replace", is_flag=True, help="Delete existing secrets rows before importing the bundle."
+)
+def secrets_import(source: Path, home: Path | None, replace: bool) -> None:
+    """Restore signing/Fernet keys from an encrypted escrow bundle."""
+    paths = _paths(home)
+    config = load_config(paths.config)
+    db = open_database(config, paths)
+    try:
+        try:
+            count = import_secrets_bundle(
+                db,
+                source,
+                _read_passphrase(confirm=False),
+                replace=replace,
+            )
+        except OctopError as exc:
+            fail_octop(exc)
+    finally:
+        db.close()
+    click.echo(f"imported {count} secret rows from {source}")
+
+
+@secrets_group.command("verify")
+@click.option(
+    "--home", type=click.Path(path_type=Path), default=None, help="OctopOS home (default ~/.octop)."
+)
+def secrets_verify(home: Path | None) -> None:
+    """Verify stored encrypted connector credentials decrypt with the live keys."""
+    paths = _paths(home)
+    config = load_config(paths.config)
+    db = open_database(config, paths)
+    try:
+        result = verify_decryptable_credentials(db)
+    finally:
+        db.close()
+    click.echo(
+        "secrets: {secrets}; connector credentials checked: {checked}; failed: {failed}".format(
+            secrets=result["secrets"],
+            checked=result["connector_credentials_checked"],
+            failed=result["connector_credentials_failed"],
+        )
+    )
+    if result["connector_credentials_failed"]:
+        raise click.exceptions.Exit(1)

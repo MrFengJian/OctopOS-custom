@@ -445,13 +445,22 @@ class OctopServer:
         return self.app_runtime.user_manager if self.app_runtime else None
 
     @property
+    def _maintenance_marker(self) -> Path:
+        return self.paths.root / ".maintenance"
+
+    @property
     def is_draining(self) -> bool:
-        return bool(self._draining)
+        return bool(self._draining) or self._maintenance_marker.exists()
 
     def set_draining(self, enabled: bool, *, reason: str = "") -> None:
         """Toggle maintenance (drain) mode; readiness returns 503 while draining."""
         self._draining = bool(enabled)
         self._draining_reason = reason.strip() if enabled else ""
+        if not enabled:
+            try:
+                self._maintenance_marker.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("failed to remove maintenance marker", exc_info=True)
         logger.info(
             "maintenance mode enabled=%s instance=%s reason=%s",
             self._draining,
