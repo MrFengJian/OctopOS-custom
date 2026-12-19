@@ -16,8 +16,13 @@ from octop.infra.agents.experts.catalog import (
     parse_task_examples,
     snap_task_examples,
 )
+from octop.infra.users.llm_metering import (
+    LlmMeteringContext,
+    metered_llm_call_async,
+    record_metered_response,
+)
 from octop.infra.utils.frontmatter import parse_frontmatter
-from octop.infra.utils.llm_text import ainvoke_text
+from octop.infra.utils.llm_text import ainvoke_text_with_message
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +87,7 @@ async def generate_and_apply_skillhub_manifest_assets(
     expert_dir: Path,
     model_ref: str,
     timeout: float = 45.0,
+    metering: LlmMeteringContext | None = None,
 ) -> bool:
     """Generate welcome metadata for a cached SkillHub expert and write manifest.json.
 
@@ -115,6 +121,8 @@ async def generate_and_apply_skillhub_manifest_assets(
         skillset_prompt=skillset_prompt,
         skill_context=skill_context,
         timeout=timeout,
+        model_ref=model_ref,
+        metering=metering,
     )
     await asyncio.to_thread(
         apply_manifest_assets,
@@ -133,6 +141,8 @@ async def generate_skillhub_manifest_assets(
     skillset_prompt: str,
     skill_context: list[dict[str, str]],
     timeout: float = 45.0,
+    model_ref: str = "",
+    metering: LlmMeteringContext | None = None,
 ) -> dict[str, Any]:
     """Call the internal generator skill and return normalized manifest fields."""
     system_prompt = await asyncio.to_thread(_SKILL_PATH.read_text, encoding="utf-8")
@@ -172,7 +182,16 @@ async def generate_skillhub_manifest_assets(
         HumanMessage(content=json.dumps(context, ensure_ascii=False, indent=2)),
     ]
     generator_llm = _bind_json_response(llm)
-    text = await ainvoke_text(generator_llm, messages, timeout=timeout)
+    async with metered_llm_call_async(metering) as reservation:
+        text, raw_message = await ainvoke_text_with_message(
+            generator_llm, messages, timeout=timeout
+        )
+        record_metered_response(
+            metering,
+            raw_message,
+            model_ref=model_ref or None,
+            reservation_id=reservation.reservation_id if reservation else None,
+        )
     raw = parse_model_json(text)
     return normalize_manifest_assets(
         raw,
@@ -243,6 +262,7 @@ async def build_skillhub_agent_manifest_bytes(
     expert_dir: Path,
     model_ref: str,
     timeout: float = 45.0,
+    metering: LlmMeteringContext | None = None,
 ) -> bytes:
     """Generate welcome metadata from the cached template; return manifest bytes.
 
@@ -275,6 +295,8 @@ async def build_skillhub_agent_manifest_bytes(
         skillset_prompt=skillset_prompt,
         skill_context=skill_context,
         timeout=timeout,
+        model_ref=model_ref,
+        metering=metering,
     )
     merged = merge_manifest_assets(manifest, assets, model_ref=model_ref)
     return (json.dumps(merged, ensure_ascii=False, indent=2) + "\n").encode("utf-8")

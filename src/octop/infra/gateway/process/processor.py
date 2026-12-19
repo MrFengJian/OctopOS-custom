@@ -390,6 +390,7 @@ class GlobalProcessor:
         provider_repo: Any | None = None,
         dispatcher: SlashDispatcher,
         usage_repo: Any | None = None,
+        token_quota_repo: Any | None = None,
         runtime_repo: Any | None = None,
         thread_message_repo: Any | None = None,
         care_push_repo: Any | None = None,
@@ -422,6 +423,7 @@ class GlobalProcessor:
         )
         self._dispatcher = dispatcher
         self._usage_repo = usage_repo
+        self._token_quota_repo = token_quota_repo
         self._runtime_repo = runtime_repo
         self._thread_message_repo = thread_message_repo
         self._care_push_repo = care_push_repo
@@ -742,7 +744,7 @@ class GlobalProcessor:
     async def _arecord_turn_usage(self, **kwargs: Any) -> None:
         from octop.infra.users.token_quota import take_pending_turn_quota  # noqa: PLC0415
 
-        pending = take_pending_turn_quota()
+        pending = take_pending_turn_quota(thread_id=kwargs.get("thread_id"))
         if pending is not None:
             if (
                 kwargs.get("reservation_id") is None
@@ -3113,12 +3115,22 @@ class GlobalProcessor:
                 user_id=user_id,
                 requested_model=None,
             )
+            from octop.infra.users.llm_metering import LlmMeteringContext  # noqa: PLC0415
+
             generated = await run_text_assist(
                 models=self._agent_manager.host_models,
                 kind="chat.thread_title",
                 text=clip_title_source(source),
                 locale=locale,
                 default_model=title_model,
+                metering=LlmMeteringContext(
+                    usage_repo=self._usage_repo,
+                    token_quota_repo=self._token_quota_repo,
+                    agent_id=self._thread_agent_id(thread_id) or "",
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    source="text_assist",
+                ),
             )
             cleaned = clean_generated_title(generated)
             if cleaned:

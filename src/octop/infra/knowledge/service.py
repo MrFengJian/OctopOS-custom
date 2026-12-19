@@ -221,14 +221,26 @@ class KnowledgeService:
         self, kb_id: str, doc_id: str, *, actor_user_id: int, is_admin: bool = False
     ) -> dict[str, str]:
         """Return extracted plain text for a readable knowledge document."""
-        self.get_readable_base(kb_id, actor_user_id=actor_user_id, is_admin=is_admin)
+        base = self.get_readable_base(kb_id, actor_user_id=actor_user_id, is_admin=is_admin)
         document = self._repo.get_document(doc_id)
         if document is None or document.kb_id != kb_id:
             raise LookupError("knowledge document not found")
         if document.is_dir:
             raise LookupError("knowledge document not found")
         path = self._blobs().ensure_local(kb_id, doc_id, document.filename)
-        text = parse_document(path, ocr=optional_ocr_extractor(self._services))
+        from octop.infra.users.llm_metering import (  # noqa: PLC0415
+            llm_metering_scope,
+            metering_context_for_services,
+        )
+
+        meter = metering_context_for_services(
+            self._services,
+            source="knowledge_ocr",
+            user_id=int(base.owner_user_id or 0),
+            thread_id=doc_id,
+        )
+        with llm_metering_scope(meter):
+            text = parse_document(path, ocr=optional_ocr_extractor(self._services))
         if len(text) > _MAX_PREVIEW_CHARS:
             text = text[:_MAX_PREVIEW_CHARS]
         return {

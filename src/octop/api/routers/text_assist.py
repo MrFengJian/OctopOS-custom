@@ -15,6 +15,7 @@ from octop.infra.text_assist import (
     resolve_assist_model_for_user,
     run_text_assist,
 )
+from octop.infra.users.llm_metering import metering_context_for_services
 from octop.infra.utils.locale import resolve_request_locale
 
 router = APIRouter()
@@ -84,5 +85,11 @@ async def text_assist(
         context=body.context,
         locale=locale,
         default_model=default_model,
+        metering=metering_context_for_services(
+            getattr(server, "services", None),
+            source="text_assist",
+            user_id=user.id,
+            agent_id=agent_id,
+        ),
     )
     return TextAssistResponse(text=text)

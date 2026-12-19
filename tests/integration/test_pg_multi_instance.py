@@ -653,3 +653,45 @@ def test_cluster_metrics_aggregate_across_replicas() -> None:
         assert snapshot["light_app_schedule_backlog"] == 5
         instances = reporter_a.cluster_view()[1]
         assert {row.instance_id for row in instances} == {"replica-a", "replica-b"}
+
+
+def test_usage_rollups_and_reservation_renewal_on_pg() -> None:
+    from octop.infra.db.repos.app_budget import AppBudgetRepo
+    from octop.infra.db.repos.token_quota import TokenQuotaRepo
+    from octop.infra.db.repos.usage import UsageRepo
+    from octop.infra.db.repos.user_policies import UserPolicyRepo
+    from octop.infra.db.repos.users import UserRepo
+
+    with _two_replicas("quota_rollups") as (first, second, _url):
+        uid = UserRepo(first).create(
+            username=f"u_{uuid.uuid4().hex[:8]}", password_hash="h", role="admin"
+        )
+        UserPolicyRepo(first).set(uid, "token_quota", "100")
+        now = 1_000_000
+        usage_a = UsageRepo(first)
+        usage_b = UsageRepo(second)
+        usage_a.record(
+            agent_id="a1",
+            user_id=uid,
+            app_id="app-pg",
+            input_tokens=30,
+            output_tokens=10,
+            source="app_task",
+            ts=now,
+        )
+        assert usage_b.total_tokens_for_user(uid) == 40
+
+        budget_b = AppBudgetRepo(second)
+        app_reservation = budget_b.reserve(app_id="app-pg", tokens=100, budget=1000, now=now)
+        assert app_reservation.used == 40
+        assert budget_b.release(app_reservation.reservation_id) is True
+
+        quota_a = TokenQuotaRepo(first)
+        quota_b = TokenQuotaRepo(second)
+        reservation = quota_a.reserve(user_id=uid, tokens=60, ttl_seconds=10, now=now)
+        assert reservation is not None
+        assert quota_b.renew(reservation.reservation_id, ttl_seconds=10, now=now + 5) is True
+        assert quota_b.reserved_tokens(uid, now=now + 14) == 60
+        assert quota_b.cleanup_expired(now=now + 14) == 0
+        assert quota_b.cleanup_expired(now=now + 15) == 1
+        assert quota_b.reserved_tokens(uid, now=now + 15) == 0

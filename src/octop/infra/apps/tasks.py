@@ -33,7 +33,11 @@ from octop.infra.db.repos.quotas import QuotaRepo
 from octop.infra.db.repos.token_quota import TokenQuotaRepo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.resource_policy import assert_token_quota_available
-from octop.infra.users.token_quota import release_token_quota, reserve_token_quota
+from octop.infra.users.token_quota import (
+    release_token_quota,
+    reservation_heartbeat,
+    reserve_token_quota,
+)
 from octop.infra.utils.llm_text import llm_text_and_thinking
 
 logger = logging.getLogger(__name__)
@@ -293,27 +297,35 @@ class AppTaskService:
                 source="app_task",
             )
             app_reservation = None
-            try:
-                app_reservation = await reserve_app_budget(
-                    self._app_budget_repo,
-                    app_id=task.app_id,
-                    tokens=spec.max_tokens,
-                    budget=MAX_APP_TASK_TOKENS_PER_DAY,
-                    source="app_task",
-                    task_id=task.task_id,
-                )
-                return await self._execute(
-                    task,
-                    spec,
-                    row=row,
-                    reservation_id=reservation.reservation_id if reservation else None,
-                    app_reservation_id=(
-                        app_reservation.reservation_id if app_reservation else None
-                    ),
-                )
-            finally:
-                await release_app_budget(self._app_budget_repo, app_reservation)
-                await release_token_quota(self._token_quota_repo, reservation)
+            async with reservation_heartbeat(
+                self._token_quota_repo,
+                reservation.reservation_id if reservation else None,
+            ):
+                try:
+                    app_reservation = await reserve_app_budget(
+                        self._app_budget_repo,
+                        app_id=task.app_id,
+                        tokens=spec.max_tokens,
+                        budget=MAX_APP_TASK_TOKENS_PER_DAY,
+                        source="app_task",
+                        task_id=task.task_id,
+                    )
+                    async with reservation_heartbeat(
+                        self._app_budget_repo,
+                        app_reservation.reservation_id if app_reservation else None,
+                    ):
+                        return await self._execute(
+                            task,
+                            spec,
+                            row=row,
+                            reservation_id=reservation.reservation_id if reservation else None,
+                            app_reservation_id=(
+                                app_reservation.reservation_id if app_reservation else None
+                            ),
+                        )
+                finally:
+                    await release_app_budget(self._app_budget_repo, app_reservation)
+                    await release_token_quota(self._token_quota_repo, reservation)
 
     async def _execute(
         self,
@@ -404,12 +416,14 @@ class AppTaskService:
         spec: TaskType,
         messages: MessageList,
     ) -> tuple[dict[str, Any], dict[str, int]]:
+        model_calls = 1
         answer = await llm.ainvoke(messages)
         text, _thinking = llm_text_and_thinking(answer)
         try:
             parsed = parse_output(spec, text)
         except ValueError:
             # One repair round; the second failure is a real task failure.
+            model_calls += 1
             answer = await llm.ainvoke(
                 [
                     *messages,
@@ -428,6 +442,7 @@ class AppTaskService:
         return parsed, {
             "input_tokens": int(usage.get("input_tokens") or 0),
             "output_tokens": int(usage.get("output_tokens") or 0),
+            "model_calls": model_calls,
         }
 
     async def _run_bounded_agent(
@@ -444,10 +459,12 @@ class AppTaskService:
         bound = llm.bind_tools(tools)
         messages: MessageList = list(base_messages)
         usage_in = usage_out = 0
+        model_calls = 0
         tool_calls = 0
 
         for _round in range(max(1, spec.max_rounds)):
             answer = await bound.ainvoke(messages)
+            model_calls += 1
             usage = getattr(answer, "usage_metadata", None) or {}
             usage_in += int(usage.get("input_tokens") or 0)
             usage_out += int(usage.get("output_tokens") or 0)
@@ -459,6 +476,7 @@ class AppTaskService:
                     return parsed, {
                         "input_tokens": usage_in,
                         "output_tokens": usage_out,
+                        "model_calls": model_calls,
                     }
                 except ValueError:
                     parsed, extra = await self._ask_json(
@@ -478,6 +496,7 @@ class AppTaskService:
                     return parsed, {
                         "input_tokens": usage_in + extra["input_tokens"],
                         "output_tokens": usage_out + extra["output_tokens"],
+                        "model_calls": model_calls + int(extra.get("model_calls") or 1),
                     }
 
             messages.append(answer)
@@ -518,6 +537,7 @@ class AppTaskService:
         return parsed, {
             "input_tokens": usage_in + extra["input_tokens"],
             "output_tokens": usage_out + extra["output_tokens"],
+            "model_calls": model_calls + int(extra.get("model_calls") or 1),
         }
 
     def _build_tier2_tools(self, task: AppTaskRow, row: AppRecord) -> ToolList:
@@ -711,25 +731,27 @@ class AppTaskService:
     ) -> None:
         if self._usage_repo is None:
             return
-        try:
-            kwargs: dict[str, Any] = {
-                "agent_id": row.agent_id,
-                # The app owner pays for app AI; the task actor is audited separately.
-                "user_id": row.owner_user_id,
-                "app_id": task.app_id,
-                "task_id": task.task_id,
+        from octop.infra.gateway.process.usage_record import record_turn_usage  # noqa: PLC0415
+
+        record_turn_usage(
+            self._usage_repo,
+            agent_id=row.agent_id,
+            # The app owner pays for app AI; the task actor is audited separately.
+            user_id=row.owner_user_id,
+            thread_id="",
+            usage={
                 "input_tokens": int(usage.get("input_tokens") or 0),
                 "output_tokens": int(usage.get("output_tokens") or 0),
+                "model_calls": int(usage.get("model_calls") or 1),
                 "model": model_ref,
-                "source": "app_task",
-            }
-            if reservation_id:
-                kwargs["reservation_id"] = reservation_id
-            if app_reservation_id:
-                kwargs["app_reservation_id"] = app_reservation_id
-            self._usage_repo.record(**kwargs)
-        except Exception:
-            logger.warning("failed to record app task usage", exc_info=True)
+            },
+            source="app_task",
+            model_ref=model_ref,
+            reservation_id=reservation_id,
+            app_id=task.app_id,
+            task_id=task.task_id,
+            app_reservation_id=app_reservation_id,
+        )
 
     def _audit(
         self,

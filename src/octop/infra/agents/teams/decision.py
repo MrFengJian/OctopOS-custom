@@ -32,6 +32,12 @@ from octop.infra.agents.teams.dispatcher import (
     task_sort_key,
 )
 from octop.infra.agents.teams.task_state import OPEN_TASK_STATUSES, is_valid_task_transition
+from octop.infra.errors import OctopError
+from octop.infra.users.token_quota import (
+    release_token_quota,
+    reservation_heartbeat,
+    reserve_token_quota,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -589,31 +595,68 @@ class DecisionRunner:
         ).hexdigest()[:16]
         prompt = build_decision_prompt(snapshot, trigger_reason)
 
+        owner = repos.agent_repo.get(team_id)
+        owner_user_id = int(getattr(owner, "user_id", 0) or 0)
+        quota_repo = getattr(repos, "token_quota_repo", None)
+        reservation = None
+        if quota_repo is not None and owner_user_id > 0:
+            try:
+                reservation = await reserve_token_quota(
+                    quota_repo,
+                    user_id=owner_user_id,
+                    source="team_decision",
+                )
+            except OctopError as exc:
+                failure = str(exc) or "token quota exceeded"
+                decisions.finish(decision_id, status="failed", error=failure)
+                self._stamp_cooldown(team_id)
+                if apply_plan:
+                    self._record_failure(team_id, decision_id, failure)
+                return
+
         plan: DecisionPlan | None = None
         totals: dict[str, int] = {}
         error = ""
-        for attempt in (1, 2):
-            try:
-                text, usage = await self._plan_fn(prompt, team_id)
-                for key, value in (usage or {}).items():
-                    # Provider usage metadata may nest detail objects
-                    # (e.g. input_token_details); only sum numeric counters.
-                    if isinstance(value, bool) or not isinstance(value, (int, float)):
-                        continue
-                    totals[key] = totals.get(key, 0) + int(value)
-                plan = parse_decision_plan(text)
-                break
-            except Exception as exc:
-                error = (
-                    f"{error}; attempt {attempt}: {exc}" if error else f"attempt {attempt}: {exc}"
+        attempts = 0
+        try:
+            async with reservation_heartbeat(
+                quota_repo,
+                reservation.reservation_id if reservation else None,
+            ):
+                for attempt in (1, 2):
+                    attempts = attempt
+                    try:
+                        text, usage = await self._plan_fn(prompt, team_id)
+                        for key, value in (usage or {}).items():
+                            # Provider usage metadata may nest detail objects
+                            # (e.g. input_token_details); only sum numeric counters.
+                            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                                continue
+                            totals[key] = totals.get(key, 0) + int(value)
+                        plan = parse_decision_plan(text)
+                        break
+                    except Exception as exc:
+                        error = (
+                            f"{error}; attempt {attempt}: {exc}"
+                            if error
+                            else f"attempt {attempt}: {exc}"
+                        )
+                        prompt = (
+                            f"{prompt}\n\nYour previous reply was not a valid DecisionPlan JSON "
+                            f"({exc}). Reply again with ONLY the JSON object."
+                        )
+                usage_payload = {**totals, "model_calls": max(1, attempts)} if totals else None
+                self._record_usage(
+                    team_id,
+                    usage_payload,
+                    reservation_id=(
+                        reservation.reservation_id if reservation is not None else None
+                    ),
                 )
-                prompt = (
-                    f"{prompt}\n\nYour previous reply was not a valid DecisionPlan JSON "
-                    f"({exc}). Reply again with ONLY the JSON object."
-                )
+        finally:
+            await release_token_quota(quota_repo, reservation)
 
         if plan is None:
-            self._record_usage(team_id, totals or None)
             spent = totals.get("total_tokens")
             failure = error or "no plan produced"
             decisions.finish(
@@ -648,7 +691,6 @@ class DecisionRunner:
             violations.insert(0, roster_error)
         total = totals.get("total_tokens")
         cost_tokens = int(total) if total else None
-        self._record_usage(team_id, totals or None)
         if violations:
             failure = "; ".join(violations)
             decisions.finish(
@@ -724,22 +766,34 @@ class DecisionRunner:
         )
         self._stamp_cooldown(team_id)
 
-    def _record_usage(self, team_id: str, usage: dict[str, int] | None) -> None:
+    def _record_usage(
+        self,
+        team_id: str,
+        usage: dict[str, Any] | None,
+        *,
+        reservation_id: str | None = None,
+    ) -> None:
         """Attribute decision-turn tokens to the team (§6.5)."""
-        if not usage or not usage.get("total_tokens"):
+        if not usage or not (
+            usage.get("total_tokens") or usage.get("input_tokens") or usage.get("output_tokens")
+        ):
             return
         owner = self._repos.agent_repo.get(team_id)
         if owner is None or owner.user_id is None:
             return
-        with contextlib.suppress(Exception):
-            self._repos.usage_repo.record(
-                agent_id=team_id,
-                user_id=int(owner.user_id),
-                input_tokens=int(usage.get("input_tokens") or 0),
-                output_tokens=int(usage.get("output_tokens") or 0),
-                source="team_decision",
-                team_id=team_id,
-            )
+        from octop.infra.gateway.process.usage_record import record_turn_usage  # noqa: PLC0415
+
+        record_turn_usage(
+            self._repos.usage_repo,
+            agent_id=team_id,
+            user_id=int(owner.user_id),
+            thread_id="",
+            usage=usage,
+            source="team_decision",
+            team_id=team_id,
+            runtime_repo=getattr(self._repos, "team_runtime_repo", None),
+            reservation_id=reservation_id,
+        )
 
     def _record_failure(self, team_id: str, decision_id: str, error: str) -> None:
         """Queue a judgment event so a failed decision is retried (phase 3)."""

@@ -23,7 +23,22 @@ _DAY_WINDOW_RE = re.compile(r"^day:(\d{4}-\d{2}-\d{2})$")
 _MONTH_WINDOW_RE = re.compile(r"^month:(\d{4}-\d{2})$")
 _RANGE_WINDOW_RE = re.compile(r"^range:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$")
 DETAIL_EXPORT_LIMIT = 50_000
-BACKGROUND_SOURCES = ("memory_extract", "proactive_care", "compaction")
+BACKGROUND_SOURCES = (
+    "memory_extract",
+    "proactive_care",
+    "compaction",
+    "team_decision",
+    "text_assist",
+    "git_commit_message",
+    "knowledge_ocr",
+    "knowledge_graph",
+    "expert_manifest",
+    "codex_memory_review",
+    "app_generate",
+    "app_assistant",
+    "app_task",
+    "agent_call",
+)
 
 
 def _row_str(r: DbRow, key: str) -> str:
@@ -229,6 +244,10 @@ class UsageRepo:
         app_reservation_id: str | None = None,
     ) -> int:
         """Append one usage row, settling optional quota reservations atomically."""
+        ts_val = ts or now_ts()
+        input_count = int(input_tokens)
+        output_count = int(output_tokens)
+        total_count = input_count + output_count
         with self._db.transaction() as conn:
             row_id = insert_returning_id(
                 conn,
@@ -242,20 +261,18 @@ class UsageRepo:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    ts or now_ts(),
+                    ts_val,
                     agent_id,
                     user_id,
                     thread_id,
                     model,
-                    int(input_tokens),
-                    int(input_tokens)
-                    if uncached_input_tokens is None
-                    else int(uncached_input_tokens),
+                    input_count,
+                    input_count if uncached_input_tokens is None else int(uncached_input_tokens),
                     int(cache_read_tokens),
                     int(cache_write_tokens),
-                    int(output_tokens),
+                    output_count,
                     int(reasoning_tokens),
-                    int(input_tokens) + int(output_tokens),
+                    total_count,
                     int(model_calls),
                     source,
                     agent_name,
@@ -265,6 +282,22 @@ class UsageRepo:
                     task_id,
                 ),
             )
+            if int(user_id) > 0:
+                conn.execute(
+                    "INSERT INTO usage_user_totals(user_id, total_tokens) VALUES (?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET "
+                    "total_tokens = usage_user_totals.total_tokens + excluded.total_tokens",
+                    (int(user_id), total_count),
+                )
+            if app_id:
+                day_start = (int(ts_val) // _DAY_S) * _DAY_S
+                conn.execute(
+                    "INSERT INTO usage_app_daily_totals(app_id, day_start, total_tokens) "
+                    "VALUES (?, ?, ?) "
+                    "ON CONFLICT(app_id, day_start) DO UPDATE SET "
+                    "total_tokens = usage_app_daily_totals.total_tokens + excluded.total_tokens",
+                    (app_id, day_start, total_count),
+                )
             if reservation_id:
                 conn.execute(
                     "DELETE FROM usage_reservations WHERE reservation_id = ? AND user_id = ?",
@@ -809,10 +842,10 @@ class UsageRepo:
         """Lifetime ``total_tokens`` for one user (all agents and sources)."""
         with self._db.connect() as conn:
             row = conn.execute(
-                "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_log WHERE user_id = ?",
+                "SELECT total_tokens FROM usage_user_totals WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
-        return int(row["total"] if row is not None else 0)
+        return int(row["total_tokens"] if row is not None else 0)
 
     def tokens_for_app_since(self, app_id: str, since: int) -> int:
         """Tokens attributed to one app at or after *since* (unix seconds)."""

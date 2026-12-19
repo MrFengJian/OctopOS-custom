@@ -447,6 +447,7 @@ class Gateway:
             provider_repo=self._repos.provider_repo,
             dispatcher=self._dispatcher,
             usage_repo=self._repos.usage_repo,
+            token_quota_repo=self._repos.token_quota_repo,
             runtime_repo=self._repos.team_runtime_repo,
             thread_message_repo=self._repos.thread_message_repo,
             care_push_repo=self._repos.care_push_repo,

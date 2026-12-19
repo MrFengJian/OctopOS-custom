@@ -63,6 +63,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+QUOTA_CLEANUP_SECONDS = 60.0
+
 # Default 100 MiB per active log file before size-triggered rollover (in addition to daily).
 DEFAULT_LOG_MAX_BYTES = 100 * 1024 * 1024
 DEFAULT_LOG_RETENTION_DAYS = 14
@@ -423,6 +425,7 @@ class OctopServer:
         self._runtime_reconcile_task: asyncio.Task[None] | None = None
         self._hitl_reap_task: asyncio.Task[None] | None = None
         self._command_loop_task: asyncio.Task[None] | None = None
+        self._quota_cleanup_task: asyncio.Task[None] | None = None
         self.runtime_reconciler: Any = None
         self.command_bus: Any = None
         self.metrics_reporter: MetricsReporter | None = None
@@ -1077,6 +1080,12 @@ class OctopServer:
             self._presence_task = asyncio.create_task(
                 self._presence_loop(), name="instance-presence"
             )
+        if self.services is not None and (
+            self._quota_cleanup_task is None or self._quota_cleanup_task.done()
+        ):
+            self._quota_cleanup_task = asyncio.create_task(
+                self._quota_cleanup_loop(), name="quota-reservation-cleanup"
+            )
         if self.app_runtime is not None and (
             self._proactive_reconcile_task is None or self._proactive_reconcile_task.done()
         ):
@@ -1163,6 +1172,7 @@ class OctopServer:
             self._runtime_reconcile_task,
             self._hitl_reap_task,
             self._command_loop_task,
+            self._quota_cleanup_task,
         ]
         self._presence_task = None
         self._proactive_reconcile_task = None
@@ -1170,6 +1180,7 @@ class OctopServer:
         self._runtime_reconcile_task = None
         self._hitl_reap_task = None
         self._command_loop_task = None
+        self._quota_cleanup_task = None
         for task in tasks:
             if task is not None:
                 task.cancel()
@@ -1192,6 +1203,20 @@ class OctopServer:
                 )
             except Exception:
                 logger.warning("instance presence removal failed", exc_info=True)
+
+    async def _quota_cleanup_loop(self) -> None:
+        """Periodically reclaim expired token/app-budget reservations."""
+        while True:
+            await asyncio.sleep(QUOTA_CLEANUP_SECONDS)
+            try:
+                services = self.services
+                if services is not None:
+                    await asyncio.to_thread(services.token_quota_repo.cleanup_expired)
+                    await asyncio.to_thread(services.app_budget_repo.cleanup_expired)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("quota reservation cleanup failed", exc_info=True)
 
     async def _presence_loop(self) -> None:
         while True:

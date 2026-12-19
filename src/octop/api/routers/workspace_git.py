@@ -31,6 +31,7 @@ from octop.infra.git import (
 )
 from octop.infra.git.message import generate_commit_message
 from octop.infra.text_assist import require_host_models
+from octop.infra.users.llm_metering import metering_context_for_services
 from octop.infra.utils.locale import resolve_request_locale
 
 router = APIRouter()
@@ -335,6 +336,12 @@ async def workspace_git_commit(
             include_unstaged=body.include_unstaged,
             locale=resolve_request_locale(request),
             default_model=getattr(row, "default_model", None),
+            metering=metering_context_for_services(
+                getattr(server, "services", None),
+                source="git_commit_message",
+                user_id=user.id,
+                agent_id=agent_id,
+            ),
         )
     result = await commit_paths(target, message, include_unstaged=body.include_unstaged)
     pushed = False
@@ -366,6 +373,12 @@ async def workspace_git_message(
         include_unstaged=body.include_unstaged,
         locale=resolve_request_locale(request),
         default_model=getattr(row, "default_model", None),
+        metering=metering_context_for_services(
+            getattr(server, "services", None),
+            source="git_commit_message",
+            user_id=user.id,
+            agent_id=agent_id,
+        ),
     )
     return GitMessageResultModel(message=message)
 

@@ -35,6 +35,7 @@ from octop.infra.knowledge.graph_store import (
     passage_digest,
 )
 from octop.infra.knowledge.plane import open_knowledge_index, postgres_database, postgres_pool
+from octop.infra.users.llm_metering import llm_metering_scope, metering_context_for_services
 
 logger = logging.getLogger(__name__)
 
@@ -122,11 +123,22 @@ def build_document_graph(
 
         if missing:
             extract = extractor or GraphExtractor(services)
+            try:
+                base = services.knowledge_repo.get_base(kb_id)
+            except Exception:
+                base = None
+            meter = metering_context_for_services(
+                services,
+                source="knowledge_graph",
+                user_id=int(getattr(base, "owner_user_id", 0) or 0),
+                thread_id=doc_id,
+            )
 
             def run(item: tuple[int, str]) -> ChunkGraph | None:
                 ordinal, text = item
                 try:
-                    found = extract(filename=document.filename, ordinal=ordinal, text=text)
+                    with llm_metering_scope(meter):
+                        found = extract(filename=document.filename, ordinal=ordinal, text=text)
                 except Exception:
                     logger.warning(
                         "knowledge graph extraction failed for %s chunk %s",

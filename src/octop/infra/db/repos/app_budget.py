@@ -84,8 +84,8 @@ class AppBudgetRepo:
 
                 METRICS.inc("app_budget_reservations_expired_total", expired_count)
             used_row = conn.execute(
-                "SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_log "
-                f"WHERE app_id = ? AND ts >= {day_expr}",
+                "SELECT total_tokens FROM usage_app_daily_totals "
+                f"WHERE app_id = ? AND day_start = {day_expr}",
                 (app_id, *now_params),
             ).fetchone()
             used = int(used_row[0]) if used_row is not None else 0
@@ -137,6 +137,40 @@ class AppBudgetRepo:
             reserved=reserved,
             expires_at=expires_at,
         )
+
+    def renew(
+        self,
+        reservation_id: str,
+        *,
+        ttl_seconds: int = APP_BUDGET_RESERVATION_TTL_SECONDS,
+        now: int | None = None,
+    ) -> bool:
+        """Extend a live reservation's expiry; False when it already expired/released."""
+        now_expr, now_params = self._time_expr(now)
+        ttl = max(1, int(ttl_seconds))
+        params: tuple[Any, ...] = (*now_params, ttl, reservation_id, *now_params)
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE app_budget_reservations SET expires_at = {now_expr} + ? "
+                f"WHERE reservation_id = ? AND expires_at > {now_expr}",
+                params,
+            )
+        return int(cursor.rowcount or 0) > 0
+
+    def cleanup_expired(self, *, now: int | None = None) -> int:
+        """Delete every expired reservation across apps (periodic maintenance)."""
+        now_expr, now_params = self._time_expr(now)
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                f"DELETE FROM app_budget_reservations WHERE expires_at <= {now_expr}",
+                now_params,
+            )
+        count = int(cursor.rowcount or 0)
+        if count:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("app_budget_reservations_expired_total", count)
+        return count
 
     def release(self, reservation_id: str) -> bool:
         with self._db.transaction() as conn:

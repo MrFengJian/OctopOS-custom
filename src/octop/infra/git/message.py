@@ -9,7 +9,12 @@ from typing import Any
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.git.repo import GitFileChange, get_diff, get_status
 from octop.infra.git.target import GitTarget
-from octop.infra.utils.llm_text import strip_thinking
+from octop.infra.users.llm_metering import (
+    LlmMeteringContext,
+    metered_llm_call_async,
+    record_metered_response,
+)
+from octop.infra.utils.llm_text import ainvoke_access_text_with_message, strip_thinking
 from octop.infra.utils.locale import normalize_locale
 
 MAX_PROMPT_FILES = 20
@@ -113,6 +118,7 @@ async def generate_commit_message(
     include_unstaged: bool,
     locale: str,
     default_model: str | None = None,
+    metering: LlmMeteringContext | None = None,
 ) -> str:
     status = await get_status(target)
     files = [f for f in status.files if f.staged or include_unstaged]
@@ -128,19 +134,32 @@ async def generate_commit_message(
         branch=status.branch, files=files, diffs=diffs, locale=locale
     )
     access = models.get(default_model)
-    try:
-        raw = await asyncio.wait_for(
-            access.ainvoke_text(prompt, system=_SYSTEM_PROMPT, timeout_s=_TIMEOUT_SECONDS),
-            timeout=_TIMEOUT_SECONDS,
+    model_ref = str(getattr(access, "model_ref", "") or "")
+    async with metered_llm_call_async(metering) as reservation:
+        try:
+            raw, raw_message = await asyncio.wait_for(
+                ainvoke_access_text_with_message(
+                    access,
+                    prompt,
+                    system=_SYSTEM_PROMPT,
+                    timeout_s=_TIMEOUT_SECONDS,
+                ),
+                timeout=_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            raise OctopError(
+                ErrorCode.GIT_COMMIT_MESSAGE_INVALID, "commit message generation timed out"
+            ) from None
+        except Exception:
+            raise OctopError(
+                ErrorCode.GIT_COMMIT_MESSAGE_INVALID, "commit message generation failed"
+            ) from None
+        record_metered_response(
+            metering,
+            raw_message,
+            model_ref=model_ref or None,
+            reservation_id=reservation.reservation_id if reservation else None,
         )
-    except TimeoutError:
-        raise OctopError(
-            ErrorCode.GIT_COMMIT_MESSAGE_INVALID, "commit message generation timed out"
-        ) from None
-    except Exception:
-        raise OctopError(
-            ErrorCode.GIT_COMMIT_MESSAGE_INVALID, "commit message generation failed"
-        ) from None
     return validate_commit_message(strip_thinking(raw or ""))
 
 

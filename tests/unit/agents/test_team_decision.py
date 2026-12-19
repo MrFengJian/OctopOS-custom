@@ -669,3 +669,33 @@ async def test_roster_failure_fails_the_decision_closed(
     assert row is not None
     assert row.status == "failed"
     assert "roster unavailable" in (row.error or "")
+
+
+async def test_decision_meters_quota_and_team_runtime_budget(
+    db: SqlitePool, team_id: str, repos: Repos
+) -> None:
+    from octop.infra.db.repos.token_quota import TokenQuotaRepo
+    from octop.infra.db.repos.user_policies import UserPolicyRepo
+
+    repos.team_runtime_repo.ensure(team_id)
+    repos.token_quota_repo = TokenQuotaRepo(db)  # type: ignore[attr-defined]
+    UserPolicyRepo(db).set(1, "token_quota", "100")
+    calls: list[str] = []
+    runner = _runner(
+        repos,
+        _ok_plan_fn({"noop": True, "rationale": "quiet"}, calls),
+        cooldown_seconds=0,
+    )
+
+    decision_id = await runner.run(team_id, trigger_reason="goal.changed")
+    row = repos.team_decision_repo.get(decision_id)
+    assert row is not None and row.status == "committed"
+    runtime = repos.team_runtime_repo.get(team_id)
+    assert runtime is not None and runtime.budget_used == 120
+
+    # A second decision exceeds the remaining user quota (20 left, default
+    # reservation caps at remaining, then actual usage is recorded and exceeds).
+    decision_id = await runner.run(team_id, trigger_reason="goal.changed")
+    row = repos.team_decision_repo.get(decision_id)
+    assert row is not None and row.status == "failed"
+    assert "quota" in (row.error or "").lower()

@@ -15,6 +15,7 @@ from octop.infra.agents.providers.reasoning import (
 )
 from octop.infra.knowledge.graph_store import ChunkEntity, ChunkGraph, ChunkRelation, entity_key
 from octop.infra.knowledge.provider_missing import KnowledgeProviderMissing, stale_reason
+from octop.infra.users.llm_metering import invoke_metered_sync
 from octop.infra.utils.llm_text import llm_text_content
 
 _ENABLED_KEY = "knowledge_graph_enabled"
@@ -252,6 +253,8 @@ class GraphExtractor:
         model = build_probe_chat_model(provider, model_id=capability["model"])
         options = extraction_options(provider, capability["model"], model)
         self._model = model.bind(**options) if options else model
+        provider_name = str(getattr(provider, "name", "") or "")
+        self._model_ref = f"{provider_name}/{capability['model']}" if provider_name else ""
 
     def __call__(self, *, filename: str, ordinal: int, text: str) -> ChunkGraph:
         prompt = _PROMPT.format(
@@ -261,5 +264,10 @@ class GraphExtractor:
             filename=filename,
             text=text,
         )
-        reply = llm_text_content(self._model.invoke([HumanMessage(content=prompt)]))
+        response = invoke_metered_sync(
+            self._model,
+            [HumanMessage(content=prompt)],
+            model_ref=self._model_ref or None,
+        )
+        reply = llm_text_content(response)
         return parse_extraction(reply, ordinal=ordinal)

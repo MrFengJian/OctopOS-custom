@@ -280,6 +280,42 @@ async def ainvoke_text_with_message(
     return llm_text_content(result), result
 
 
+async def ainvoke_access_text_with_message(
+    access: Any,
+    prompt: str,
+    *,
+    system: str | None = None,
+    timeout_s: float | None = 30.0,
+) -> tuple[str, Any]:
+    """Invoke a harness ``ModelAccess`` and return ``(text, raw_response)``.
+
+    Production access gives us the raw message so usage metadata can be
+    metered. Lightweight test doubles that only implement ``ainvoke_text``
+    fall back to returning ``(text, None)``.
+    """
+    try:
+        from octop_harness.llm.access import ModelAccess
+    except Exception:  # pragma: no cover - optional dependency in reduced test envs
+        ModelAccess = ()  # type: ignore[assignment,misc]
+    if isinstance(access, ModelAccess):
+        from octop_harness.llm.invoke_helpers import (  # noqa: PLC0415
+            bind_call_options,
+            build_text_messages,
+            stringify_content,
+        )
+
+        messages = build_text_messages(prompt, system=system)
+        model = bind_call_options(
+            access.chat_model,
+            response_format="text",
+            timeout_s=timeout_s,
+        )
+        response = await model.ainvoke(messages)
+        return stringify_content(getattr(response, "content", response)), response
+    text = await access.ainvoke_text(prompt, system=system, timeout_s=timeout_s)
+    return str(text), None
+
+
 async def ainvoke_text(
     llm: Any,
     messages: list[Any],

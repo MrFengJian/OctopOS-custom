@@ -19,6 +19,11 @@ from octop.infra.agents.providers.reasoning import (
 )
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import RESOURCE_MODEL, GroupAccess
+from octop.infra.users.llm_metering import (
+    LlmMeteringContext,
+    invoke_metered_sync,
+    metering_context_for_services,
+)
 from octop.infra.users.permissions import user_has_permission
 
 _REVIEW_PROMPT = (
@@ -59,6 +64,9 @@ def _extract_facts(
     options: dict[str, Any],
     policy: str = "",
     related: list[dict[str, Any]] | None = None,
+    *,
+    metering: LlmMeteringContext | None = None,
+    model_ref: str | None = None,
 ) -> list[ReviewFact]:
     sources = {item["id"]: item["text"] for item in source}
     reminders = (
@@ -68,7 +76,9 @@ def _extract_facts(
     )
     for reminder, budget in zip(reminders, (2048, 8192), strict=True):
         prompt = _REVIEW_PROMPT + "\n" + policy + reminder
-        reply = model.bind(max_tokens=budget, **options).invoke(
+        bound = model.bind(max_tokens=budget, **options)
+        reply = invoke_metered_sync(
+            bound,
             [
                 SystemMessage(content=prompt),
                 HumanMessage(
@@ -76,7 +86,9 @@ def _extract_facts(
                         {"messages": source, "existing_records": related or []}, ensure_ascii=False
                     )
                 ),
-            ]
+            ],
+            context=metering,
+            model_ref=model_ref,
         )
         try:
             batch = ReviewBatch.model_validate_json(
@@ -217,12 +229,20 @@ def review_turn(
             options.update(overrides.get("model_fields", {}))
             if extra := overrides.get("extra_body"):
                 options["extra_body"] = {**(getattr(model, "extra_body", None) or {}), **extra}
+        metering = metering_context_for_services(
+            getattr(server, "services", None),
+            source="codex_memory_review",
+            user_id=int(getattr(user, "id", 0) or 0),
+            thread_id=session_id,
+        )
         facts = _extract_facts(
             model,
             evidence["messages"],
             options,
             evidence.get("policy", ""),
             evidence.get("related", []),
+            metering=metering,
+            model_ref=ref,
         )
         result: dict[str, Any] = {"status": "skipped", "model": ref}
         if facts:

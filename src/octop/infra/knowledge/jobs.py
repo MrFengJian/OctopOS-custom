@@ -18,6 +18,7 @@ from octop.infra.knowledge.ocr import optional_ocr_extractor
 from octop.infra.knowledge.params import get_advanced_settings
 from octop.infra.knowledge.parse import parse_document
 from octop.infra.knowledge.plane import open_knowledge_index
+from octop.infra.users.llm_metering import llm_metering_scope, metering_context_for_services
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,14 @@ def process_document(services: Any, kb_id: str, doc_id: str) -> None:
     repo.update_document(doc_id, status="processing", error_message="")
     try:
         path = KnowledgeBlobs.from_services(services).ensure_local(kb_id, doc_id, document.filename)
-        text = parse_document(path, ocr=optional_ocr_extractor(services))
+        meter = metering_context_for_services(
+            services,
+            source="knowledge_ocr",
+            user_id=int(getattr(base, "owner_user_id", 0) or 0),
+            thread_id=doc_id,
+        )
+        with llm_metering_scope(meter):
+            text = parse_document(path, ocr=optional_ocr_extractor(services))
         knobs = get_advanced_settings(services.settings_repo.get)
         chunks = chunk_text(text, size=knobs["chunk_size"], overlap=knobs["chunk_overlap"])
         if not (text or "").strip() or not chunks:

@@ -19,6 +19,7 @@ from octop.infra.agents.providers.model_flags import is_chat_eligible_model, is_
 from octop.infra.agents.providers.probe import build_probe_chat_model
 from octop.infra.knowledge.gate import docker_full_image_hint
 from octop.infra.knowledge.provider_missing import KnowledgeProviderMissing, stale_reason
+from octop.infra.users.llm_metering import invoke_metered_sync
 from octop.infra.utils.llm_text import llm_text_content
 from octop.infra.utils.runtime_packages import PackageInstallSpec, install_packages
 
@@ -342,6 +343,8 @@ def _extract_local(path: Path) -> str:
 class _RemoteOcr:
     def __init__(self, provider: Any, model_id: str) -> None:
         self._model = build_probe_chat_model(provider, model_id=model_id)
+        provider_name = str(getattr(provider, "name", "") or "")
+        self._model_ref = f"{provider_name}/{model_id}" if provider_name else ""
 
     def __call__(self, path: Path) -> str:
         parts: list[str] = []
@@ -356,7 +359,12 @@ class _RemoteOcr:
                     },
                 ]
             )
-            text = llm_text_content(self._model.invoke([message]))
+            response = invoke_metered_sync(
+                self._model,
+                [message],
+                model_ref=self._model_ref or None,
+            )
+            text = llm_text_content(response)
             if not text:
                 continue
             if _is_no_image_refusal(text):

@@ -47,7 +47,11 @@ from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.history.projection import message_inputs
 from octop.infra.proactive.model import resolve_care_model_ref
 from octop.infra.proactive.picker import EpisodePicker
-from octop.infra.users.token_quota import release_token_quota, reserve_token_quota
+from octop.infra.users.token_quota import (
+    release_token_quota,
+    reservation_heartbeat,
+    reserve_token_quota,
+)
 from octop.infra.utils.llm_text import ainvoke_text_with_message
 from octop.infra.utils.locale import normalize_locale
 from octop.infra.utils.ulid import new_ulid
@@ -471,55 +475,61 @@ class ProactiveCareService:
             )
             return
         try:
-            llm = self._generation_model(agent, cfg, model_ref)
-            messages = [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=f"User's recent life events:\n\n{episode_context}"),
-            ]
-            for attempt in (1, 2):
-                try:
-                    care_text, care_raw_msg = await ainvoke_text_with_message(
-                        llm, messages, timeout=cfg.generation_timeout_seconds
-                    )
-                    break
-                except (
-                    TimeoutError,
-                    httpx.TimeoutException,
-                    ConnectTimeoutError,
-                    ReadTimeoutError,
-                    openai.APITimeoutError,
-                    anthropic.APITimeoutError,
-                ):
+            async with reservation_heartbeat(
+                self._token_quota_repo,
+                reservation.reservation_id if reservation else None,
+            ):
+                llm = self._generation_model(agent, cfg, model_ref)
+                messages = [
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(content=f"User's recent life events:\n\n{episode_context}"),
+                ]
+                for attempt in (1, 2):
+                    try:
+                        care_text, care_raw_msg = await ainvoke_text_with_message(
+                            llm, messages, timeout=cfg.generation_timeout_seconds
+                        )
+                        break
+                    except (
+                        TimeoutError,
+                        httpx.TimeoutException,
+                        ConnectTimeoutError,
+                        ReadTimeoutError,
+                        openai.APITimeoutError,
+                        anthropic.APITimeoutError,
+                    ):
+                        logger.warning(
+                            "ProactiveCareService: generation timed out agent=%s model=%s attempt=%d/2 timeout=%ds",
+                            agent_id,
+                            model_ref,
+                            attempt,
+                            cfg.generation_timeout_seconds,
+                        )
+                        if attempt == 2 or (can_send is not None and not can_send()):
+                            return
+                if self._usage_repo is not None and care_raw_msg is not None:
+                    usage = turn_usage_from_messages([care_raw_msg])
+                    if usage is not None and uid > 0:
+                        usage_payload = dict(usage)
+                        if not usage_payload.get("model"):
+                            usage_payload["model"] = model_ref
+                        record_turn_usage(
+                            self._usage_repo,
+                            agent_id=agent_id,
+                            user_id=uid,
+                            thread_id=str(getattr(session_row, "thread_id", "") or ""),
+                            usage=usage_payload,
+                            source="proactive_care",
+                            reservation_id=reservation.reservation_id if reservation else None,
+                        )
+                if not care_text:
                     logger.warning(
-                        "ProactiveCareService: generation timed out agent=%s model=%s attempt=%d/2 timeout=%ds",
+                        "ProactiveCareService: empty generation agent=%s model=%s",
                         agent_id,
                         model_ref,
-                        attempt,
-                        cfg.generation_timeout_seconds,
                     )
-                    if attempt == 2 or (can_send is not None and not can_send()):
-                        return
-            if self._usage_repo is not None and care_raw_msg is not None:
-                usage = turn_usage_from_messages([care_raw_msg])
-                if usage is not None and uid > 0:
-                    usage_payload = dict(usage)
-                    if not usage_payload.get("model"):
-                        usage_payload["model"] = model_ref
-                    record_turn_usage(
-                        self._usage_repo,
-                        agent_id=agent_id,
-                        user_id=uid,
-                        thread_id=str(getattr(session_row, "thread_id", "") or ""),
-                        usage=usage_payload,
-                        source="proactive_care",
-                        reservation_id=reservation.reservation_id if reservation else None,
-                    )
-            if not care_text:
-                logger.warning(
-                    "ProactiveCareService: empty generation agent=%s model=%s", agent_id, model_ref
-                )
-                return
-            care_text = care_text[:_MAX_CARE_TEXT_LEN]
+                    return
+                care_text = care_text[:_MAX_CARE_TEXT_LEN]
         except Exception:
             logger.warning(
                 "ProactiveCareService: LLM call failed agent=%s", agent_id, exc_info=True
