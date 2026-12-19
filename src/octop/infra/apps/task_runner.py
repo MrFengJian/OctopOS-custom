@@ -106,6 +106,9 @@ class AppTaskRunner:
         now = int(self._clock())
         recovered = self._task_repo.recover_expired(now=now)
         if recovered:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("app_task_lease_takeover_total", recovered)
             logger.warning("requeued %d expired MiniApp AI tasks", recovered)
         ran = 0
         for row in self._task_repo.list_queued(limit=MAX_PER_TICK):
@@ -142,6 +145,9 @@ class AppTaskRunner:
                     lease_seconds=LEASE_SECONDS,
                 )
             except Exception:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("lease_renewal_failures_total")
                 logger.warning("MiniApp AI task %s heartbeat failed", task.task_id, exc_info=True)
                 return
             if renewed is None:
@@ -177,6 +183,9 @@ class AppTaskRunner:
                 action.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await action
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("app_task_lease_lost_total")
                 logger.warning(
                     "MiniApp AI task %s (%s/%s) aborted after lease loss",
                     task.task_id,

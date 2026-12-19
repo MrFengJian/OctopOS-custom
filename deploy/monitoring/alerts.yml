@@ -96,3 +96,106 @@ groups:
         annotations:
           summary: "Octop readiness probe is failing"
           runbook: "deploy/monitoring/README.md#not-ready"
+      - alert: OctopRuntimeReconcileFailures
+        expr: increase(octop_runtime_reconcile_failures_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runtime config reconciliation is failing on {{ $labels.instance_id }}"
+          runbook: "deploy/monitoring/README.md#runtime-reconcile-failures"
+      - alert: OctopLeaseRenewalFailures
+        expr: increase(octop_lease_renewal_failures_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DB lease renewal failed on {{ $labels.instance_id }}"
+          runbook: "deploy/monitoring/README.md#lease-renewal-failures"
+      - alert: OctopLeaseTakeovers
+        expr: |
+          sum by (instance_id) (
+            increase(octop_channel_lease_takeover_total[15m])
+            + increase(octop_cron_lease_takeover_total[15m])
+            + increase(octop_app_task_lease_takeover_total[15m])
+            + increase(octop_external_delivery_lease_takeover_total[15m])
+            + increase(octop_inbound_dedup_takeover_total[15m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replica {{ $labels.instance_id }} took over expired DB leases"
+          runbook: "deploy/monitoring/README.md#lease-takeovers"
+      - alert: OctopLeaseLost
+        expr: |
+          sum by (instance_id) (
+            increase(octop_channel_lease_lost_total[15m])
+            + increase(octop_cron_lease_lost_total[15m])
+            + increase(octop_app_task_lease_lost_total[15m])
+            + increase(octop_external_delivery_lease_lost_total[15m])
+            + increase(octop_thread_turn_lease_lost_total[15m])
+            + increase(octop_light_app_schedule_lease_lost_total[15m])
+          ) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replica {{ $labels.instance_id }} lost a live DB lease"
+          runbook: "deploy/monitoring/README.md#lease-lost"
+      - alert: OctopWorkspaceProbeFailures
+        expr: increase(octop_workspace_probe_failures_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Workspace backend probe failed on {{ $labels.instance_id }}"
+          runbook: "deploy/monitoring/README.md#workspace-probe-failures"
+      - alert: OctopQuotaDbFailClosed
+        expr: increase(octop_quota_db_fail_closed_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Quota checks failed closed due to DB errors on {{ $labels.instance_id }}"
+          runbook: "deploy/monitoring/README.md#quota-db-fail-closed"
+      - alert: OctopAppRateLimitRejections
+        expr: |
+          increase(octop_light_app_llm_rejected_total[5m])
+          + increase(octop_light_app_public_rate_limited_total[5m])
+          + increase(octop_light_app_service_rate_limited_total[5m])
+          + increase(octop_light_app_event_emit_rejected_total[5m])
+          > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MiniApp rate-limit / quota-slot rejections increased"
+          runbook: "deploy/monitoring/README.md#app-rate-limit-rejections"
+      - alert: OctopBackupRestoreErrors
+        expr: |
+          increase(octop_backup_errors_total[15m])
+          + increase(octop_restore_errors_total[15m])
+          > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup or restore failed on {{ $labels.instance_id }}"
+          runbook: "deploy/monitoring/README.md#backup-restore-errors"
+      - alert: OctopSchemaMismatch
+        expr: max by (instance_id) (octop_readiness_reason{reason="schema_mismatch"}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Replica {{ $labels.instance_id }} reports schema_mismatch"
+          runbook: "deploy/monitoring/README.md#schema-mismatch"
+      - alert: OctopCronBacklog
+        expr: sum(octop_cron_runs_active) > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cron runs queued/running/waiting approval are piling up"
+          runbook: "deploy/monitoring/README.md#cron-backlog"

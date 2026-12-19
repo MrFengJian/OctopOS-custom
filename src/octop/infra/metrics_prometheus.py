@@ -177,14 +177,37 @@ def _db_gauges(db: Any) -> list[tuple[str, dict[str, str], float, str]]:
             "SELECT COUNT(*) FROM channels WHERE enabled = 1",
         ),
         (
+            "octop_channels_leased",
+            "Channels currently holding a runtime lease.",
+            "SELECT COUNT(*) FROM channels "
+            f"WHERE runtime_lease_until IS NOT NULL AND runtime_lease_until > {now}",
+        ),
+        (
             "octop_cron_jobs_enabled",
             "Enabled cron jobs.",
             "SELECT COUNT(*) FROM cron_jobs WHERE enabled = 1",
         ),
         (
+            "octop_cron_jobs_leased",
+            "Cron jobs currently holding a run lease.",
+            "SELECT COUNT(*) FROM cron_jobs "
+            f"WHERE run_lease_until IS NOT NULL AND run_lease_until > {now}",
+        ),
+        (
+            "octop_cron_runs_active",
+            "Cron runs queued, running, or waiting for approval.",
+            "SELECT COUNT(*) FROM cron_runs "
+            "WHERE status IN ('queued', 'running', 'waiting_approval')",
+        ),
+        (
             "octop_light_app_schedules_enabled",
             "Enabled MiniApp schedules.",
             "SELECT COUNT(*) FROM light_app_schedules WHERE enabled = 1",
+        ),
+        (
+            "octop_light_app_tasks_running",
+            "MiniApp AI tasks currently running.",
+            "SELECT COUNT(*) FROM light_app_tasks WHERE status = 'running'",
         ),
     ]
     out: list[tuple[str, dict[str, str], float, str]] = []
@@ -216,8 +239,40 @@ def _db_gauges(db: Any) -> list[tuple[str, dict[str, str], float, str]]:
                 "Applied fork schema version.",
             )
         )
+        from octop.infra.db.migrate import max_core_schema_version  # noqa: PLC0415
+        from octop.infra.db.octopos_migrations import max_discovered_version  # noqa: PLC0415
+
+        out.append(
+            (
+                "octop_schema_expected_version",
+                {"component": "core"},
+                float(max_core_schema_version(dialect)),
+                "Schema version expected by this build.",
+            )
+        )
+        out.append(
+            (
+                "octop_schema_expected_version",
+                {"component": "fork"},
+                float(max_discovered_version(dialect)),
+                "Fork schema version expected by this build.",
+            )
+        )
     except Exception:  # noqa: BLE001 - optional diagnostic
         logger.debug("prometheus schema version gauges failed", exc_info=True)
+    try:
+        from octop.infra.db.pg_runtime import raw_connection_count  # noqa: PLC0415
+
+        out.append(
+            (
+                "octop_db_raw_connections",
+                {},
+                float(raw_connection_count()),
+                "Open raw PostgreSQL connections in this process.",
+            )
+        )
+    except Exception:  # noqa: BLE001 - optional diagnostic
+        logger.debug("prometheus raw connection gauge failed", exc_info=True)
     stats_fn = getattr(db, "stats", None)
     if callable(stats_fn):
         try:

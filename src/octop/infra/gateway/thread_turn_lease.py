@@ -100,6 +100,9 @@ class ThreadTurnLease:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("lease_renewal_failures_total")
                 logger.warning(
                     "turn lease heartbeat failed for %s",
                     self._label,
@@ -107,6 +110,9 @@ class ThreadTurnLease:
                 )
                 continue
             if not renewed:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("thread_turn_lease_lost_total")
                 self.lost = True
                 logger.warning("turn lease lost for %s", self._label)
                 callback = self._on_lost

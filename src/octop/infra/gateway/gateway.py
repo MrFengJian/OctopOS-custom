@@ -1270,6 +1270,9 @@ class Gateway:
                 lease_seconds=LEASE_SECONDS,
             )
             if not renewed:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("channel_lease_lost_total")
                 await self._unregister(channel_id)
         for row in rows:
             if row.channel_id not in self._held_channels:
@@ -1290,11 +1293,16 @@ class Gateway:
             return
         if row.channel_id in self._held_channels:
             return
+        previous_owner = getattr(row, "runtime_lease_owner", None)
         claimed = self._repos.channel_repo.claim_runtime_lease(
             row.channel_id,
             owner=self._instance_id,
             lease_seconds=LEASE_SECONDS,
         )
+        if claimed is not None and previous_owner and previous_owner != self._instance_id:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("channel_lease_takeover_total")
         if claimed is None:
             current = self._repos.channel_repo.get(row.channel_id)
             owner = current.runtime_lease_owner if current is not None else None

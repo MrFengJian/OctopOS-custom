@@ -173,6 +173,9 @@ class AppSourceScheduler:
             except Exception:
                 # A transient DB error must not stop renewals: the lease is
                 # still ours, and the next heartbeat interval retries.
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("lease_renewal_failures_total")
                 logger.warning(
                     "light app schedule %s heartbeat failed",
                     item.schedule_id,

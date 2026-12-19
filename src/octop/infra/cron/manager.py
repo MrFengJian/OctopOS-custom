@@ -479,6 +479,7 @@ class CronManager:
         raise_on_error: bool = False,
         force: bool = False,
     ) -> None:
+        previous = self._repos.cron_repo.get(cron_id)
         claimed = self._repos.cron_repo.claim_run(
             cron_id,
             owner=self._instance_id,
@@ -493,16 +494,32 @@ class CronManager:
                 )
             logger.info("CronJob %s skipped; another instance holds the run lease", cron_id)
             return
+        self._record_lease_takeover(previous)
         try:
             await self._execute_claimed(claimed, raise_on_error=raise_on_error)
         finally:
             await self._finish_one_shot(cron_id)
+
+    def _record_lease_takeover(self, previous: Any | None) -> None:
+        previous_owner = getattr(previous, "run_lease_owner", None)
+        if previous_owner and previous_owner != self._instance_id:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("cron_lease_takeover_total")
 
     async def _execute_claimed(self, row: Any, *, raise_on_error: bool) -> None:
         token = str(row.run_lease_token or "")
         if not token:
             return
         stop = asyncio.Event()
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        lost = {"counted": False}
+
+        def _mark_lost() -> None:
+            if not lost["counted"]:
+                lost["counted"] = True
+                METRICS.inc("cron_lease_lost_total")
 
         async def _renew() -> None:
             while True:
@@ -510,12 +527,23 @@ class CronManager:
                     await asyncio.wait_for(stop.wait(), timeout=RENEW_SECONDS)
                     return
                 except TimeoutError:
-                    if self._repos.cron_repo.renew_run_lease(
-                        row.cron_id,
-                        token=token,
-                        lease_seconds=LEASE_SECONDS,
-                    ):
+                    try:
+                        renewed = self._repos.cron_repo.renew_run_lease(
+                            row.cron_id,
+                            token=token,
+                            lease_seconds=LEASE_SECONDS,
+                        )
+                    except Exception:
+                        METRICS.inc("lease_renewal_failures_total")
+                        logger.warning(
+                            "CronJob %s run lease renewal failed",
+                            row.cron_id,
+                            exc_info=True,
+                        )
                         continue
+                    if renewed:
+                        continue
+                    _mark_lost()
                     self._repos.cron_repo.release_run_lease(row.cron_id, token=token)
                     return
 
@@ -536,6 +564,7 @@ class CronManager:
                 run_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await run_task
+                _mark_lost()
                 logger.warning("CronJob %s lost its run lease", row.cron_id)
                 if raise_on_error:
                     raise OctopError(
@@ -544,7 +573,9 @@ class CronManager:
                     )
                 return
             stop.set()
-            await run_task
+            completed = await run_task
+            if completed is False:
+                _mark_lost()
         finally:
             # The run lives on its own task so the lease can be renewed beside it.
             # Cancelling the caller (CLI ``run-now --wait``) must cancel that run
@@ -731,6 +762,7 @@ class CronManager:
         )
         # The mailbox stream is broadcast. Claiming here keeps a single delivery
         # even when every instance is watching the same mailbox.
+        previous = self._repos.cron_repo.get(cron_id)
         claimed = self._repos.cron_repo.claim_run(
             cron_id,
             owner=self._instance_id,
@@ -739,6 +771,7 @@ class CronManager:
         if claimed is None:
             logger.info("CronJob %s mail event skipped; run lease held elsewhere", cron_id)
             return
+        self._record_lease_takeover(previous)
         event_row = replace(
             claimed,
             prompt=prompt,

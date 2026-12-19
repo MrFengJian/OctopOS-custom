@@ -201,6 +201,236 @@
       ],
       "title": "Schema versions",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (instance_id) (increase(octop_channel_lease_takeover_total[15m]) + increase(octop_cron_lease_takeover_total[15m]) + increase(octop_app_task_lease_takeover_total[15m]) + increase(octop_external_delivery_lease_takeover_total[15m]) + increase(octop_inbound_dedup_takeover_total[15m]))",
+          "legendFormat": "{{instance_id}} takeovers",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (instance_id) (increase(octop_channel_lease_lost_total[15m]) + increase(octop_cron_lease_lost_total[15m]) + increase(octop_app_task_lease_lost_total[15m]) + increase(octop_external_delivery_lease_lost_total[15m]) + increase(octop_thread_turn_lease_lost_total[15m]) + increase(octop_light_app_schedule_lease_lost_total[15m]))",
+          "legendFormat": "{{instance_id}} lost",
+          "refId": "B"
+        }
+      ],
+      "title": "Lease takeovers / losses (15m)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (instance_id) (increase(octop_runtime_reconcile_failures_total[5m]))",
+          "legendFormat": "{{instance_id}} reconcile failures",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (instance_id) (increase(octop_workspace_probe_failures_total[5m]))",
+          "legendFormat": "{{instance_id}} probe failures",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (instance_id) (increase(octop_lease_renewal_failures_total[5m]))",
+          "legendFormat": "{{instance_id}} renew failures",
+          "refId": "C"
+        }
+      ],
+      "title": "Runtime reconcile and workspace probes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (instance_id) (increase(octop_quota_db_fail_closed_total[5m]))",
+          "legendFormat": "{{instance_id}} quota db fail-closed",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (instance_id) (increase(octop_light_app_llm_rejected_total[5m]) + increase(octop_light_app_public_rate_limited_total[5m]) + increase(octop_light_app_service_rate_limited_total[5m]))",
+          "legendFormat": "{{instance_id}} app rate-limit rejects",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (instance_id) (increase(octop_backup_errors_total[5m]) + increase(octop_restore_errors_total[5m]))",
+          "legendFormat": "{{instance_id}} backup/restore errors",
+          "refId": "C"
+        }
+      ],
+      "title": "Quota DB failures and rate limits",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (instance_id) (octop_db_pool_waiting)",
+          "legendFormat": "{{instance_id}} pool waiting",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (instance_id) (octop_db_raw_connections)",
+          "legendFormat": "{{instance_id}} raw connections",
+          "refId": "B"
+        },
+        {
+          "expr": "sum(octop_cron_jobs_leased)",
+          "legendFormat": "cron leased",
+          "refId": "C"
+        },
+        {
+          "expr": "sum(octop_channels_leased)",
+          "legendFormat": "channels leased",
+          "refId": "D"
+        }
+      ],
+      "title": "DB pool, raw connections and active leases",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "id": 10,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(octop_cron_runs_active)",
+          "legendFormat": "cron runs active",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(octop_light_app_tasks_running)",
+          "legendFormat": "app tasks running",
+          "refId": "B"
+        }
+      ],
+      "title": "Cron runs active and tasks running",
+      "type": "timeseries"
     }
   ],
   "refresh": "30s",

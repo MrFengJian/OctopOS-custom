@@ -71,11 +71,27 @@ class Metrics:
     restore_runs_total: int = 0
     restore_errors_total: int = 0
     runtime_reconcile_total: int = 0
+    runtime_reconcile_runs_total: int = 0
     runtime_reconcile_failures_total: int = 0
+    runtime_reconcile_duration_ms_total: int = 0
     inbound_dedup_duplicate_total: int = 0
     inbound_dedup_takeover_total: int = 0
     inbound_dedup_missing_key_total: int = 0
     inbound_dedup_lease_lost_total: int = 0
+    lease_renewal_failures_total: int = 0
+    channel_lease_takeover_total: int = 0
+    channel_lease_lost_total: int = 0
+    cron_lease_takeover_total: int = 0
+    cron_lease_lost_total: int = 0
+    app_task_lease_takeover_total: int = 0
+    app_task_lease_lost_total: int = 0
+    external_delivery_lease_takeover_total: int = 0
+    external_delivery_lease_lost_total: int = 0
+    thread_turn_lease_lost_total: int = 0
+    quota_slot_lease_lost_total: int = 0
+    workspace_probe_failures_total: int = 0
+    quota_db_fail_open_total: int = 0
+    quota_db_fail_closed_total: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _pending_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
 
@@ -169,11 +185,29 @@ class Metrics:
                 "restore_runs_total": self.restore_runs_total,
                 "restore_errors_total": self.restore_errors_total,
                 "runtime_reconcile_total": self.runtime_reconcile_total,
+                "runtime_reconcile_runs_total": self.runtime_reconcile_runs_total,
                 "runtime_reconcile_failures_total": self.runtime_reconcile_failures_total,
+                "runtime_reconcile_duration_ms_total": self.runtime_reconcile_duration_ms_total,
                 "inbound_dedup_duplicate_total": self.inbound_dedup_duplicate_total,
                 "inbound_dedup_takeover_total": self.inbound_dedup_takeover_total,
                 "inbound_dedup_missing_key_total": self.inbound_dedup_missing_key_total,
                 "inbound_dedup_lease_lost_total": self.inbound_dedup_lease_lost_total,
+                "lease_renewal_failures_total": self.lease_renewal_failures_total,
+                "channel_lease_takeover_total": self.channel_lease_takeover_total,
+                "channel_lease_lost_total": self.channel_lease_lost_total,
+                "cron_lease_takeover_total": self.cron_lease_takeover_total,
+                "cron_lease_lost_total": self.cron_lease_lost_total,
+                "app_task_lease_takeover_total": self.app_task_lease_takeover_total,
+                "app_task_lease_lost_total": self.app_task_lease_lost_total,
+                "external_delivery_lease_takeover_total": (
+                    self.external_delivery_lease_takeover_total
+                ),
+                "external_delivery_lease_lost_total": self.external_delivery_lease_lost_total,
+                "thread_turn_lease_lost_total": self.thread_turn_lease_lost_total,
+                "quota_slot_lease_lost_total": self.quota_slot_lease_lost_total,
+                "workspace_probe_failures_total": self.workspace_probe_failures_total,
+                "quota_db_fail_open_total": self.quota_db_fail_open_total,
+                "quota_db_fail_closed_total": self.quota_db_fail_closed_total,
             }
 
 

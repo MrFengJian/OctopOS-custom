@@ -148,6 +148,7 @@ class InboundDedupLease:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                _inc_metric("lease_renewal_failures_total")
                 logger.warning(
                     "inbound dedup lease heartbeat failed channel=%s key=%s",
                     self.channel_id,

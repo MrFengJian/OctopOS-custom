@@ -65,7 +65,7 @@
 - **辅助 LLM 计量**：`text_assist`、`git_commit_message`、知识库远程 OCR/图谱、团队决策、专家清单生成、Codex memory review 等统一走辅助计量上下文（`infra/users/llm_metering.py`）写入 `usage_log` 并按用户配额预扣；团队决策同时累加 `team_runtime.budget_used`。
 - **分片上传会话**：扩展上传会话与分片落 `light_app_upload_sessions` / `light_app_upload_chunks`，PG 按 `upload_id` advisory lock 串行追加，任一副本可续传或完成；完成/丢弃即删，过期会话按 TTL 清理。
 - **跨副本指标聚合**：每个 PostgreSQL 副本每 10s 将 `METRICS` 计数器增量累加到 `metric_counters`、将 gauge 快照写入 `instance_metrics`（60s TTL）；`/api/admin/metrics` 返回计数器总量与 live 副本 gauge 最大值，`/api/admin/metrics/instances` 返回各副本明细（`instance_id` / `role` / `version` / `started_at` / `updated_at`）。
-- **Prometheus 观测导出**：`GET /api/admin/metrics/prometheus`（admin JWT）输出本副本 Prometheus 文本指标，带 `instance_id` / `role` / `version` 标签；桥接现有 `METRICS`，并导出 HTTP 请求计数/延迟直方图、turn 结果/耗时直方图、LLM 调用/重试、配额拒绝与预留回收计数、备份/恢复结果计数，以及 DB 派生 gauge（live 副本、job claims、MiniApp 任务/调度队列、外部事件投递、频道/cron 数、schema 版本、DB 连接池使用/等待）。外部 Prometheus 分别抓取各副本后聚合；抓取配置、告警规则、Grafana 看板与 runbook 见 `deploy/monitoring/`。
+- **Prometheus 观测导出**：`GET /api/admin/metrics/prometheus`（admin JWT）输出本副本 Prometheus 文本指标，带 `instance_id` / `role` / `version` 标签；桥接现有 `METRICS`，覆盖 HTTP 请求/错误/延迟直方图、turn 成功/失败/耗时直方图、LLM 调用/重试、channel/cron/app task/external delivery/thread turn 租约的续约失败/丢失/接管计数、配置 reconcile 运行次数/失败/耗时、workspace backend 探测失败、inbound dedup、配额拒绝/槽位丢失/预留回收/quota DB fail-closed、备份/恢复结果，以及 DB 派生 gauge（live 副本、job claims、频道/cron 数量与租约、cron runs active、MiniApp 任务队列/运行中/调度 backlog、外部事件投递、schema 当前/期望版本、DB 连接池使用/等待与裸连接数）。外部 Prometheus 分别抓取各副本后聚合；抓取配置、告警规则、Grafana 看板与 runbook 见 `deploy/monitoring/`。
 - **结构化日志**：请求中间件生成/透传 `X-Octop-Trace-Id`，日志行附带 `trace / instance / agent / thread` 上下文（`infra/log_context.py`）；Bearer token、query/header 中的 token/password/api_key 与常见密钥前缀在写入日志前脱敏。Agent turn 在 `AgentManager.stream/call/resume_hitl` 绑定 agent/thread 上下文并记录 turn 成功/失败/耗时。
 - **健康探针**：`/api/health/live` 恒 200（不查 DB）；`/api/health/ready` 检查维护/排空状态（`draining` 返回 503）、`_started`、`database_bound`、DB ping、core/fork schema 均不低于本二进制期望版本（`current >= expected`，允许滚动升级期间共享库领先旧副本）。Helm 的 startup/readiness 用 `/api/health/ready`，liveness 用 `/api/health/live`。
 - **可信代理**：`launch.py` 关闭 uvicorn `proxy_headers`，由 `client_ip.py` 单一路径按 `OCTOP_TRUSTED_PROXIES`（逗号分隔 CIDR，默认 loopback）从右往左解析 XFF；`setup.py`、bridge WS 使用同一解析。
@@ -316,3 +316,21 @@ octop backup secrets verify --home /data/.octop
 - 静态检查：`tests/unit/db/test_migration_compat.py` 拒绝未标记的破坏性 DDL，并要求新迁移同时提供 `.sql` 与 `.pg.sql`；CI `quality` 作业显式执行。
 - 动态 N-1：`tests/integration/test_pg_rolling_upgrade.py` 在 PostgreSQL 上模拟 v64 旧副本 + v65 新副本：新副本升级后旧副本读取/新建 thread 正常，旧流程写入 `usage_log` 经触发器仍反映到新副本 rollup。
 - 升级前先做一次逻辑备份 + escrow 导出；破坏性变更按 expand/contract 分版本发布并单独演练回滚。
+
+
+## 12. 可观测性基线（WP1.3 收尾）
+
+### 12.1 指标与跨副本聚合
+
+- **导出端点**：`GET /api/admin/metrics/prometheus`（admin JWT）导出本副本 Prometheus 文本；`GET /api/admin/metrics` / `/metrics/instances` 返回 DB 聚合总量与各 live 副本快照（`instance_presence`/`instance_metrics`，`metric_counters` 每 10s 增量 flush）。指标标签仅 `instance_id`/`role`/`version`（HTTP 指标另有 method/route/status，租约/队列指标不暴露高基数用户/线程/专家标签）。
+- **核心指标族**：
+  - HTTP：`octop_http_requests_total`、`octop_http_request_duration_seconds_{bucket,sum,count}`；
+  - turn/LLM：`octop_turn_{success,failure}_total`、`octop_turn_duration_seconds`、`octop_llm_calls_total`、`octop_llm_retries_total`、`octop_stream_errors_total`；
+  - 租约：`octop_lease_renewal_failures_total`、`octop_{channel,cron,app_task,external_delivery}_lease_{takeover,lost}_total`、`octop_thread_turn_lease_lost_total`、`octop_light_app_schedule_lease_lost_total`、`octop_inbound_dedup_{takeover,lease_lost,duplicate}_total`、`octop_quota_slot_lease_lost_total`；
+  - 收敛/探测：`octop_runtime_reconcile_{runs,failures}_total`、`octop_runtime_reconcile_duration_ms_total`、`octop_runtime_reconcile_total`（变更次数）、`octop_workspace_probe_failures_total`；
+  - 配额：`octop_token_quota_rejected_total`、`octop_app_budget_rejected_total`、`octop_light_app_llm_rejected_total`、`octop_light_app_{public,service}_rate_limited_total`、`octop_usage_reservations_expired_total`、`octop_app_budget_reservations_expired_total`、`octop_quota_db_fail_closed_total`、`octop_quota_db_fail_open_total`（当前策略为 fail-closed，fail-open 恒为 0）；
+  - DB/readiness/备份：`octop_db_pool_{size,available,waiting}`、`octop_db_raw_connections`、`octop_schema_version{component}`、`octop_schema_expected_version{component}`、`octop_ready`、`octop_readiness_reason`、`octop_backup_{runs,errors}_total`、`octop_restore_{runs,errors}_total`；
+  - 队列 gauge（DB 派生）：`octop_instances_live`、`octop_job_claims_live`、`octop_channels_{enabled,leased}`、`octop_cron_jobs_{enabled,leased}`、`octop_cron_runs_active`、`octop_light_app_tasks_{queued,running}`、`octop_light_app_schedules_enabled`、`octop_external_deliveries_active`。
+- **告警与 Runbook**：`deploy/monitoring/alerts.yml` 覆盖副本不可达、HTTP 5xx、turn/cron 错误、队列积压、schedule lease 丢失、租约续约失败/接管/丢失、runtime reconcile 失败、workspace probe 失败、quota 拒绝与 quota DB fail-closed、MiniApp 限流拒绝、backup/restore 错误、schema mismatch、readiness；每条规则对应 `deploy/monitoring/README.md` 的 Runbook 锚点，并有 `tests/unit/test_observability_closeout.py` 校验指标名与 Runbook 锚点存在。`deploy/monitoring/grafana-dashboard.json` 提供租约、reconcile、quota DB、连接池/队列面板。
+- **日志与 Trace**：`infra/log_context.py` 通过 ContextVar 传播 `trace_id`/`instance_id`/`agent_id`/`thread_id`，`_OctopLogFormatter` 输出上下文后缀并对 Bearer/query/header 凭据与常见 key 前缀脱敏；回归测试见 `tests/unit/test_log_context.py`。Langfuse 由 `GET/PUT /api/admin/observability` 配置，CLS/OTLP AgentObs 由 `GET/PUT /api/admin/observability/cls`（或 `OCTOP_AGENTOBS_*`/`CLS_*` 环境）配置，凭据只写不读、响应脱敏；详见 `docs/cli.md` 的 `octop cls` 与 `api/routers/observability.py`。
+- **演练验证**：双副本抓取各自 `/api/admin/metrics/prometheus` 确认 `instance_id` 可区分；强杀持有通道/cron 的副本后观察 `octop_*_lease_takeover_total`/`octop_*_lease_lost_total`、`octop_cron_runs_active`/`octop_light_app_tasks_queued` 与 `OctopLeaseTakeovers`/`OctopNotReady` 告警；`deploy/docker/ha-drill.sh` 覆盖 ready 不中断与租约接管。Prometheus 抓取配置示例见 `deploy/monitoring/prometheus.yml`（Bearer token 文件；生产用 ingress 认证 + NetworkPolicy 限制 `/api/admin/metrics/*` 仅监控网段访问）。

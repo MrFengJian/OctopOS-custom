@@ -696,14 +696,20 @@ class HAConfigChecker:
         issues: list[HAConfigIssue] = []
         for key, value in targets.items():
             spec, labels = value[0], list(value[1])
+            fresh_probe = False
             with self._probe_lock:
                 now = time.monotonic()
                 cached = self._probe_cache.get(key)
                 if cached is None or now - cached[0] > self._probe_cache_seconds:
                     ok, error = self._probe_once(spec)
                     self._probe_cache[key] = (now, ok, error)
+                    fresh_probe = True
                 else:
                     _at, ok, error = cached
+            if fresh_probe and not ok:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("workspace_probe_failures_total")
             if not ok:
                 kind = str(spec.get("type") or "?")
                 issues.append(

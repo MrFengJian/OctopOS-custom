@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import weakref
 from typing import Any
 
 from octop.infra.errors import ErrorCode, OctopError
 
 logger = logging.getLogger(__name__)
+_RAW_LOCK = threading.Lock()
+_RAW_CONNECTIONS: weakref.WeakSet[Any] = weakref.WeakSet()
 
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
 DEFAULT_MIGRATION_LOCK_TIMEOUT_MS = 30_000
@@ -76,6 +80,22 @@ def apply_migration_transaction_timeouts(conn: Any) -> None:
             "SELECT set_config(%s, %s, true)",
             ("statement_timeout", f"{statement_ms}ms"),
         )
+
+
+def _track_raw_connection(conn: Any) -> None:
+    try:
+        with _RAW_LOCK:
+            _RAW_CONNECTIONS.add(conn)
+    except TypeError:
+        # A test double that is not weak-referenceable still works; only the metric is skipped.
+        pass
+
+
+def raw_connection_count() -> int:
+    """Approximate number of live raw psycopg connections opened by this process."""
+    with _RAW_LOCK:
+        items = list(_RAW_CONNECTIONS)
+    return sum(1 for conn in items if not bool(getattr(conn, "closed", False)))
 
 
 def connect_timeout_for(target: Any) -> int | None:
@@ -170,6 +190,7 @@ def connect_postgres(
         if timeout is not None:
             kwargs["connect_timeout"] = timeout
     conn = psycopg.connect(conninfo, autocommit=autocommit, **kwargs)
+    _track_raw_connection(conn)
     if apply_timeouts:
         try:
             apply_target_timeouts(conn, target)
@@ -190,7 +211,9 @@ def connect_postgres_dsn(
     import psycopg  # noqa: PLC0415
 
     timeout = max(1, int(connect_timeout))
-    return psycopg.connect(dsn, autocommit=autocommit, connect_timeout=timeout, **kwargs)
+    conn = psycopg.connect(dsn, autocommit=autocommit, connect_timeout=timeout, **kwargs)
+    _track_raw_connection(conn)
+    return conn
 
 
 def assert_postgres_runtime_supported(database: Any) -> None:

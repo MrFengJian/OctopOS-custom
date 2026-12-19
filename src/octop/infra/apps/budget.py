@@ -37,6 +37,11 @@ async def reserve_app_budget(
 
             METRICS.inc("app_budget_rejected_total")
         raise
+    except Exception:
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("quota_db_fail_closed_total")
+        raise
 
 
 async def release_app_budget(

@@ -1,8 +1,26 @@
 """Observability configuration API (admin).
 
-Langfuse / Tencent Cloud CLS settings configure tracing. Runtime metrics are
-exported separately at ``GET /api/admin/metrics/prometheus`` in Prometheus text
-format (see ``docs/enterprise-ha.md`` and ``deploy/monitoring/``).
+Langfuse (``GET/PUT /api/admin/observability``) and Tencent Cloud CLS
+(``GET/PUT /api/admin/observability/cls``, OTLP/AgentObs trace export) configure
+tracing; credentials are write-only and secrets are masked in responses.
+
+Runtime metrics are exported separately for external scraping:
+
+* ``GET /api/admin/metrics/prometheus`` — this replica's Prometheus text
+  exposition, authenticated with an admin JWT, carrying ``instance_id`` /
+  ``role`` / ``version`` labels. It bridges process counters (HTTP, turns, LLM,
+  lease lifecycle, reconcile, workspace probes, quota DB fail-closed, inbound
+  dedup, backup/restore) plus DB-derived gauges (live replicas, claims, queues,
+  schema versions, pool/raw connections). Do **not** add high-cardinality
+  ``thread_id`` / ``user_id`` / ``agent_id`` labels.
+* ``GET /api/admin/metrics`` and ``GET /api/admin/metrics/instances`` — DB-backed
+  cross-replica aggregation and per-replica snapshots for dashboards/CLI.
+
+Scrape each replica separately; Prometheus performs cross-replica aggregation.
+See ``docs/enterprise-ha.md`` §12 and ``deploy/monitoring/`` (scrape config,
+alerts, Grafana dashboard, runbooks). Structured logs carry
+``trace_id``/``instance_id``/``agent_id``/``thread_id`` context and redact
+credentials before writing.
 """
 
 from __future__ import annotations

@@ -156,6 +156,11 @@ async def reserve_token_quota(
 
             METRICS.inc("token_quota_rejected_total")
         raise
+    except Exception:
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("quota_db_fail_closed_total")
+        raise
 
 
 async def release_token_quota(

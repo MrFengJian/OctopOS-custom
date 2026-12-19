@@ -134,6 +134,7 @@ class SlotLease:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                METRICS.inc("lease_renewal_failures_total")
                 logger.warning(
                     "quota slot heartbeat failed for %s:%s",
                     self.scope,
@@ -142,6 +143,7 @@ class SlotLease:
                 )
                 continue
             if not renewed:
+                METRICS.inc("quota_slot_lease_lost_total")
                 logger.warning("quota slot lease lost for %s:%s", self.scope, self.key)
                 return
 
@@ -186,17 +188,21 @@ async def _acquire(
         )
         return SlotLease(scope=scope, key=key, metric=metric)
     token = uuid.uuid4().hex
-    acquired = await asyncio.to_thread(
-        quota_repo.acquire,
-        scope=scope,
-        key=key,
-        concurrency=concurrency,
-        per_minute=per_minute,
-        window_seconds=int(WINDOW_SECONDS),
-        ttl_seconds=LEASE_SECONDS,
-        token=token,
-        now=now,
-    )
+    try:
+        acquired = await asyncio.to_thread(
+            quota_repo.acquire,
+            scope=scope,
+            key=key,
+            concurrency=concurrency,
+            per_minute=per_minute,
+            window_seconds=int(WINDOW_SECONDS),
+            ttl_seconds=LEASE_SECONDS,
+            token=token,
+            now=now,
+        )
+    except Exception:
+        METRICS.inc("quota_db_fail_closed_total")
+        raise
     if not acquired:
         raise _reject(metric)
     return SlotLease(

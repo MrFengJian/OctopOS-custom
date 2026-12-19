@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -63,50 +64,60 @@ class RuntimeConfigReconciler:
 
     async def reconcile_once(self) -> ReconcileResult:
         async with self._lock:
-            snap = await asyncio.to_thread(self._repo.snapshot)
-            prev = self._last
-            if prev is None:
-                self._last = snap
-                return ReconcileResult(initialized=True)
-            changed: list[str] = []
+            started = time.perf_counter()
             try:
-                if snap.providers_hash != prev.providers_hash:
-                    await self._manager.on_provider_changed()
-                    changed.append("providers")
-                if snap.security_hash != prev.security_hash:
-                    self._manager.reload_security_policy()
-                    changed.append("security")
-                if snap.tool_guard_hash != prev.tool_guard_hash:
-                    self._manager.reload_tool_guard_rules()
-                    changed.append("tool_guard")
-                if snap.plugins_hash != prev.plugins_hash:
-                    await self._reload_plugins()
-                    changed.append("plugins")
-                if snap.memory_defaults_hash != prev.memory_defaults_hash:
-                    await self._manager.on_global_memory_defaults_changed(
-                        aux_model_changed=True,
-                        rules_changed=True,
-                    )
-                    changed.append("memory_defaults")
-                if snap.connectors != prev.connectors:
-                    await self._apply_connector_changes(prev.connectors, snap.connectors)
-                    changed.append("connectors")
-                if snap.agents != prev.agents:
-                    await self._apply_agent_changes(prev.agents, snap.agents)
-                    changed.append("agents")
-            except Exception:
+                snap = await asyncio.to_thread(self._repo.snapshot)
+                prev = self._last
+                if prev is None:
+                    self._last = snap
+                    return ReconcileResult(initialized=True)
+                changed: list[str] = []
+                try:
+                    if snap.providers_hash != prev.providers_hash:
+                        await self._manager.on_provider_changed()
+                        changed.append("providers")
+                    if snap.security_hash != prev.security_hash:
+                        self._manager.reload_security_policy()
+                        changed.append("security")
+                    if snap.tool_guard_hash != prev.tool_guard_hash:
+                        self._manager.reload_tool_guard_rules()
+                        changed.append("tool_guard")
+                    if snap.plugins_hash != prev.plugins_hash:
+                        await self._reload_plugins()
+                        changed.append("plugins")
+                    if snap.memory_defaults_hash != prev.memory_defaults_hash:
+                        await self._manager.on_global_memory_defaults_changed(
+                            aux_model_changed=True,
+                            rules_changed=True,
+                        )
+                        changed.append("memory_defaults")
+                    if snap.connectors != prev.connectors:
+                        await self._apply_connector_changes(prev.connectors, snap.connectors)
+                        changed.append("connectors")
+                    if snap.agents != prev.agents:
+                        await self._apply_agent_changes(prev.agents, snap.agents)
+                        changed.append("agents")
+                except Exception:
+                    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                    METRICS.inc("runtime_reconcile_failures_total")
+                    logger.exception("runtime config reconcile failed; will retry snapshot changes")
+                    raise
+                self._last = snap
+                if changed:
+                    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                    METRICS.inc("runtime_reconcile_total")
+                    logger.info("runtime config reconciled sections=%s", ",".join(changed))
+                return ReconcileResult(changed=tuple(changed))
+            finally:
                 from octop.infra.metrics import METRICS  # noqa: PLC0415
 
-                METRICS.inc("runtime_reconcile_failures_total")
-                logger.exception("runtime config reconcile failed; will retry snapshot changes")
-                raise
-            self._last = snap
-            if changed:
-                from octop.infra.metrics import METRICS  # noqa: PLC0415
-
-                METRICS.inc("runtime_reconcile_total")
-                logger.info("runtime config reconciled sections=%s", ",".join(changed))
-            return ReconcileResult(changed=tuple(changed))
+                METRICS.inc("runtime_reconcile_runs_total")
+                METRICS.inc(
+                    "runtime_reconcile_duration_ms_total",
+                    max(0, int((time.perf_counter() - started) * 1000)),
+                )
 
     async def run_forever(self) -> None:
         """Prime, then reconcile on the configured interval until cancelled."""

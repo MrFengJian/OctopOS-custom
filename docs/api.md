@@ -887,6 +887,9 @@ instead of `streamable_http`.
 | `POST` | `/admin/observability/cls/api-keys` | `observability` | Create a CLS AgentObs API Key (`CreateApiKey`) for an application |
 | `GET` | `/admin/observability/cls/effective` | `observability` | Masked CLS settings, including deployment settings when `active_backend=cls_env` |
 | `POST` | `/admin/observability/cls/effective/test` | `observability` | Probe the configured Trace Topic from the server, using the same source as the effective settings view |
+| `GET` | `/admin/metrics/prometheus` | admin | Per-replica Prometheus text metrics (auth via admin JWT; `instance_id`/`role`/`version` labels; scrape each replica separately) |
+| `GET` | `/admin/metrics` | admin | DB-backed cross-replica counter totals and live gauge maxima |
+| `GET` | `/admin/metrics/instances` | admin | Aggregated snapshot plus each live replica's own counters/gauges |
 | `GET`    | `/admin/security` | admin | global security policy |
 | `PUT`    | `/admin/security` | admin | update global policy |
 | `GET`    | `/admin/security/tool-guard/rules` | admin | active command guard rules |

@@ -189,7 +189,13 @@ class ExternalEventWorker:
         if self._task is None or self._task.done():
             self._last_poll_scan = 0
             self._last_cleanup_at = 0
-            self._repos.external_delivery_repo.requeue_expired(now_ts(), max_attempts=MAX_ATTEMPTS)
+            requeued = self._repos.external_delivery_repo.requeue_expired(
+                now_ts(), max_attempts=MAX_ATTEMPTS
+            )
+            if requeued:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("external_delivery_lease_takeover_total", requeued)
             self._task = asyncio.create_task(self._loop(), name="external-event-worker")
 
     async def shutdown(self) -> None:
@@ -272,7 +278,13 @@ class ExternalEventWorker:
 
     async def tick(self, *, now: int | None = None) -> int:
         current = now_ts() if now is None else now
-        self._repos.external_delivery_repo.requeue_expired(current, max_attempts=MAX_ATTEMPTS)
+        requeued = self._repos.external_delivery_repo.requeue_expired(
+            current, max_attempts=MAX_ATTEMPTS
+        )
+        if requeued:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("external_delivery_lease_takeover_total", requeued)
         scheduled = 0
         for row in self._repos.external_delivery_repo.list_due(current, limit=20):
             subscription = self._repos.external_subscription_repo.get(row.subscription_id)
@@ -447,6 +459,9 @@ class ExternalEventWorker:
                     lease_seconds=lease_seconds,
                 )
             except Exception:
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("lease_renewal_failures_total")
                 logger.warning(
                     "external delivery %s heartbeat failed",
                     delivery.delivery_id,
@@ -524,6 +539,9 @@ class ExternalEventWorker:
                 action.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await action
+                from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+                METRICS.inc("external_delivery_lease_lost_total")
                 logger.warning(
                     "external delivery %s aborted after lease loss", delivery.delivery_id
                 )

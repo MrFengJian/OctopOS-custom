@@ -181,3 +181,26 @@ def test_migration_timeout_settings_and_local_apply(monkeypatch) -> None:
     apply_migration_lock_timeout(_Conn())
     apply_migration_transaction_timeouts(_Conn())
     assert calls == []
+
+
+def test_raw_connection_count_tracks_connect_and_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psycopg
+
+    from octop.infra.db.pg_runtime import raw_connection_count
+
+    fake = _FakeConn()
+    monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: fake)
+    database = DatabaseConfig(
+        driver="postgresql",
+        host="db",
+        database="octop",
+        user="u",
+        password="p",
+    )
+    before = raw_connection_count()
+    conn = connect_postgres(database, apply_timeouts=False)
+    assert raw_connection_count() == before + 1
+    conn.close()
+    assert raw_connection_count() == before

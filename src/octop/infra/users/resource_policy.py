@@ -620,10 +620,16 @@ def apply_workspace_root_to_config(
 
 def assert_token_quota_available(policy_repo: Any, usage_repo: Any, user_id: int) -> None:
     """Raise when the user's lifetime ``total_tokens`` is at or above quota."""
-    quota = token_quota_of(policy_repo.get(user_id, POLICY_TOKEN_QUOTA))
-    if quota is None:
-        return
-    used = int(usage_repo.total_tokens_for_user(user_id))
+    try:
+        quota = token_quota_of(policy_repo.get(user_id, POLICY_TOKEN_QUOTA))
+        if quota is None:
+            return
+        used = int(usage_repo.total_tokens_for_user(user_id))
+    except Exception:
+        from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+        METRICS.inc("quota_db_fail_closed_total")
+        raise
     if used >= quota:
         raise OctopError(
             ErrorCode.TOKEN_QUOTA_EXCEEDED,
