@@ -114,6 +114,14 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": "Authenticated MCP gateway for external agents to call OctopOS experts.",
     },
     {
+        "name": "miniapp-mcp",
+        "description": "OAuth-protected MCP gateway for external connectors (WorkBuddy) to build and manage MiniApps.",
+    },
+    {
+        "name": "oauth",
+        "description": "Built-in OAuth 2.1 authorization server for external MCP connectors and BFF clients.",
+    },
+    {
         "name": "channels",
         "description": "Instant-messaging bridges (WeCom, Feishu, Telegram, …) per agent.",
     },

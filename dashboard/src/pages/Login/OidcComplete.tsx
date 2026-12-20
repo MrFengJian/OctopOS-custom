@@ -12,6 +12,7 @@ import { authApi } from "../../api/modules/auth";
 import { refreshServerLabels } from "../../i18n";
 import { apiErrorMessage } from "../../utils/apiError";
 import { applyUserLocale } from "../../utils/locale";
+import { consumeOAuthReturn } from "../../utils/loginReturn";
 import { notifySsoOpener } from "../../utils/ssoPopup";
 
 const DEFAULT_REDIRECT = "/chat";
@@ -80,7 +81,8 @@ export default function OidcComplete() {
     void authApi
       .exchangeOidcCode(code)
       .then(async (res) => {
-        const dest = safeRedirect(redirect);
+        const returnTo = bind ? null : consumeOAuthReturn();
+        const dest = returnTo || safeRedirect(redirect);
         if (bind) {
           // Account-link popups: opener already holds the session — do not
           // overwrite its storage from the popup's empty sessionStorage.
@@ -108,6 +110,10 @@ export default function OidcComplete() {
         setAuthToken(res.access_token, remember);
         await applyUserLocale(res.user.locale);
         void refreshServerLabels(res.user.locale);
+        if (returnTo) {
+          window.location.assign(returnTo);
+          return;
+        }
         navigate(dest, { replace: true });
       })
       .catch((err) => {

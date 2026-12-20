@@ -1126,3 +1126,27 @@ async def test_app_share_link_uses_resume_scope_when_configurable_lacks_channel(
         out = json.loads(await share.ainvoke({"app_id": app_id, "mode": "auth"}))
 
     assert "https://octop.test/login/app-access?code=" in out[0]["text"]
+
+
+async def test_app_access_authorized_scope_allows_shared_app_without_agent_access(
+    world: World,
+) -> None:
+    tools = build_app_tools(world.service)
+    create = _tool_by_name(tools, "app_create")
+    read_data = _tool_by_name(tools, "app_read_data")
+
+    with _configurable(agent_id=world.agent_id, user=str(world.alice_id)):
+        app_id = json.loads(await create.ainvoke({"name": "Shared", "columns": COLUMNS}))["app_id"]
+    world.service.set_shares(world.service.get(app_id), [("bob", "view")])
+
+    # The agent is not shared with Bob, so the normal agent check still denies.
+    with _configurable(agent_id=world.agent_id, user=str(world.bob_id)):
+        denied = json.loads(await read_data.ainvoke({"app_id": app_id}))
+    assert "not accessible" in denied["error"]
+
+    # The MCP gateway has already established the external caller's app
+    # identity; explicit app access is authoritative without host-agent access.
+    with tool_scope(world.agent_id, world.bob_id, app_access_authorized=True):
+        allowed = json.loads(await read_data.ainvoke({"app_id": app_id}))
+    assert allowed["app_id"] == app_id
+    assert allowed["total"] == 0

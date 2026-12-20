@@ -22,6 +22,7 @@ from octop.infra.db.repos.app_setup_plans import AppSetupPlanRepo
 from octop.infra.db.repos.app_tasks import AppTaskRepo
 from octop.infra.db.repos.app_webhooks import LightAppWebhookRepo
 from octop.infra.db.repos.apps import LightAppRepo
+from octop.infra.db.repos.apps_portal_links import AppsPortalLinkRepo
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.autonomy_policy import AutonomyPolicyRepo
 from octop.infra.db.repos.backends import BackendRepo
@@ -47,6 +48,7 @@ from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
 from octop.infra.db.repos.login_records import LoginRecordRepo
 from octop.infra.db.repos.notifications import NotificationRepo
+from octop.infra.db.repos.oauth import OAuthRepo
 from octop.infra.db.repos.ontology import OntologyRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
 from octop.infra.db.repos.providers import ProviderRepo
@@ -128,6 +130,8 @@ class RepoBundle:
     app_schedule_repo: LightAppScheduleRepo
     app_setup_plan_repo: AppSetupPlanRepo
     app_task_repo: AppTaskRepo
+    apps_portal_link_repo: AppsPortalLinkRepo
+    oauth_repo: OAuthRepo
     voice_provider_repo: VoiceProviderRepo
     care_push_repo: CarePushRepo
     proactive_care_config_repo: ProactiveCareConfigRepo
@@ -203,6 +207,8 @@ class RepoBundle:
             app_schedule_repo=LightAppScheduleRepo(db),
             app_setup_plan_repo=AppSetupPlanRepo(db),
             app_task_repo=AppTaskRepo(db),
+            apps_portal_link_repo=AppsPortalLinkRepo(db),
+            oauth_repo=OAuthRepo(db),
             voice_provider_repo=VoiceProviderRepo(db),
             care_push_repo=CarePushRepo(db),
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
@@ -406,6 +412,14 @@ class SharedServices:
     @property
     def app_task_repo(self) -> AppTaskRepo:
         return self.repos.app_task_repo
+
+    @property
+    def apps_portal_link_repo(self) -> AppsPortalLinkRepo:
+        return self.repos.apps_portal_link_repo
+
+    @property
+    def oauth_repo(self) -> OAuthRepo:
+        return self.repos.oauth_repo
 
     @property
     def voice_provider_repo(self) -> VoiceProviderRepo:

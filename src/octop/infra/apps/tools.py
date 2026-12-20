@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -34,6 +35,9 @@ from octop.infra.apps.tasks import AppTaskService
 from octop.infra.apps.wiring import build_ingress_service, build_webhook_service
 from octop.infra.db.repos.apps import LightAppRow
 from octop.infra.db.services import RepoBundle
+from octop.infra.errors import OctopError
+
+logger = logging.getLogger(__name__)
 
 APP_DELETE_TOOL_NAME = "app_delete"
 
@@ -296,7 +300,10 @@ def _err(exc: Exception) -> str:
             ensure_ascii=False,
             indent=2,
         )
-    return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    if isinstance(exc, (OctopError, ValueError)):
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    logger.error("app tool failed: %s", exc, exc_info=True)
+    return json.dumps({"error": "internal error"}, ensure_ascii=False)
 
 
 def _access_error(
@@ -367,7 +374,9 @@ def _resolve_for_actor(
     writes are recorded in the audit log.
     """
     is_admin = service.is_admin(user_id)
-    if not (is_admin or service.is_agent_accessible(agent_id, user_id)):
+    scope = current_tool_context()
+    app_access_authorized = bool(scope and scope.app_access_authorized)
+    if not (is_admin or app_access_authorized or service.is_agent_accessible(agent_id, user_id)):
         raise _access_error(
             service,
             agent_id=agent_id,

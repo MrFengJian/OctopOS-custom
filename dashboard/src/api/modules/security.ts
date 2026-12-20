@@ -119,3 +119,62 @@ export const securityApi = {
     return request<SecurityDefaults>("/admin/security/defaults");
   },
 };
+
+export interface AdminOAuthClient {
+  client_id: string;
+  client_name: string;
+  redirect_uris: string[];
+  grant_types: string[];
+  response_types: string[];
+  token_endpoint_auth_method: string;
+  scope: string;
+  created_at: number;
+  created_ip: string;
+  disabled_at: number | null;
+  active_connections: number;
+}
+
+export interface AdminOAuthConnection {
+  family_id: string;
+  client_id: string;
+  user_id: number;
+  username: string;
+  scope: string;
+  created_at: number;
+  expires_at: number;
+  revoked_at: number | null;
+  active: boolean;
+}
+
+export interface OAuthActionResponse {
+  ok: boolean;
+  revoked: number;
+}
+
+export const oauthAdminApi = {
+  listClients: () => request<AdminOAuthClient[]>("/admin/oauth/clients"),
+  listConnections: (activeOnly = true) =>
+    request<AdminOAuthConnection[]>(
+      `/admin/oauth/connections?active_only=${activeOnly ? "true" : "false"}`,
+    ),
+  revokeClient: (clientId: string) =>
+    request<OAuthActionResponse>(
+      `/admin/oauth/clients/${encodeURIComponent(clientId)}/revoke`,
+      { method: "POST" },
+    ),
+  disableClient: (clientId: string) =>
+    request<OAuthActionResponse>(
+      `/admin/oauth/clients/${encodeURIComponent(clientId)}/disable`,
+      { method: "POST" },
+    ),
+  enableClient: (clientId: string) =>
+    request<OAuthActionResponse>(
+      `/admin/oauth/clients/${encodeURIComponent(clientId)}/enable`,
+      { method: "POST" },
+    ),
+  revokeConnection: (familyId: string) =>
+    request<OAuthActionResponse>(
+      `/admin/oauth/connections/${encodeURIComponent(familyId)}/revoke`,
+      { method: "POST" },
+    ),
+};

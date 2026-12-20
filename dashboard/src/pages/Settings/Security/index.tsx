@@ -5,6 +5,7 @@ import {
   EyeOff,
   FileSearch,
   FolderLock,
+  KeyRound,
   ScrollText,
   ShieldAlert,
   UserCheck,
@@ -23,6 +24,7 @@ import tabStyles from "../AdvancedSettings/tabContent.module.less";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import AuditLogPanel from "./AuditLogPanel";
 import HitlToolsPicker from "./HitlToolsPicker";
+import OAuthConnectionsPanel from "./OAuthConnectionsPanel";
 import ToolGuardRulesPanel from "./ToolGuardRulesPanel";
 import styles from "./index.module.less";
 import ForbiddenPage from "../../../components/ForbiddenPage";
@@ -39,6 +41,7 @@ type SecurityTabKey =
   | "pii"
   | "tool_guard"
   | "skill_scan"
+  | "oauth"
   | "audit";
 
 const TABS: TabBarItem<SecurityTabKey>[] = [
@@ -47,6 +50,7 @@ const TABS: TabBarItem<SecurityTabKey>[] = [
   { key: "pii", labelKey: "security.tabPii", icon: EyeOff },
   { key: "tool_guard", labelKey: "security.tabToolGuard", icon: ShieldAlert },
   { key: "skill_scan", labelKey: "security.tabSkillScan", icon: FileSearch },
+  { key: "oauth", labelKey: "security.tabOAuth", icon: KeyRound },
   { key: "audit", labelKey: "security.tabAudit", icon: ScrollText },
 ];
 
@@ -56,6 +60,7 @@ function parseTab(raw: string | null): SecurityTabKey {
     raw === "pii" ||
     raw === "tool_guard" ||
     raw === "skill_scan" ||
+    raw === "oauth" ||
     raw === "audit"
   ) {
     return raw;
@@ -391,6 +396,7 @@ export default function SecuritySettingsPage() {
 
   if (forbidden) return <ForbiddenPage />;
 
+  const isPanelTab = activeTab === "audit" || activeTab === "oauth";
   return (
     <PageShell.Tabbed
       title={t("pageShell.security.title")}
@@ -409,16 +415,21 @@ export default function SecuritySettingsPage() {
           <AuditLogPanel />
         </div>
       ) : null}
-      {/* Keep Form mounted (visually hidden on audit) so policy values persist. */}
+      {activeTab === "oauth" ? (
+        <div className={styles.panel}>
+          <OAuthConnectionsPanel />
+        </div>
+      ) : null}
+      {/* Keep Form mounted (visually hidden on panel tabs) so policy values persist. */}
       <Form
         form={form}
         layout="vertical"
         disabled={loading}
         className={styles.panel}
-        hidden={activeTab === "audit"}
+        hidden={isPanelTab}
         preserve
       >
-        {activeTab !== "audit" ? renderPolicyTab() : null}
+        {!isPanelTab ? renderPolicyTab() : null}
       </Form>
     </PageShell.Tabbed>
   );

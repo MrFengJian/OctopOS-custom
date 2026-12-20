@@ -43,6 +43,7 @@ import { appsApi } from "./api/modules/apps";
 import {
   getAppScope,
   getAppToken,
+  getAppsScope,
   getAuthToken,
   hasGuestSession,
   setAppToken,
@@ -121,6 +122,9 @@ function ThemedApp() {
   // link exchanges its code and navigates into the app.
   const location = useLocation();
   const scopedAppId = getAppScope()?.app_id ?? "";
+  // Passwordless apps-portal links get the MiniApp workspace without the
+  // dashboard sidebar (the token is scope "apps" and cannot call other APIs).
+  const appsOnly = !scopedAppId && Boolean(getAppsScope());
   // A one-time app-access link owns the tab even when a guest session from an
   // earlier visit is still stored; it must reach /login/app-access.
   const guestMode = !getAuthToken() && !scopedAppId && hasGuestSession();
@@ -271,7 +275,7 @@ function ThemedApp() {
                       <AgentProvider>
                         <LayoutModeProvider>
                           <VoiceOutputProvider>
-                            <MainLayout />
+                            <MainLayout hideSidebar={appsOnly} />
                           </VoiceOutputProvider>
                         </LayoutModeProvider>
                       </AgentProvider>

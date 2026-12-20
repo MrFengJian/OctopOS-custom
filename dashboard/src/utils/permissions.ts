@@ -107,6 +107,7 @@ export const SECURITY_TAB_PERMISSIONS = {
   tool_guard: "security",
   skill_scan: "security",
   audit: "admin_console",
+  oauth: "admin_console",
 } as const;
 
 /** True when the user may access the module ``key`` (admin bypasses). */

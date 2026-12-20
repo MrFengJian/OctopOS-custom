@@ -18,6 +18,7 @@ import {
 import { apiErrorMessage } from "../../utils/apiError";
 import { refreshServerLabels } from "../../i18n";
 import { applyUserLocale, applyGuestLocale } from "../../utils/locale";
+import { consumeOAuthReturn } from "../../utils/loginReturn";
 import { useTheme } from "../../context/ThemeContext";
 import {
   isSsoPopup,
@@ -173,7 +174,9 @@ export default function LoginPage() {
       if (event.data.access_token) {
         setAuthToken(event.data.access_token, event.data.remember ?? true);
       }
-      window.location.replace(event.data.redirect || "/chat");
+      window.location.replace(
+        consumeOAuthReturn() || event.data.redirect || "/chat",
+      );
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -226,6 +229,11 @@ export default function LoginPage() {
       setAuthToken(res.access_token, remember);
       await applyUserLocale(res.user.locale);
       void refreshServerLabels(res.user.locale);
+      const returnTo = consumeOAuthReturn();
+      if (returnTo) {
+        window.location.assign(returnTo);
+        return;
+      }
       navigate("/chat", { replace: true });
     } catch (err) {
       message.error(apiErrorMessage(err, t("login.failed"), t));

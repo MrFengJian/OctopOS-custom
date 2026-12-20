@@ -27,6 +27,7 @@ class ToolScope:
     sender_user_id: int | None = None
     sender_id: str = ""
     account_key: str = ""
+    app_access_authorized: bool = False
 
 
 _CURRENT_TOOL_SCOPE: ContextVar[ToolScope | None] = ContextVar(
@@ -48,6 +49,7 @@ def tool_scope(
     sender_user_id: int | None = None,
     sender_id: str = "",
     account_key: str = "",
+    app_access_authorized: bool = False,
 ) -> Iterator[None]:
     """Bind the acting identity and IM context for tools invoked during a resume."""
     scope = (
@@ -62,6 +64,7 @@ def tool_scope(
             sender_user_id=sender_user_id,
             sender_id=sender_id,
             account_key=account_key,
+            app_access_authorized=app_access_authorized,
         )
         if user_id is not None
         else None

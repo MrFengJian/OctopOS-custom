@@ -120,6 +120,15 @@ export interface ChannelBindingList {
   identities: ChannelBinding[];
 }
 
+export interface AuthorizedOAuthConnection {
+  family_id: string;
+  client_id: string;
+  client_name: string;
+  scope: string;
+  created_at: number;
+  expires_at: number;
+}
+
 export interface OidcStatus {
   enabled: boolean;
   display_name: string;
@@ -307,6 +316,24 @@ export const authApi = {
     return { ...raw, token: raw.access_token };
   },
 
+  /** Read an apps-portal (MiniApp list) login link without consuming it. */
+  previewPortalAccess: (code: string) =>
+    request<AppAccessPreview>("/auth/app-access/portal/preview", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
+  /** Consume an apps-portal link and return an apps-scoped session. */
+  exchangePortalAccess: async (code: string): Promise<AppAccessExchange> => {
+    const raw = await request<
+      RawLoginResponse & { redirect: string; scope: string; app_id: string }
+    >("/auth/app-access/portal/exchange", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+    return { ...raw, token: raw.access_token };
+  },
+
   /** Mint a one-time code to send to an agent's IM bot as `/bind <code>`. */
   createChannelBindCode: () =>
     request<ChannelBindCode>("/auth/channel-bindings/code", {
@@ -316,6 +343,17 @@ export const authApi = {
   /** IM identities already bound to this account. */
   listChannelBindings: () =>
     request<ChannelBindingList>("/auth/channel-bindings"),
+
+  /** Active OAuth connections authorized by the current user. */
+  listOAuthConnections: () =>
+    request<AuthorizedOAuthConnection[]>("/oauth/connections"),
+
+  /** Revoke one of the current user's OAuth connections. */
+  revokeOAuthConnection: (familyId: string) =>
+    request<{ ok: boolean; revoked: number }>(
+      `/oauth/connections/${encodeURIComponent(familyId)}/revoke`,
+      { method: "POST" },
+    ),
 
   /** Remove one IM identity from this account. */
   deleteChannelBinding: (

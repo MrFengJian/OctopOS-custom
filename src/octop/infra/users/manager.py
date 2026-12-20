@@ -571,6 +571,9 @@ class UserManager:
         self._services.audit_repo.write(actor=row.username, action="auth.login")
         return user
 
+    def _revoke_oauth_families(self, user_id: int, reason: str) -> int:
+        return int(self._services.oauth_repo.revoke_user_families(user_id, reason))
+
     async def change_password(self, username: str, old: str, new: str) -> None:
         row = self._services.user_repo.get_by_username(username)
         if row is None or row.kind != "member":
@@ -587,6 +590,7 @@ class UserManager:
         validate_password_policy(new, old_password=old)
         self._services.user_repo.set_password_hash(row.id, hash_password(new))
         self._services.user_repo.clear_login_lockout(row.id)
+        self._revoke_oauth_families(row.id, "password_changed")
         self._services.audit_repo.write(
             actor=username, action="user.password_changed", target=username
         )
@@ -597,6 +601,7 @@ class UserManager:
         validate_password_policy(new)
         self._services.user_repo.set_password_hash(row.id, hash_password(new))
         self._services.user_repo.clear_login_lockout(row.id)
+        self._revoke_oauth_families(row.id, "password_reset")
         self._services.audit_repo.write(
             actor=ACTOR_ADMIN, action="user.password_reset", target=username
         )
@@ -781,6 +786,7 @@ class UserManager:
         async with self._lock:
             self._users.pop(username, None)
         self._services.user_repo.set_disabled(row.id, True)
+        self._revoke_oauth_families(row.id, "user_disabled")
         self._services.audit_repo.write(actor=ACTOR_ADMIN, action="user.disable", target=username)
 
     async def enable(self, username: str) -> None:
@@ -839,6 +845,7 @@ class UserManager:
         # Personal spaces follow their user; team memberships cascade from the
         # users FK. The last-owner guard above already blocked unsafe deletes.
         self._services.workspace_repo.delete_personal_workspace(row.id)
+        self._revoke_oauth_families(row.id, "user_deleted")
         self._services.user_repo.delete(row.id)
         self._services.audit_repo.write(actor=ACTOR_ADMIN, action="user.delete", target=username)
 

@@ -9,6 +9,8 @@ export {
   getRememberLoginPreference,
   setAppScope,
   getAppScope,
+  setAppsScope,
+  getAppsScope,
   setAppToken,
   getAppToken,
   clearAppToken,

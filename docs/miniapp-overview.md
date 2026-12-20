@@ -8,6 +8,8 @@
 >
 > 实施顺序、数据所有权与收敛计划见 [MiniApp 实施落地计划](./miniapp-implementation-plan.md)。
 >
+> **WorkBuddy 个人连接器 / 外部 MCP 与 apps-portal 集成设计见 [WorkBuddy 个人连接器与 MiniApp 外部集成设计](./workbuddy-personal-connector-design.md)。**
+>
 > **产品定位、取舍与阶段顺序见 [MiniApp 产品定位与路线图](./miniapp-product-plan.md)。**
 >
 > **AI-native 增强开发计划见 [MiniApp AI-native 增强开发计划](./miniapp-ai-native-plan.md)。**

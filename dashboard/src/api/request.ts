@@ -7,6 +7,8 @@ const AUTH_TOKEN_KEY = "auth_token";
 const AUTH_REMEMBER_PREF_KEY = "auth_remember_pref";
 /** MiniApp-scoped session marker; cleared whenever a normal token is set. */
 const APP_SCOPE_KEY = "octop_app_scope";
+/** Apps-portal (passwordless MiniApp list) session marker; sidebar-less shell. */
+const APPS_SCOPE_KEY = "octop_apps_scope";
 /** Per-app scoped token, keyed by app id and held for this tab only. */
 const APP_TOKEN_PREFIX = "app_token:";
 /** Guest portal session (7d token + 30d rotating refresh token). */
@@ -49,6 +51,40 @@ export interface AppScopeInfo {
   app_id: string;
   /** Unix timestamp when the scoped token expires. */
   expires_at: number;
+}
+
+export interface AppsScopeInfo {
+  /** Unix timestamp when the scoped portal session expires. */
+  expires_at: number;
+}
+
+/** Remember that this tab holds an apps-portal (MiniApp list) session. */
+export function setAppsScope(info: AppsScopeInfo | null): void {
+  if (info) {
+    sessionStorage.setItem(APPS_SCOPE_KEY, JSON.stringify(info));
+  } else {
+    sessionStorage.removeItem(APPS_SCOPE_KEY);
+  }
+}
+
+/** Read the apps-portal session marker; expired markers are dropped. */
+export function getAppsScope(): AppsScopeInfo | null {
+  const raw = sessionStorage.getItem(APPS_SCOPE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AppsScopeInfo>;
+    if (
+      typeof parsed.expires_at !== "number" ||
+      parsed.expires_at <= nowSeconds()
+    ) {
+      sessionStorage.removeItem(APPS_SCOPE_KEY);
+      return null;
+    }
+    return { expires_at: parsed.expires_at };
+  } catch {
+    sessionStorage.removeItem(APPS_SCOPE_KEY);
+    return null;
+  }
 }
 
 /** Remember that this tab holds an app-scoped token (one MiniApp only). */
@@ -151,9 +187,10 @@ export function setAuthToken(token: string, remember: boolean = true) {
     sessionStorage.setItem(AUTH_TOKEN_KEY, token);
     localStorage.removeItem(AUTH_TOKEN_KEY);
   }
-  // A normal sign-in replaces any previous MiniApp-scoped session marker;
-  // ``AppAccessComplete`` sets it again right after exchanging the code.
+  // A normal sign-in replaces any previous scoped-session marker;
+  // ``AppAccessComplete`` sets the right one right after exchanging the code.
   setAppScope(null);
+  setAppsScope(null);
   clearSetupRequired();
 }
 
@@ -327,6 +364,7 @@ export function clearAuthToken() {
   sessionStorage.removeItem(AUTH_TOKEN_KEY);
   sessionStorage.removeItem(AUTH_REMEMBER_PREF_KEY);
   sessionStorage.removeItem(APP_SCOPE_KEY);
+  sessionStorage.removeItem(APPS_SCOPE_KEY);
   localStorage.removeItem("octop:active-agent");
   setActiveAgentId(null);
   clearGuestSession();

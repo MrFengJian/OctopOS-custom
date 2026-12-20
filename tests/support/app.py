@@ -48,6 +48,9 @@ async def octop_client(
     Most tests set ``bind_database=True`` (default) to bind SQLite immediately.
     Pass ``bind_database=False`` to exercise deferred password / status paths.
     """
+    from octop.infra.oauth import limits as oauth_limits
+
+    oauth_limits.reset_for_tests()
     ctx = patch_harness(fake_agent) if patch_llm else nullcontext(fake_agent)
     with ctx:
         srv = OctopServer(home=home)

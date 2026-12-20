@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Depends, Header, Query, Request
 
+from octop.infra.auth.apps_portal_access import apps_portal_request_allowed
 from octop.infra.auth.guest_sessions import AppSessionService
+from octop.infra.auth.oauth_access import normalize_request_path, oauth_request_allowed
 from octop.infra.auth.tokens import InvalidToken as InvalidToken
 from octop.infra.auth.tokens import TokenExpired as TokenExpired
 from octop.infra.auth.tokens import decode_token as decode_token
@@ -61,6 +63,10 @@ _JWT_EXEMPT_EXACT = (
     "/api/auth/oidc/exchange",
     "/api/auth/app-access/preview",
     "/api/auth/app-access/exchange",
+    "/api/auth/app-access/portal/preview",
+    "/api/auth/app-access/portal/exchange",
+    # OAuth 2.1 resource endpoint: returns its own 401 + WWW-Authenticate.
+    "/api/mcp/miniapps",
     "/api/apps/join/preview",
     "/api/apps/join/redeem",
     "/api/apps/invites/preview",
@@ -164,6 +170,73 @@ def _guest_scope_forbidden() -> OctopError:
     return OctopError.localized(ErrorCode.GUEST_SCOPE_FORBIDDEN)
 
 
+_APPS_SCOPE_READ_PATHS = frozenset(
+    {
+        "/api/auth/me",
+        "/api/setup/status",
+        "/api/update/status",
+        "/api/settings/timezone",
+        "/api/settings/capabilities",
+        "/api/preferences",
+        "/api/agents",
+        "/api/workspaces",
+        "/api/notifications",
+    }
+)
+_APPS_SCOPE_READ_PREFIXES = ("/api/i18n/", "/api/notifications/")
+
+
+def _apps_scope_allows(*, method: str | None, path: str, user_id: int) -> bool:
+    """Paths a passwordless apps-portal session (scope ``apps``) may use.
+
+    MiniApp routes are read-only and limited to the gallery/detail/runtime
+    endpoints; everything else is limited to the read-only bootstrap calls a
+    sidebar-less dashboard shell needs. Write/admin routes and the rest of the
+    dashboard stay blocked.
+    """
+    normalized = normalize_request_path(path)
+    if normalized is None:
+        return False
+    path = normalized
+    if apps_portal_request_allowed(method=method, path=path):
+        return True
+    if method is None or method.upper() != "GET":
+        return False
+    if path in _APPS_SCOPE_READ_PATHS:
+        return True
+    if any(path.startswith(item) for item in _APPS_SCOPE_READ_PREFIXES):
+        return True
+    avatar = f"/api/users/{user_id}/avatar"
+    return path == avatar or path.startswith(f"{avatar}/")
+
+
+def _check_apps_scope(payload: dict[str, Any], *, method: str | None, path: str | None) -> None:
+    if payload.get("scope") != "apps":
+        return
+    subject = payload.get("sub")
+    if subject is None or path is None:
+        raise OctopError(ErrorCode.FORBIDDEN, "not available to this session")
+    if not _apps_scope_allows(method=method, path=path, user_id=int(subject)):
+        raise OctopError(ErrorCode.FORBIDDEN, "not available to this session")
+
+
+def _check_oauth_scope(payload: dict[str, Any], *, path: str | None) -> None:
+    if payload.get("scope") != "oauth":
+        return
+    if not oauth_request_allowed(path):
+        raise OctopError(ErrorCode.FORBIDDEN, "not available to oauth tokens")
+
+
+def _check_oauth_consent_scope(
+    payload: dict[str, Any], *, method: str | None, path: str | None
+) -> None:
+    if payload.get("scope") != "oauth_consent":
+        return
+    normalized = normalize_request_path(path)
+    if normalized != "/api/oauth/authorize" or method is None or method.upper() != "POST":
+        raise OctopError(ErrorCode.FORBIDDEN, "not available to consent tokens")
+
+
 def _app_scope_allows(
     *,
     method: str,
@@ -180,6 +253,10 @@ def _app_scope_allows(
     Guests get a smaller bootstrap set: no notifications or preferences until
     the guest portal exists.
     """
+    normalized = normalize_request_path(path)
+    if normalized is None:
+        return False
+    path = normalized
     prefix = f"/api/apps/{app_id}"
     if path == prefix or path.startswith(f"{prefix}/"):
         return True
@@ -196,6 +273,10 @@ def _app_scope_allows(
 
 def _guest_scope_allows(*, method: str, path: str, user_id: int) -> bool:
     """Paths a guest-scoped session may use (portal only, no app data)."""
+    normalized = normalize_request_path(path)
+    if normalized is None:
+        return False
+    path = normalized
     if path.startswith("/api/guest/"):
         # Portal POST/DELETE (refresh, logout, leave app) are route-checked.
         return True
@@ -259,6 +340,12 @@ def resolve_user_from_token(
         _check_guest_scope(payload, method=method, path=path)
     elif scope == "app":
         _check_app_scope(payload, method=method, path=path)
+    elif scope == "apps":
+        _check_apps_scope(payload, method=method, path=path)
+    elif scope == "oauth":
+        _check_oauth_scope(payload, path=path)
+    elif scope == "oauth_consent":
+        _check_oauth_consent_scope(payload, method=method, path=path)
     elif str(payload.get("kind") or "") == "guest":
         # Guests never receive platform tokens; fail closed if one is forged.
         raise OctopError(ErrorCode.AUTH_FAILED, "guest token cannot be a platform token")
@@ -276,9 +363,9 @@ def maybe_sliding_renew_token(server: OctopServer, token: str, user: User) -> st
     """
     assert server.services is not None
     payload = _decode(server, token)
-    if payload.get("scope") in {"app", "guest"}:
-        # A scoped MiniApp / guest session must not be upgraded into a full
-        # dashboard token by sliding renewal.
+    if payload.get("scope") in {"app", "guest", "apps", "oauth", "oauth_consent"}:
+        # Scoped MiniApp / guest / apps-portal / OAuth sessions must not be
+        # upgraded into a full dashboard token by sliding renewal.
         return None
     ttl = int(server.services.config.access_token_ttl_seconds)
     remaining = int(payload["exp"]) - int(time.time())

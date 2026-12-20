@@ -1,6 +1,6 @@
 import { Layout } from "antd";
 import { lazy, Suspense, useEffect, useState, useCallback } from "react";
-import { Routes, Route, useLocation } from "react-router-dom";
+import { Navigate, Routes, Route, useLocation } from "react-router-dom";
 import Sidebar from "../Sidebar";
 import Header from "../Header";
 import RailEdgeControl from "../../components/RailEdgeControl";
@@ -54,7 +54,12 @@ function ChatWithKey() {
   return <Chat />;
 }
 
-export default function MainLayout() {
+export default function MainLayout({
+  hideSidebar = false,
+}: {
+  /** Passwordless apps-portal sessions get the MiniApp workspace without nav. */
+  hideSidebar?: boolean;
+}) {
   const location = useLocation();
   const currentPath = location.pathname;
   const selectedKey = resolveSelectedKey(currentPath);
@@ -179,6 +184,16 @@ export default function MainLayout() {
     };
   }, [isChatRoute]);
 
+  const portalAppPath =
+    currentPath === "/apps/all" ||
+    (/^\/apps\/[^/]+$/.test(currentPath) &&
+      currentPath !== "/apps/boards" &&
+      currentPath !== "/apps/desktop");
+  if (hideSidebar && !portalAppPath) {
+    // Passwordless read-only sessions stay inside the MiniApp gallery/detail.
+    return <Navigate replace to="/apps/all" />;
+  }
+
   return (
     <ServiceRestartProvider>
       <BackupOperationProvider>
@@ -200,7 +215,7 @@ export default function MainLayout() {
           }}
         >
           {/* The presentation route owns the whole tab: no nav, rail, or header. */}
-          {!isPresentation && (
+          {!isPresentation && !hideSidebar && (
             <>
               {/* Mobile overlay backdrop */}
               {isMobile && !collapsed && (
@@ -273,6 +288,7 @@ export default function MainLayout() {
           >
             {isMobile &&
               !isPresentation &&
+              !hideSidebar &&
               !(
                 SELF_HEADER_PATHS.has(currentPath) ||
                 [...SELF_HEADER_PATHS].some((p) =>

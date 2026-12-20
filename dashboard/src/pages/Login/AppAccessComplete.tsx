@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import {
   setAppScope,
   setAppToken,
+  setAppsScope,
   setAuthToken,
   setGuestSession,
 } from "../../api";
@@ -29,11 +30,26 @@ export function readAppAccessParams(
   return { code: fromHash.get("code") || fromQuery.get("code") };
 }
 
+/** ``target=apps`` marks an apps-portal link that opens the MiniApp list. */
+export function readAppAccessTarget(
+  hash: string,
+  search: string,
+): string | null {
+  const fromHash = new URLSearchParams(
+    hash.startsWith("#") ? hash.slice(1) : hash,
+  );
+  const fromQuery = new URLSearchParams(
+    search.startsWith("?") ? search.slice(1) : search,
+  );
+  return fromHash.get("target") || fromQuery.get("target");
+}
+
 export default function AppAccessComplete() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const did = useRef(false);
   const [code, setCode] = useState<string | null>(null);
+  const [portal, setPortal] = useState(false);
   const [preview, setPreview] = useState<AppAccessPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -46,6 +62,9 @@ export default function AppAccessComplete() {
       window.location.hash,
       window.location.search,
     );
+    const isPortal =
+      readAppAccessTarget(window.location.hash, window.location.search) ===
+      "apps";
     if (window.location.hash || window.location.search) {
       window.history.replaceState(null, "", window.location.pathname);
     }
@@ -54,8 +73,12 @@ export default function AppAccessComplete() {
       return;
     }
     setCode(params.code);
-    void authApi
-      .previewAppAccess(params.code)
+    setPortal(isPortal);
+    void (
+      isPortal
+        ? authApi.previewPortalAccess(params.code)
+        : authApi.previewAppAccess(params.code)
+    )
       .then(setPreview)
       .catch((err) => {
         setError(apiErrorMessage(err, t("appAccess.invalid"), t));
@@ -65,12 +88,21 @@ export default function AppAccessComplete() {
   const confirm = () => {
     if (!code || busy) return;
     setBusy(true);
-    void authApi
-      .exchangeAppAccess(code)
+    void (
+      portal
+        ? authApi.exchangePortalAccess(code)
+        : authApi.exchangeAppAccess(code)
+    )
       .then(async (res) => {
-        // The exchanged token is app-scoped and short-lived; keep it in this
-        // tab only and tell the request layer not to treat it as a full login.
-        if (res.guest_token) {
+        if (portal) {
+          // Portal links open the MiniApp list with an apps-scoped session:
+          // no dashboard sidebar and no APIs outside the MiniApp workspace.
+          setAppScope(null);
+          setAuthToken(res.access_token, false);
+          setAppsScope({
+            expires_at: Math.floor(Date.now() / 1000) + res.expires_in,
+          });
+        } else if (res.guest_token) {
           // Guest links carry a refreshable guest session; the app token stays
           // per-app so the guest portal remains available after the exchange.
           setGuestSession({
@@ -81,13 +113,19 @@ export default function AppAccessComplete() {
             remember: true,
           });
           setAppToken(res.app_id, res.access_token, res.expires_in);
+          setAppScope({
+            app_id: res.app_id,
+            expires_at: Math.floor(Date.now() / 1000) + res.expires_in,
+          });
         } else {
+          // The exchanged token is app-scoped and short-lived; keep it in this
+          // tab only and tell the request layer not to treat it as a full login.
           setAuthToken(res.access_token, false);
+          setAppScope({
+            app_id: res.app_id,
+            expires_at: Math.floor(Date.now() / 1000) + res.expires_in,
+          });
         }
-        setAppScope({
-          app_id: res.app_id,
-          expires_at: Math.floor(Date.now() / 1000) + res.expires_in,
-        });
         await applyUserLocale(res.user.locale);
         void refreshServerLabels(res.user.locale);
         navigate(safeRedirect(res.redirect), { replace: true });

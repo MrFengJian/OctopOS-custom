@@ -44,6 +44,7 @@ import { useUserRole } from "../hooks/useUserRole";
 import { useIsMobile } from "../hooks/useIsMobile";
 import ThemeSwitcher from "./ThemeSwitcher";
 import PaletteSwitcher from "./PaletteSwitcher";
+import AuthorizedOAuthConnections from "./AuthorizedOAuthConnections";
 import type { OctopUser } from "../api/modules/auth";
 import { useLayoutMode } from "../context/LayoutModeContext";
 import type { LayoutMode } from "../layouts/layoutModeStorage";
@@ -764,6 +765,10 @@ export default function AvatarDropdown({
           </p>
         )}
       </section>
+
+      <Divider className={styles.settingsDivider} />
+
+      <AuthorizedOAuthConnections />
 
       {ssoRows.length > 0 && (
         <>

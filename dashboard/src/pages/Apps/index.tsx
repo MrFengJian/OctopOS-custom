@@ -55,6 +55,7 @@ import {
   type AppSummary,
   type RestorePreflight,
 } from "../../api/modules/apps";
+import { getAppsScope } from "../../api";
 import {
   boardsApi,
   type BoardDetail,
@@ -188,11 +189,12 @@ export default function AppsPage() {
   const isMobile = useIsMobile();
   const { agents } = useAgent();
   const { workspaces } = useWorkspace();
+  const portalReadOnly = Boolean(getAppsScope());
 
   const [apps, setApps] = useState<AppSummary[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
   const [boards, setBoards] = useState<BoardSummary[]>([]);
-  const [boardsLoading, setBoardsLoading] = useState(true);
+  const [boardsLoading, setBoardsLoading] = useState(!portalReadOnly);
   const [activeId, setActiveId] = useState<string | null>(routeBoardId ?? null);
   const [board, setBoard] = useState<BoardDetail | null>(null);
   const [items, setItems] = useState<BoardItem[]>([]);
@@ -356,17 +358,16 @@ export default function AppsPage() {
     let alive = true;
     (async () => {
       try {
-        const [appList, boardList] = await Promise.all([
-          appsApi.list(),
-          boardsApi.list(),
-        ]);
+        const [appList, boardList] = portalReadOnly
+          ? [await appsApi.list(), [] as BoardSummary[]]
+          : await Promise.all([appsApi.list(), boardsApi.list()]);
         if (!alive) return;
         availableAppsRef.current = new Set(
           appList.apps.map((app) => app.app_id),
         );
         setApps(appList.apps);
         let list = boardList;
-        if (list.length === 0) {
+        if (!portalReadOnly && list.length === 0) {
           const created = await boardsApi.create({
             name: t("apps.board.defaultName", "My board"),
           });
@@ -407,7 +408,7 @@ export default function AppsPage() {
     return () => {
       alive = false;
     };
-  }, [t]);
+  }, [portalReadOnly, t]);
 
   // Each board has a stable URL so multiple tabs (or a shared link) can open
   // different boards side by side. /apps itself is the gallery.
@@ -948,36 +949,38 @@ export default function AppsPage() {
       title={t("apps.title", "Workbench")}
       subtitle={t("apps.subtitle", "MiniApps built by your agents")}
       actions={
-        <Space wrap size={12} align="center">
-          <Segmented
-            value={viewValue}
-            onChange={(value) => changeView(value as AppsView)}
-            options={[
-              {
-                label: t("apps.viewMode.board", "Board"),
-                value: "board",
-              },
-              {
-                label: t("apps.viewMode.all", "All MiniApps"),
-                value: "all",
-              },
-              {
-                label: t("apps.viewMode.desktop", "Desktop"),
-                value: "desktop",
-              },
-            ]}
-          />
-          <Button type="primary" onClick={() => setCreateOpen(true)}>
-            {t("apps.create.button", "New MiniApp")}
-          </Button>
-          <Dropdown menu={moreMenu} trigger={["click"]}>
-            <Button
-              type="text"
-              aria-label={t("common.more", "More")}
-              icon={<MoreHorizontal size={16} />}
+        portalReadOnly ? undefined : (
+          <Space wrap size={12} align="center">
+            <Segmented
+              value={viewValue}
+              onChange={(value) => changeView(value as AppsView)}
+              options={[
+                {
+                  label: t("apps.viewMode.board", "Board"),
+                  value: "board",
+                },
+                {
+                  label: t("apps.viewMode.all", "All MiniApps"),
+                  value: "all",
+                },
+                {
+                  label: t("apps.viewMode.desktop", "Desktop"),
+                  value: "desktop",
+                },
+              ]}
             />
-          </Dropdown>
-        </Space>
+            <Button type="primary" onClick={() => setCreateOpen(true)}>
+              {t("apps.create.button", "New MiniApp")}
+            </Button>
+            <Dropdown menu={moreMenu} trigger={["click"]}>
+              <Button
+                type="text"
+                aria-label={t("common.more", "More")}
+                icon={<MoreHorizontal size={16} />}
+              />
+            </Dropdown>
+          </Space>
+        )
       }
     >
       {boardDetailVisible && (
@@ -1059,9 +1062,11 @@ export default function AppsPage() {
               image={<AppWindow size={48} strokeWidth={1.2} opacity={0.45} />}
               description={t("apps.empty", "No MiniApps yet.")}
             >
-              <Button type="primary" onClick={() => setCreateOpen(true)}>
-                {t("apps.create.button", "Create MiniApp")}
-              </Button>
+              {!portalReadOnly && (
+                <Button type="primary" onClick={() => setCreateOpen(true)}>
+                  {t("apps.create.button", "Create MiniApp")}
+                </Button>
+              )}
             </Empty>
           </div>
         ) : (
@@ -1095,17 +1100,19 @@ export default function AppsPage() {
               </Space>
             }
           >
-            <Space>
-              <Button type="primary" onClick={() => setCreateOpen(true)}>
-                {t("apps.create.button", "Create MiniApp")}
-              </Button>
-              <Button
-                icon={<MessageSquareText size={16} />}
-                onClick={() => navigate("/chat")}
-              >
-                {t("apps.openChat", "Open chat")}
-              </Button>
-            </Space>
+            {!portalReadOnly && (
+              <Space>
+                <Button type="primary" onClick={() => setCreateOpen(true)}>
+                  {t("apps.create.button", "Create MiniApp")}
+                </Button>
+                <Button
+                  icon={<MessageSquareText size={16} />}
+                  onClick={() => navigate("/chat")}
+                >
+                  {t("apps.openChat", "Open chat")}
+                </Button>
+              </Space>
+            )}
           </Empty>
         </div>
       ) : !board ? (
