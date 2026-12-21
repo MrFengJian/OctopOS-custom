@@ -192,9 +192,9 @@ async def test_metadata_and_registration_whitelist(
         assert response.json()["error"] == "invalid_client_metadata"
 
     for bad_uri in (
-        "http://127.0.0.1:8080/callback",
-        "http://localhost:8080/callback",
         "http://connector.workbuddy.cn/oauth/callback",
+        "ftp://127.0.0.1:8080/callback",
+        "http://127.0.0.1:8080/callback#frag",
     ):
         response = await client.post(
             "/oauth/register",
@@ -207,8 +207,70 @@ async def test_metadata_and_registration_whitelist(
         assert response.status_code == 400, bad_uri
         assert response.json()["error"] == "invalid_redirect_uri"
 
+    for loopback_uri in (
+        "http://127.0.0.1:8080/callback",
+        "http://localhost:8080/callback",
+        "http://[::1]:8080/callback",
+    ):
+        registered_loopback = await _register(client, redirect_uri=loopback_uri)
+        assert registered_loopback["redirect_uris"] == [loopback_uri]
+
     nested = await _register(client, redirect_uri="https://a.b.workbuddy.cn/oauth/callback")
     assert nested["redirect_uris"] == ["https://a.b.workbuddy.cn/oauth/callback"]
+
+
+@pytest.mark.asyncio
+async def test_loopback_redirect_allows_variable_port(
+    env: tuple[httpx.AsyncClient, Any, dict[str, str]],
+) -> None:
+    client, _server, auth = env
+    registered_uri = "http://127.0.0.1:53682/oauth/callback"
+    registered = await _register(client, redirect_uri=registered_uri)
+    client_id = registered["client_id"]
+    verifier, challenge = _pkce()
+
+    wrong_host = await _authorize(
+        client,
+        auth,
+        client_id=client_id,
+        challenge=challenge,
+        redirect_uri="http://localhost:53682/oauth/callback",
+    )
+    assert wrong_host.status_code == 400
+
+    userinfo = await _authorize(
+        client,
+        auth,
+        client_id=client_id,
+        challenge=challenge,
+        redirect_uri="http://evil@127.0.0.1:53682/oauth/callback",
+    )
+    assert userinfo.status_code == 400
+
+    requested_uri = "http://127.0.0.1:61000/oauth/callback"
+    approved = await _authorize(
+        client,
+        auth,
+        client_id=client_id,
+        challenge=challenge,
+        redirect_uri=requested_uri,
+    )
+    assert approved.status_code == 200, approved.text
+    redirect_to = approved.json()["redirect_to"]
+    assert redirect_to.startswith(requested_uri + "?")
+    code = parse_qs(urlparse(redirect_to).query)["code"][0]
+    issued = await _token(
+        client,
+        {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": requested_uri,
+            "client_id": client_id,
+            "code_verifier": verifier,
+        },
+    )
+    assert issued.status_code == 200, issued.text
+    assert issued.json()["access_token"]
 
 
 @pytest.mark.asyncio

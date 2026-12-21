@@ -89,10 +89,14 @@ def _client_name_allowed(name: str) -> bool:
     return bool(_ALLOWED_CLIENT_NAME_RE.fullmatch(normalized))
 
 
+def _is_loopback_host(host: str) -> bool:
+    return (host or "").lower().rstrip(".") in LOOPBACK_HOSTS
+
+
 def _redirect_host_allowed(host: str) -> bool:
     host = (host or "").lower().rstrip(".")
     if host in LOOPBACK_HOSTS:
-        return False
+        return True
     return any(host == suffix or host.endswith("." + suffix) for suffix in ALLOWED_REDIRECT_HOSTS)
 
 
@@ -104,10 +108,34 @@ def validate_redirect_uri(uri: str) -> None:
     if parsed.fragment:
         raise OAuthError("invalid_redirect_uri", "redirect_uri must not contain a fragment")
     scheme = (parsed.scheme or "").lower()
+    if _is_loopback_host(host):
+        # RFC 8252 §7.3: native apps use http loopback redirects on any port.
+        if scheme not in ("http", "https"):
+            raise OAuthError("invalid_redirect_uri", "redirect_uri must use http or https")
+        return
     if scheme != "https":
         raise OAuthError("invalid_redirect_uri", "redirect_uri must use https")
     if not _redirect_host_allowed(host):
         raise OAuthError("invalid_redirect_uri", "redirect_uri host is not allowed")
+
+
+def _redirect_uri_matches(registered: str, requested: str) -> bool:
+    if registered == requested:
+        return True
+    reg = urlparse(registered)
+    req = urlparse(requested)
+    if not _is_loopback_host(reg.hostname or ""):
+        return False
+    if not req.netloc or "@" in req.netloc:
+        return False
+    # RFC 8252 §7.3: loopback redirects may vary the port from registration.
+    return (
+        (reg.scheme or "").lower() == (req.scheme or "").lower()
+        and (req.hostname or "").lower() == (reg.hostname or "").lower()
+        and reg.path == req.path
+        and reg.query == req.query
+        and not req.fragment
+    )
 
 
 def parse_scope(raw: Any, *, default: str = DEFAULT_SCOPE) -> list[str]:
@@ -273,7 +301,7 @@ class OAuthService:
         if client is None or client.disabled_at is not None:
             raise OAuthError("invalid_client", "unknown client")
         redirect_uri = str(params.get("redirect_uri") or "")
-        if redirect_uri not in client.redirect_uris:
+        if not any(_redirect_uri_matches(reg, redirect_uri) for reg in client.redirect_uris):
             raise OAuthError("invalid_request", "redirect_uri is not registered for this client")
         if str(params.get("response_type") or "") != "code":
             raise OAuthError("unsupported_response_type", "response_type must be code")

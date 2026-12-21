@@ -326,8 +326,8 @@ Content-Type: application/json
 校验规则（`src/octop/infra/oauth/service.py:165-228`）：
 
 - `client_name`：必须在 `{"WorkBuddy Connector", "CodeBuddy"}` 中，或包含 `workbuddy` / `codebuddy` 子串（兼容完整产品名）；
-- `redirect_uris`：非空 URL 列表；必须为绝对 URL、无 fragment；仅允许 https，或 loopback（`127.0.0.1` / `localhost` / `::1`）上的 http；
-- 回调 host 必须匹配 `workbuddy.cn`、`codebuddy.cn`、`workbuddy.ai`、`copilot.tencent.com`、`staging-codebuddy.tencent.com` 或其任意子域；
+- `redirect_uris`：非空 URL 列表；必须为绝对 URL、无 fragment；仅允许 https，或 loopback（`127.0.0.1` / `localhost` / `::1`）上的 http/https（RFC 8252 §7.3：授权时可使用与注册时不同的端口）；
+- 回调 host 必须匹配 `workbuddy.cn`、`codebuddy.cn`、`workbuddy.ai`、`copilot.tencent.com`、`staging-codebuddy.tencent.com` 或其任意子域（loopback 除外）；
 - `grant_types` 必须包含 `authorization_code`，只能是 `authorization_code` / `refresh_token`；
 - `response_types` 只支持 `["code"]`；
 - `token_endpoint_auth_method` 只能是 `none` / `client_secret_post` / `client_secret_basic`；
