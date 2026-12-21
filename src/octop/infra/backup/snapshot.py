@@ -22,6 +22,8 @@ _OWNERSHIP_TABLES = (
     "connectors",
     "connector_oauth_states",
     "usage_log",
+    "oauth_authorization_codes",
+    "oauth_refresh_tokens",
 )
 
 

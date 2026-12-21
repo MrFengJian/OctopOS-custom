@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Any, cast
 from fastapi import Depends, Header, Query, Request
 
 from octop.infra.auth.agent_access import agent_request_allowed
+from octop.infra.auth.apps_portal_access import apps_portal_request_allowed
 from octop.infra.auth.guest_sessions import AppSessionService
-from octop.infra.auth.oauth_access import oauth_request_allowed
+from octop.infra.auth.oauth_access import normalize_request_path, oauth_request_allowed
 from octop.infra.auth.tokens import (
     PURPOSE_ACCESS,
     PURPOSE_AGENT,
@@ -316,11 +317,16 @@ _APPS_SCOPE_THREADS_RE = re.compile(r"^/api/agents/[^/]+/threads$")
 def _apps_scope_allows(*, method: str | None, path: str, user_id: int) -> bool:
     """Paths a passwordless apps-portal session (scope ``apps``) may use.
 
-    MiniApp routes keep their own ACL; everything else is limited to the
-    read-only bootstrap calls a sidebar-less dashboard shell needs. Chat,
-    experts, settings, plugins and the rest of the dashboard stay blocked.
+    MiniApp routes are read-only (see ``octop.infra.auth.apps_portal_access``);
+    everything else is limited to the read-only bootstrap calls a sidebar-less
+    dashboard shell needs. Chat, experts, settings, plugins and the rest of the
+    dashboard stay blocked.
     """
-    if path == "/api/apps" or path.startswith("/api/apps/"):
+    normalized = normalize_request_path(path)
+    if normalized is None:
+        return False
+    path = normalized
+    if apps_portal_request_allowed(method=method, path=path):
         return True
     if method is None or method.upper() != "GET":
         return False

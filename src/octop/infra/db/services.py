@@ -340,6 +340,10 @@ class SharedServices:
         return self.repos.usage_repo
 
     @property
+    def oauth_repo(self) -> OAuthRepo:
+        return self.repos.oauth_repo
+
+    @property
     def settings_repo(self) -> SettingsRepo:
         return self.repos.settings_repo
 

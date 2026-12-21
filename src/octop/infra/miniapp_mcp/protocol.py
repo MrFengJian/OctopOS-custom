@@ -385,7 +385,7 @@ async def handle_miniapp_mcp_request(
     if method == "ping":
         return _ok(request_id, {})
     if method == "tools/list":
-        return _ok(request_id, {"tools": service.tool_definitions()})
+        return _ok(request_id, {"tools": service.tool_definitions(scopes=scopes)})
     if method != "tools/call":
         return _error(request_id, -32601, f"Method not found: {method}")
 
@@ -401,7 +401,7 @@ async def handle_miniapp_mcp_request(
 
     required_scope = TOOL_SCOPES.get(name)
     if required_scope is None:
-        return _tool_result(request_id, {"error": f"unknown tool: {name}"}, is_error=True)
+        return _error(request_id, -32602, f"Unknown tool: {name}")
     if scopes is not None and required_scope not in scopes:
         raise InsufficientScopeError(required_scope)
 

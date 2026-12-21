@@ -34,6 +34,16 @@ __all__ = [
 
 
 @pytest.fixture(autouse=True)
+def _reset_oauth_rate_limits() -> Any:
+    """OAuth rate limits are process-local; one test must not starve the next."""
+    from octop.infra.oauth import limits
+
+    limits.reset_for_tests()
+    yield
+    limits.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _disable_remote_market(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep expert/plugin bootstrap off the public market during integration tests."""
     monkeypatch.setenv("OCTOP_PORTAL_ORIGIN", "")

@@ -162,6 +162,7 @@ def set_user_password_offline(username: str, password: str, *, home: Path | None
     with open_cli_services(home) as svc:
         uid = _require_username(svc, username)
         svc.user_repo.set_password_hash(uid, hash_password(password))
+        svc.oauth_repo.revoke_user_families(uid, "password_changed")
 
 
 def reset_user_mfa_offline(username: str, *, home: Path | None = None) -> None:
@@ -187,6 +188,7 @@ def disable_user_offline(username: str, *, home: Path | None = None) -> None:
     with open_cli_services(home) as svc:
         uid = _require_username(svc, username)
         svc.user_repo.set_disabled(uid, True)
+        svc.oauth_repo.revoke_user_families(uid, "user_disabled")
 
 
 def delete_user_offline(username: str, *, home: Path | None = None) -> None:

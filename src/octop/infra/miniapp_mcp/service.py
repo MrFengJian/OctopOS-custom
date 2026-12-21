@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from dataclasses import asdict
 from typing import Any
 
@@ -26,6 +27,8 @@ from octop.infra.auth.portal_links import (
 from octop.infra.errors import OctopError
 
 from .protocol import TOOL_SCOPES, TOOL_SPECS
+
+logger = logging.getLogger(__name__)
 
 MCP_SOURCE = "mcp/workbuddy"
 # Internal app tool used for each MCP tool (miniapp_create is handled separately
@@ -96,10 +99,12 @@ class MiniappMcpService:
 
     # ----- tool definitions ----------------------------------------------
 
-    def tool_definitions(self) -> list[dict[str, Any]]:
+    def tool_definitions(self, *, scopes: set[str] | None = None) -> list[dict[str, Any]]:
         self._service()
         out: list[dict[str, Any]] = []
         for spec in TOOL_SPECS:
+            if scopes is not None and spec["scope"] not in scopes:
+                continue
             internal = spec.get("internal")
             if internal:
                 schema = copy.deepcopy(self._tool(internal).args_schema.model_json_schema())
@@ -158,8 +163,22 @@ class MiniappMcpService:
         try:
             with tool_scope(agent_id, user_id, source=MCP_SOURCE):
                 raw = await tool.ainvoke(arguments)
-        except Exception as exc:  # pydantic validation and unexpected errors
-            return {"error": str(exc)}, True
+        except ValueError:
+            logger.warning(
+                "miniapp MCP tool %s rejected invalid arguments user=%s agent=%s",
+                internal_name,
+                user_id,
+                agent_id,
+            )
+            return {"error": "invalid tool arguments", "code": "INVALID_ARGUMENTS"}, True
+        except Exception:
+            logger.exception(
+                "miniapp MCP tool %s failed user=%s agent=%s",
+                internal_name,
+                user_id,
+                agent_id,
+            )
+            return {"error": "internal error", "code": "INTERNAL_ERROR"}, True
         if isinstance(raw, str):
             try:
                 data = json.loads(raw)
@@ -174,7 +193,9 @@ class MiniappMcpService:
             # returns a content-block list).
             return {"result": data}, False
         is_error = bool(data.get("error"))
-        return data, is_error
+        if is_error:
+            return _public_tool_error(data), True
+        return data, False
 
     async def _call_reused(
         self, internal_name: str, arguments: dict[str, Any], *, user: Any
@@ -183,7 +204,10 @@ class MiniappMcpService:
         if not app_id:
             return {"error": "app_id is required"}, True
         service = self._service()
-        row = service.get(app_id)
+        try:
+            row = service.get(app_id)
+        except OctopError:
+            return {"error": f"MiniApp not found: {app_id}"}, True
         if row is None:
             return {"error": f"MiniApp not found: {app_id}"}, True
         data, is_error = await self._invoke(
@@ -345,10 +369,16 @@ class MiniappMcpService:
 
     def _authorized_row(self, user: Any, app_id: str, action: Action) -> tuple[Any, Any]:
         service = self._service()
-        row = service.get(app_id) if app_id else None
+        try:
+            row = service.get(app_id) if app_id else None
+        except OctopError as exc:
+            raise _ToolFailure(f"MiniApp not found: {app_id}") from exc
         if row is None:
             raise _ToolFailure(f"MiniApp not found: {app_id}")
-        decision = service.authorize_actor(user.id, row, action)
+        try:
+            decision = service.authorize_actor(user.id, row, action)
+        except OctopError as exc:
+            raise _ToolFailure(str(exc)) from exc
         if not decision.allowed:
             raise _ToolFailure("this user has no permission on this MiniApp")
         return service, (row, decision)
@@ -434,3 +464,24 @@ class MiniappMcpService:
 
 class _ToolFailure(ValueError):
     """A user-facing tool failure returned as an MCP error result."""
+
+
+def _public_tool_error(data: dict[str, Any]) -> dict[str, Any]:
+    """Strip internal permission-card details from an app tool error."""
+    message = data.get("error")
+    if not isinstance(message, str) or not message:
+        message = "tool execution failed"
+    code: str | None = None
+    details = data.get("data")
+    if isinstance(details, dict):
+        raw_code = details.get("code")
+        if isinstance(raw_code, str) and raw_code:
+            code = raw_code
+    if code is None:
+        raw_code = data.get("code")
+        if isinstance(raw_code, str) and raw_code:
+            code = raw_code
+    result: dict[str, Any] = {"error": message}
+    if code is not None:
+        result["code"] = code
+    return result

@@ -50,6 +50,8 @@ vi.mock("../api/modules/auth", () => ({
     updateProfile: vi.fn(),
     logout: vi.fn(),
     listChannelBindings: () => Promise.resolve({ identities: [] as unknown[] }),
+    listOAuthConnections: () => Promise.resolve([] as unknown[]),
+    revokeOAuthConnection: vi.fn(),
     createChannelBindCode: vi.fn(),
     deleteChannelBinding: vi.fn(),
   },

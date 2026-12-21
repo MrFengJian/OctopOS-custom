@@ -14,7 +14,7 @@ interface Props {
   reloadKey: number;
   frameRef: RefObject<HTMLIFrameElement>;
   srcDoc: string;
-  onOpenChat: () => void;
+  onOpenChat?: () => void;
 }
 
 export default function AppInterfaceTab({
@@ -85,9 +85,11 @@ export default function AppInterfaceTab({
           description={t("apps.noHtml")}
           style={{ padding: "64px 0" }}
         >
-          <Button type="primary" onClick={onOpenChat}>
-            {t("apps.openChat")}
-          </Button>
+          {onOpenChat && (
+            <Button type="primary" onClick={onOpenChat}>
+              {t("apps.openChat")}
+            </Button>
+          )}
         </Empty>
       )}
     </div>

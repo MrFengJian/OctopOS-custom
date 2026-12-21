@@ -3204,6 +3204,19 @@ def _ensure_oauth_server_schema(db: DatabasePool) -> None:
         )
 
 
+def _ensure_oauth_cleanup_indexes_schema(db: DatabasePool) -> None:
+    """Create v55 indexes used by the OAuth retention cleanup and admin views."""
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_refresh_expires "
+            "ON oauth_refresh_tokens(expires_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_refresh_user_revoked "
+            "ON oauth_refresh_tokens(user_id, revoked_at)"
+        )
+
+
 def _ensure_ha_leases_schema(db: DatabasePool) -> None:
     """Create v53 HA lease/state tables, team wait owner and delivery single-flight index."""
     with db.connect() as conn:
@@ -4798,6 +4811,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     52: _ensure_light_app_external_write_schema,
     53: _ensure_ha_leases_schema,
     54: _ensure_oauth_server_schema,
+    55: _ensure_oauth_cleanup_indexes_schema,
 }
 
 

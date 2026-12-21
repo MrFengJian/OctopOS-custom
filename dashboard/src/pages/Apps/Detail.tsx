@@ -63,7 +63,7 @@ import {
   connectorsApi,
   type ConnectorInstance,
 } from "../../api/modules/connectors";
-import { getAppScope, getAuthToken } from "../../api";
+import { getAppScope, getAppsScope, getAuthToken } from "../../api";
 import PageShell, { pageShellStyles } from "../../layouts/PageShell";
 import { fullscreenContainer } from "../../utils/overlayContainer";
 import {
@@ -88,7 +88,10 @@ import {
   type AppViolation,
   type BridgeParams,
 } from "../../components/MiniAppFrame/bridge";
-import { effectiveCapabilities } from "../../components/MiniAppFrame/capabilities";
+import {
+  CAP,
+  effectiveCapabilities,
+} from "../../components/MiniAppFrame/capabilities";
 import { useMiniAppDataVersion } from "../../components/MiniAppFrame/useMiniAppDataVersion";
 import AppAccessRequestsModal from "./detail/AppAccessRequestsModal";
 import AppAssistantPanel from "./detail/AppAssistantPanel";
@@ -120,6 +123,19 @@ const SOURCE_SCHEDULE_OPTIONS: { value: number; labelKey: string }[] = [
   { value: 86400, labelKey: "apps.sourceSchedule1d" },
 ];
 
+const PORTAL_READONLY_CAPABILITIES = new Set<string>([
+  CAP.DATA_READ,
+  CAP.ASSET_READ,
+  CAP.EVENTS_READ,
+  CAP.EXTERNAL_OPEN,
+]);
+
+function restrictPortalCapabilities(
+  capabilities: readonly string[],
+): readonly string[] {
+  return capabilities.filter((cap) => PORTAL_READONLY_CAPABILITIES.has(cap));
+}
+
 export default function AppDetailPage({
   forceRuntime = false,
 }: {
@@ -131,6 +147,7 @@ export default function AppDetailPage({
   const { appId = "" } = useParams<{ appId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const { modal } = App.useApp();
+  const portalReadOnly = Boolean(getAppsScope());
   const isMobile = useIsMobile();
   const currentUser = useCurrentUser();
   const timeZone = useServerTimezone();
@@ -147,14 +164,15 @@ export default function AppDetailPage({
   const isAdmin = currentUser?.role === "admin";
   const canManage =
     detail?.permission === "edit_structure" &&
-    (isOwner === true || isAdmin === true);
+    (isOwner === true || isAdmin === true) &&
+    !portalReadOnly;
   // The hosting agent's owner can read members and resolve host approvals
   // without owning the MiniApp itself.
   const isAgentOwner =
     currentUser != null &&
     detail?.agent_owner_user_id != null &&
     detail.agent_owner_user_id === currentUser.id;
-  const canViewMembers = canManage || isAgentOwner;
+  const canViewMembers = (canManage || isAgentOwner) && !portalReadOnly;
   const [capabilityDraft, setCapabilityDraft] = useState<string[]>([]);
   const [savingCapabilities, setSavingCapabilities] = useState(false);
   const [accessRequests, setAccessRequests] = useState<AppAccessRequest[]>([]);
@@ -387,10 +405,11 @@ export default function AppDetailPage({
 
   const reportViolation = useCallback(
     (violation: AppViolation) => {
+      if (portalReadOnly) return;
       // Telemetry only: a failed report must not disturb the page.
       void appsApi.reportViolation(appId, violation).catch(() => {});
     },
-    [appId],
+    [appId, portalReadOnly],
   );
 
   // The wrapper reports that the app frame navigated away. Stop there: the
@@ -413,17 +432,26 @@ export default function AppDetailPage({
       {
         // Read the ref on every request: the owner can edit the manifest from
         // this page without remounting the frame.
-        capabilities: () => capabilitiesRef.current,
+        capabilities: () => {
+          const caps = effectiveCapabilities(capabilitiesRef.current);
+          return portalReadOnly ? restrictPortalCapabilities(caps) : caps;
+        },
         onViolation: reportViolation,
         handle: async (method: string, params: BridgeParams) => {
           if (method === "me") {
             const current = await appsApi.get(appId);
+            const caps = effectiveCapabilities(
+              current.capabilities ?? capabilitiesRef.current,
+            );
             return {
-              permission: current.permission,
-              capabilities: effectiveCapabilities(
-                current.capabilities ?? capabilitiesRef.current,
-              ),
+              permission: portalReadOnly ? "view" : current.permission,
+              capabilities: portalReadOnly
+                ? restrictPortalCapabilities(caps)
+                : caps,
             };
+          }
+          if (portalReadOnly && method === "ackEvents") {
+            throw new Error("Read-only portal session");
           }
           if (method === "schema") {
             const current = await appsApi.get(appId);
@@ -646,7 +674,7 @@ export default function AppDetailPage({
       () => iframeRef.current?.contentWindow ?? null,
     );
     return detach;
-  }, [appId, loadDetail, navigate, reportViolation, t]);
+  }, [appId, loadDetail, navigate, portalReadOnly, reportViolation, t]);
 
   const srcDoc = useMemo(
     () => (html ? buildWrapperDoc(buildSrcDoc(html)) : ""),
@@ -660,7 +688,7 @@ export default function AppDetailPage({
   const hasReferenceColumns = dataColumns.some(
     (column) => column.type === "reference",
   );
-  const canEditRows = detail?.permission !== "view";
+  const canEditRows = detail?.permission !== "view" && !portalReadOnly;
   const dataTableWidth =
     dataColumns.reduce((sum, column) => sum + dataColumnWidth(column.type), 0) +
     SOURCE_COLUMN_WIDTH +
@@ -1434,15 +1462,19 @@ export default function AppDetailPage({
 
   const forbiddenActions = (
     <Space wrap>
-      {getAuthToken() && !accessRequested && (
+      {!portalReadOnly && getAuthToken() && !accessRequested && (
         <Button type="primary" onClick={() => setAccessRequestOpen(true)}>
           {t("apps.forbiddenRequest")}
         </Button>
       )}
-      {accessRequested && <Tag color="gold">{t("apps.forbiddenPending")}</Tag>}
-      <Button onClick={() => navigate("/join")}>
-        {t("apps.forbiddenUseCode")}
-      </Button>
+      {!portalReadOnly && accessRequested && (
+        <Tag color="gold">{t("apps.forbiddenPending")}</Tag>
+      )}
+      {!portalReadOnly && (
+        <Button onClick={() => navigate("/join")}>
+          {t("apps.forbiddenUseCode")}
+        </Button>
+      )}
       <Button onClick={() => navigate("/apps/all")}>{t("apps.back")}</Button>
     </Space>
   );
@@ -1612,13 +1644,18 @@ export default function AppDetailPage({
     );
   }
 
-  const canEditStructure = detail.permission === "edit_structure";
-  const canEditData = detail.permission !== "view";
+  const canEditStructure =
+    detail.permission === "edit_structure" && !portalReadOnly;
+  const canEditData = detail.permission !== "view" && !portalReadOnly;
   // `edit_structure` covers both the owner and admins; only the owner should
   // see the permissions tag, while admins get an explicit label.
-  const permissionText = permissionLabel(detail.permission, t, isOwner);
+  const permissionText = portalReadOnly
+    ? t("apps.viewOnly", "View only")
+    : permissionLabel(detail.permission, t, isOwner);
   const showPermissionTag =
-    detail.permission !== "edit_structure" || isOwner === false;
+    portalReadOnly ||
+    detail.permission !== "edit_structure" ||
+    isOwner === false;
 
   const sharePublishMenu: MenuProps = {
     items: [
@@ -1687,53 +1724,55 @@ export default function AppDetailPage({
       }
       fill={!isMobile}
       actions={
-        <Space size={isMobile ? 4 : 8}>
-          <Tooltip title={t("apps.assistantTitle")}>
-            <Button
-              type="text"
-              icon={<Sparkles size={16} />}
-              aria-label={t("apps.assistant")}
-              aria-pressed={assistantOpen}
-              onClick={() => setAssistantOpen((open) => !open)}
-            >
-              {isMobile ? null : t("apps.assistant")}
-            </Button>
-          </Tooltip>
-          {canManage && (
-            <Dropdown menu={sharePublishMenu} trigger={["click"]}>
-              <Button
-                icon={<Share2 size={16} />}
-                aria-label={t("apps.shareAndPublish")}
-              >
-                {isMobile ? null : (
-                  <>
-                    {t("apps.shareAndPublish")}
-                    <ChevronDown size={14} />
-                  </>
-                )}
-              </Button>
-            </Dropdown>
-          )}
-          <Tooltip title={t("apps.infoTitle")}>
-            <Button
-              type="text"
-              icon={<Info size={16} />}
-              aria-label={t("apps.info")}
-              onClick={() => void openInfo()}
-            >
-              {isMobile ? null : t("apps.info")}
-            </Button>
-          </Tooltip>
-          {canEditStructure && (
-            <Dropdown menu={moreMenu} trigger={["click"]}>
+        portalReadOnly ? undefined : (
+          <Space size={isMobile ? 4 : 8}>
+            <Tooltip title={t("apps.assistantTitle")}>
               <Button
                 type="text"
-                icon={<MoreHorizontal size={16} />}
-                aria-label={t("common.more")}
-              />
-            </Dropdown>
-          )}
-        </Space>
+                icon={<Sparkles size={16} />}
+                aria-label={t("apps.assistant")}
+                aria-pressed={assistantOpen}
+                onClick={() => setAssistantOpen((open) => !open)}
+              >
+                {isMobile ? null : t("apps.assistant")}
+              </Button>
+            </Tooltip>
+            {canManage && (
+              <Dropdown menu={sharePublishMenu} trigger={["click"]}>
+                <Button
+                  icon={<Share2 size={16} />}
+                  aria-label={t("apps.shareAndPublish")}
+                >
+                  {isMobile ? null : (
+                    <>
+                      {t("apps.shareAndPublish")}
+                      <ChevronDown size={14} />
+                    </>
+                  )}
+                </Button>
+              </Dropdown>
+            )}
+            <Tooltip title={t("apps.infoTitle")}>
+              <Button
+                type="text"
+                icon={<Info size={16} />}
+                aria-label={t("apps.info")}
+                onClick={() => void openInfo()}
+              >
+                {isMobile ? null : t("apps.info")}
+              </Button>
+            </Tooltip>
+            {canEditStructure && (
+              <Dropdown menu={moreMenu} trigger={["click"]}>
+                <Button
+                  type="text"
+                  icon={<MoreHorizontal size={16} />}
+                  aria-label={t("common.more")}
+                />
+              </Dropdown>
+            )}
+          </Space>
+        )
       }
     >
       <div className={styles.split}>
@@ -1787,8 +1826,13 @@ export default function AppDetailPage({
                     reloadKey={htmlReloadKey}
                     frameRef={iframeRef}
                     srcDoc={srcDoc}
-                    onOpenChat={() =>
-                      navigate(`/chat/${encodeURIComponent(detail.agent_id)}`)
+                    onOpenChat={
+                      portalReadOnly
+                        ? undefined
+                        : () =>
+                            navigate(
+                              `/chat/${encodeURIComponent(detail.agent_id)}`,
+                            )
                     }
                   />
                 </div>
@@ -1849,32 +1893,50 @@ export default function AppDetailPage({
                   onSearchChange={setDataSearch}
                   onPageChange={(page) => void loadData(page)}
                   onAddRow={openAddRow}
-                  onExport={() => void exportData()}
-                  onBackup={() => void backupApp()}
+                  onExport={
+                    portalReadOnly ? undefined : () => void exportData()
+                  }
+                  onBackup={portalReadOnly ? undefined : () => void backupApp()}
                   onEditRow={openEditRow}
                   onDeleteRow={(meta) => void removeRow(meta)}
-                  onViewHistory={(meta) =>
-                    meta?.row_id ? setHistoryRowId(meta.row_id) : undefined
+                  onViewHistory={
+                    portalReadOnly
+                      ? undefined
+                      : (meta) =>
+                          meta?.row_id
+                            ? setHistoryRowId(meta.row_id)
+                            : undefined
                   }
-                  onRunTask={(meta) => {
-                    if (meta?.row_id) {
-                      setTaskModal({ tableKey: dataTable, rowId: meta.row_id });
-                    }
-                  }}
+                  onRunTask={
+                    portalReadOnly
+                      ? undefined
+                      : (meta) => {
+                          if (meta?.row_id) {
+                            setTaskModal({
+                              tableKey: dataTable,
+                              rowId: meta.row_id,
+                            });
+                          }
+                        }
+                  }
                 />
               ),
             },
-            {
-              key: "tasks",
-              label: t("apps.tasksTab"),
-              children: (
-                <AppTasksPanel
-                  appId={appId}
-                  canCancel={canManage || canEditRows}
-                  refreshToken={tasksRefreshToken}
-                />
-              ),
-            },
+            ...(!portalReadOnly
+              ? [
+                  {
+                    key: "tasks",
+                    label: t("apps.tasksTab"),
+                    children: (
+                      <AppTasksPanel
+                        appId={appId}
+                        canCancel={canManage || canEditRows}
+                        refreshToken={tasksRefreshToken}
+                      />
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
         </div>

@@ -54,6 +54,7 @@ import { useUserRole } from "../hooks/useUserRole";
 import { useIsMobile } from "../hooks/useIsMobile";
 import AppVersionBadge from "./AppVersionBadge";
 import ThemeSwitcher from "./ThemeSwitcher";
+import AuthorizedOAuthConnections from "./AuthorizedOAuthConnections";
 
 const PaletteSwitcher = lazy(() => import("./PaletteSwitcher"));
 import type { OctopUser } from "../api/modules/auth";
@@ -772,6 +773,10 @@ export default function AvatarDropdown({
           </p>
         )}
       </section>
+
+      <Divider className={styles.settingsDivider} />
+
+      <AuthorizedOAuthConnections />
 
       {ssoRows.length > 0 && (
         <>

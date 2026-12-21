@@ -10,18 +10,27 @@ from __future__ import annotations
 
 from urllib.parse import unquote
 
-# MCP servers hosted by OctopOS. Keep the trailing slash: a sibling path that
-# merely starts with the same characters is not covered.
-OAUTH_RESOURCE_PREFIXES = ("/api/mcp/",)
+# Exact MCP resource paths hosted by OctopOS. Do not widen this to a prefix:
+# sibling MCP endpoints (for example ``/api/mcp/agents``) have their own auth
+# model and must not accept a MiniApp OAuth token.
+OAUTH_RESOURCE_PATHS = ("/api/mcp/miniapps",)
+
+
+def normalize_request_path(path: str | None) -> str | None:
+    """Return a path safe for allowlist checks, or ``None`` for traversal tricks."""
+    if not path:
+        return None
+    decoded = unquote(path.split("?", 1)[0].split("#", 1)[0])
+    if "\\" in decoded or "//" in decoded:
+        return None
+    if any(seg in (".", "..") for seg in decoded.split("/")):
+        return None
+    return decoded
 
 
 def oauth_request_allowed(path: str | None) -> bool:
     """Return whether an ``oauth`` token may call ``path``."""
-    if not path:
+    decoded = normalize_request_path(path)
+    if decoded is None:
         return False
-    decoded = unquote(path.split("?", 1)[0].split("#", 1)[0])
-    if "\\" in decoded or "//" in decoded:
-        return False
-    if any(seg in (".", "..") for seg in decoded.split("/")):
-        return False
-    return any(decoded == p.rstrip("/") or decoded.startswith(p) for p in OAUTH_RESOURCE_PREFIXES)
+    return any(decoded == p or decoded == f"{p}/" for p in OAUTH_RESOURCE_PATHS)
