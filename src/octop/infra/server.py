@@ -720,6 +720,10 @@ class OctopServer:
 
             install_auto_backup_job(cron_mgr, server=self)
 
+        from octop.infra.oauth.cleanup import install_oauth_cleanup_job
+
+        install_oauth_cleanup_job(cron_mgr, services=self.services)
+
         registry.set_cron_manager(cron_mgr)
         registry.set_on_agent_started(gateway.retry_install_welcomes)
         registry.set_team_processor(gateway.processor.teams)

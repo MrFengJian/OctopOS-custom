@@ -74,14 +74,14 @@ interface Props {
   onSearchChange: (value: string) => void;
   onPageChange: (page: number) => void;
   onAddRow: () => void;
-  onExport: () => void;
-  onBackup: () => void;
+  onExport?: () => void;
+  onBackup?: () => void;
   onEditRow: (
     meta: AppRowMeta | undefined,
     row: Record<string, string>,
   ) => void;
   onDeleteRow: (meta: AppRowMeta | undefined) => void;
-  onViewHistory: (meta: AppRowMeta | undefined) => void;
+  onViewHistory?: (meta: AppRowMeta | undefined) => void;
   onRunTask?: (meta: AppRowMeta | undefined) => void;
 }
 
@@ -145,12 +145,20 @@ export default function AppDataTab({
             {t("apps.addRow")}
           </Button>
         )}
-        <Button size="small" icon={<UploadIcon size={14} />} onClick={onExport}>
-          {t("apps.exportCsv")}
-        </Button>
-        <Button size="small" icon={<Download size={14} />} onClick={onBackup}>
-          {t("apps.backup")}
-        </Button>
+        {onExport && (
+          <Button
+            size="small"
+            icon={<UploadIcon size={14} />}
+            onClick={onExport}
+          >
+            {t("apps.exportCsv")}
+          </Button>
+        )}
+        {onBackup && (
+          <Button size="small" icon={<Download size={14} />} onClick={onBackup}>
+            {t("apps.backup")}
+          </Button>
+        )}
         <Input.Search
           size="small"
           allowClear
@@ -226,15 +234,17 @@ export default function AppDataTab({
                     {t("apps.runTaskAction")}
                   </Button>
                 ) : null}
-                <Button
-                  size="small"
-                  type="link"
-                  icon={<HistoryIcon size={14} />}
-                  disabled={!rows[index]?.meta?.row_id}
-                  onClick={() => onViewHistory(rows[index]?.meta)}
-                >
-                  {t("apps.history")}
-                </Button>
+                {onViewHistory && (
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<HistoryIcon size={14} />}
+                    disabled={!rows[index]?.meta?.row_id}
+                    onClick={() => onViewHistory(rows[index]?.meta)}
+                  >
+                    {t("apps.history")}
+                  </Button>
+                )}
                 {canEditRows && (
                   <>
                     <Button

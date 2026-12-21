@@ -106,6 +106,36 @@ class OAuthRefreshRow:
         )
 
 
+@dataclass(frozen=True)
+class OAuthConnectionRow:
+    """One refresh-token family (one granted authorization) as seen by a user."""
+
+    family_id: str
+    client_id: str
+    user_id: int
+    username: str
+    scope: str
+    created_at: int
+    expires_at: int
+    revoked_at: int | None
+    active: bool
+
+    @classmethod
+    def from_row(cls, r: DbRow) -> OAuthConnectionRow:
+        revoked = r["revoked_at"]
+        return cls(
+            family_id=str(r["family_id"]),
+            client_id=str(r["client_id"]),
+            user_id=int(r["user_id"]),
+            username=str(r["username"] or ""),
+            scope=str(r["scope"] or ""),
+            created_at=int(r["created_at"]),
+            expires_at=int(r["expires_at"]),
+            revoked_at=int(revoked) if revoked is not None else None,
+            active=bool(int(r["active"] or 0)),
+        )
+
+
 class OAuthRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
@@ -151,6 +181,33 @@ class OAuthRepo:
                 "SELECT * FROM oauth_clients WHERE client_id = ?", (client_id,)
             ).fetchone()
         return OAuthClientRow.from_row(row) if row is not None else None
+
+    def list_clients(self) -> list[OAuthClientRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM oauth_clients ORDER BY created_at DESC, client_id"
+            ).fetchall()
+        return [OAuthClientRow.from_row(row) for row in rows]
+
+    def set_client_disabled(self, client_id: str, disabled_at: int | None) -> bool:
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE oauth_clients SET disabled_at = ? WHERE client_id = ?",
+                (disabled_at, client_id),
+            )
+            return int(cur.rowcount or 0) > 0
+
+    def active_connection_counts(self, *, now: int | None = None) -> dict[str, int]:
+        now = now_ts() if now is None else now
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT client_id, COUNT(DISTINCT family_id) AS count "
+                "FROM oauth_refresh_tokens "
+                "WHERE revoked_at IS NULL AND expires_at > ? "
+                "GROUP BY client_id",
+                (now,),
+            ).fetchall()
+        return {str(row["client_id"]): int(row["count"]) for row in rows}
 
     # ----- authorization codes -------------------------------------------
 
@@ -269,12 +326,120 @@ class OAuthRepo:
                 (now, reason, token_hash),
             )
 
-    def revoke_family(self, family_id: str, reason: str, now: int | None = None) -> None:
+    def revoke_family(self, family_id: str, reason: str, now: int | None = None) -> int:
         now = now_ts() if now is None else now
         with self._db.transaction() as conn:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE oauth_refresh_tokens SET revoked_at = COALESCE(revoked_at, ?), "
                 "revoked_reason = CASE WHEN revoked_at IS NULL THEN ? ELSE revoked_reason END "
                 "WHERE family_id = ?",
                 (now, reason, family_id),
             )
+            return int(cur.rowcount or 0)
+
+    def revoke_client_families(self, client_id: str, reason: str, now: int | None = None) -> int:
+        now = now_ts() if now is None else now
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE oauth_refresh_tokens SET revoked_at = COALESCE(revoked_at, ?), "
+                "revoked_reason = CASE WHEN revoked_at IS NULL THEN ? ELSE revoked_reason END "
+                "WHERE client_id = ? AND revoked_at IS NULL",
+                (now, reason, client_id),
+            )
+            return int(cur.rowcount or 0)
+
+    def revoke_user_families(self, user_id: int, reason: str, now: int | None = None) -> int:
+        now = now_ts() if now is None else now
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE oauth_refresh_tokens SET revoked_at = COALESCE(revoked_at, ?), "
+                "revoked_reason = CASE WHEN revoked_at IS NULL THEN ? ELSE revoked_reason END "
+                "WHERE user_id = ? AND revoked_at IS NULL",
+                (now, reason, user_id),
+            )
+            return int(cur.rowcount or 0)
+
+    def revoke_user_family(
+        self,
+        family_id: str,
+        user_id: int,
+        reason: str,
+        now: int | None = None,
+    ) -> int:
+        now = now_ts() if now is None else now
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE oauth_refresh_tokens SET revoked_at = COALESCE(revoked_at, ?), "
+                "revoked_reason = CASE WHEN revoked_at IS NULL THEN ? ELSE revoked_reason END "
+                "WHERE family_id = ? AND user_id = ?",
+                (now, reason, family_id, user_id),
+            )
+            return int(cur.rowcount or 0)
+
+    def list_connections(
+        self,
+        *,
+        active_only: bool = True,
+        client_id: str | None = None,
+        user_id: int | None = None,
+        limit: int = 200,
+        now: int | None = None,
+    ) -> list[OAuthConnectionRow]:
+        now = now_ts() if now is None else now
+        conditions: list[str] = []
+        params: list[object] = []
+        if active_only:
+            conditions.append("r.revoked_at IS NULL AND r.expires_at > ?")
+            params.append(now)
+        if client_id:
+            conditions.append("r.client_id = ?")
+            params.append(client_id)
+        if user_id is not None:
+            conditions.append("r.user_id = ?")
+            params.append(user_id)
+        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        sql = (
+            "SELECT r.family_id, r.client_id, r.user_id, "
+            "COALESCE(MAX(u.username), '') AS username, "
+            "MIN(r.scope) AS scope, MIN(r.created_at) AS created_at, "
+            "MAX(r.expires_at) AS expires_at, MAX(r.revoked_at) AS revoked_at, "
+            "MAX(CASE WHEN r.revoked_at IS NULL AND r.expires_at > ? THEN 1 ELSE 0 END) AS active "
+            "FROM oauth_refresh_tokens r LEFT JOIN users u ON u.id = r.user_id"
+            f"{where} GROUP BY r.family_id, r.client_id, r.user_id "
+            "ORDER BY created_at DESC LIMIT ?"
+        )
+        with self._db.connect() as conn:
+            rows = conn.execute(sql, [now, *params, max(1, int(limit))]).fetchall()
+        return [OAuthConnectionRow.from_row(row) for row in rows]
+
+    # ----- cleanup --------------------------------------------------------
+
+    def delete_expired_codes(self, *, before: int) -> int:
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM oauth_authorization_codes WHERE expires_at <= ?",
+                (before,),
+            )
+            return int(cur.rowcount or 0)
+
+    def delete_stale_refresh_tokens(self, *, expired_before: int, revoked_before: int) -> int:
+        with self._db.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM oauth_refresh_tokens "
+                "WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)",
+                (expired_before, revoked_before),
+            )
+            return int(cur.rowcount or 0)
+
+    def family_is_active(self, family_id: str, *, now: int | None = None) -> bool:
+        """Whether *family_id* still has an unrevoked, unexpired refresh token."""
+        if not family_id:
+            return False
+        now = now_ts() if now is None else now
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM oauth_refresh_tokens WHERE family_id = ? "
+                "AND revoked_at IS NULL AND expires_at > ? LIMIT 1",
+                (family_id, now),
+            ).fetchone()
+        return row is not None

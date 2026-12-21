@@ -12,6 +12,7 @@ import base64
 import binascii
 import json
 import logging
+import secrets
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -21,6 +22,8 @@ from pydantic import BaseModel, Field
 
 from octop.api.common.client_ip import resolve_client_ip
 from octop.api.deps import current_user, get_server
+from octop.infra.oauth.connections import list_user_connections, revoke_user_connection
+from octop.infra.oauth.limits import OAuthRateLimited, check_oauth_rate_limit
 from octop.infra.oauth.service import AuthorizeRequest, OAuthError, OAuthService
 
 logger = logging.getLogger(__name__)
@@ -47,10 +50,16 @@ def _error_response(exc: OAuthError) -> JSONResponse:
     body: dict[str, Any] = {"error": exc.error}
     if exc.description:
         body["error_description"] = exc.description
-    headers = {"Cache-Control": "no-store"}
+    headers = {"Cache-Control": "no-store", "Pragma": "no-cache"}
     if exc.status_code == 401 and exc.error == "invalid_client":
         headers["WWW-Authenticate"] = 'Basic realm="octop-oauth"'
     return JSONResponse(status_code=exc.status_code, content=body, headers=headers)
+
+
+def _rate_limit_response(exc: OAuthRateLimited) -> JSONResponse:
+    response = _error_response(OAuthError("rate_limited", "too many requests", 429))
+    response.headers["Retry-After"] = str(exc.retry_after)
+    return response
 
 
 def _token_response(payload: dict[str, Any]) -> JSONResponse:
@@ -137,6 +146,11 @@ async def authorization_server_metadata(
 
 @router.post("/oauth/register", include_in_schema=False)
 async def register_client(request: Request, server: Any = Depends(get_server)) -> JSONResponse:
+    client_ip = resolve_client_ip(request)
+    try:
+        check_oauth_rate_limit("register", client_ip)
+    except OAuthRateLimited as exc:
+        return _rate_limit_response(exc)
     try:
         body = await request.json()
     except Exception:
@@ -145,7 +159,7 @@ async def register_client(request: Request, server: Any = Depends(get_server)) -
         )
     svc = _service(server)
     try:
-        result = svc.register_client(body, created_ip=resolve_client_ip(request))
+        result = svc.register_client(body, created_ip=client_ip)
     except OAuthError as exc:
         return _error_response(exc)
     _audit(
@@ -160,13 +174,48 @@ async def register_client(request: Request, server: Any = Depends(get_server)) -
             "token_endpoint_auth_method": result.get("token_endpoint_auth_method"),
         },
     )
-    return JSONResponse(status_code=201, content=result)
+    return JSONResponse(
+        status_code=201,
+        content=result,
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
 
 
 # ----- authorization page + consent decision ------------------------------
 
 
-def _render_authorize_page(req: AuthorizeRequest) -> str:
+def _json_for_script(value: Any) -> str:
+    """Serialize *value* for embedding inside a <script> block."""
+    return (
+        json.dumps(value, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace(" ", "\\u2028")
+        .replace(" ", "\\u2029")
+    )
+
+
+def _page_headers(nonce: str) -> dict[str, str]:
+    csp = (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}'; "
+        f"style-src 'nonce-{nonce}'; "
+        "connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    return {
+        "Content-Security-Policy": csp,
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+        "Pragma": "no-cache",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    }
+
+
+def _render_authorize_page(req: AuthorizeRequest, *, nonce: str) -> str:
     data = {
         "client_id": req.client.client_id,
         "client_name": req.client.client_name,
@@ -177,30 +226,40 @@ def _render_authorize_page(req: AuthorizeRequest) -> str:
         "code_challenge_method": "S256",
         "resource": req.resource,
     }
-    embedded = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    return _AUTHORIZE_PAGE.replace("__OAUTH_REQUEST__", embedded)
+    return (
+        _AUTHORIZE_PAGE.replace("__NONCE__", nonce)
+        .replace("__OAUTH_REQUEST__", _json_for_script(data))
+    )
 
 
-def _render_error_page(message: str) -> str:
+def _render_error_page(message: str, *, nonce: str) -> str:
     safe = (
         message.replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace('"', "&quot;")
     )
-    return _ERROR_PAGE.replace("__MESSAGE__", safe)
+    return _ERROR_PAGE.replace("__NONCE__", nonce).replace("__MESSAGE__", safe)
 
 
 @router.get("/oauth/authorize", include_in_schema=False)
 async def authorize_page(request: Request, server: Any = Depends(get_server)) -> HTMLResponse:
     svc = _service(server)
+    nonce = secrets.token_urlsafe(16)
     try:
         req = svc.validate_authorize_request(
             _authorize_params(request.query_params), issuer=_issuer(request, server)
         )
     except OAuthError as exc:
-        return HTMLResponse(_render_error_page(exc.description or exc.error), status_code=400)
-    return HTMLResponse(_render_authorize_page(req))
+        return HTMLResponse(
+            _render_error_page(exc.description or exc.error, nonce=nonce),
+            status_code=400,
+            headers=_page_headers(nonce),
+        )
+    return HTMLResponse(
+        _render_authorize_page(req, nonce=nonce),
+        headers=_page_headers(nonce),
+    )
 
 
 class AuthorizeDecisionBody(BaseModel):
@@ -286,21 +345,34 @@ def _basic_client_credentials(request: Request) -> tuple[str, str | None]:
     return client_id, secret
 
 
-def _client_auth(request: Request, form: Any) -> tuple[str, str | None]:
+def _client_auth(request: Request, form: Any) -> tuple[str, str | None, str]:
+    """Return ``(client_id, client_secret, auth_method)`` for the token endpoint."""
     basic_id, basic_secret = _basic_client_credentials(request)
-    client_id = str(form.get("client_id") or basic_id or "")
-    client_secret = form.get("client_secret")
-    secret = str(client_secret) if client_secret is not None else basic_secret
-    return client_id, secret
+    body_id_raw = form.get("client_id")
+    body_id = str(body_id_raw or "")
+    body_secret = form.get("client_secret")
+    if basic_id:
+        if body_secret is not None:
+            raise OAuthError("invalid_client", "multiple client authentication methods", 401)
+        if body_id and body_id != basic_id:
+            raise OAuthError("invalid_client", "client_id mismatch", 401)
+        return basic_id, basic_secret, "client_secret_basic"
+    if body_secret is not None:
+        return body_id, str(body_secret), "client_secret_post"
+    return body_id, None, "none"
 
 
 @router.post("/oauth/token", include_in_schema=False)
 async def token_endpoint(request: Request, server: Any = Depends(get_server)) -> JSONResponse:
+    try:
+        check_oauth_rate_limit("token", resolve_client_ip(request))
+    except OAuthRateLimited as exc:
+        return _rate_limit_response(exc)
     svc = _service(server)
     try:
         form = await request.form()
-        client_id, client_secret = _client_auth(request, form)
-        svc.authenticate_client(client_id, client_secret)
+        client_id, client_secret, auth_method = _client_auth(request, form)
+        svc.authenticate_client(client_id, client_secret, auth_method=auth_method)
         grant_type = str(form.get("grant_type") or "")
         if grant_type == "authorization_code":
             result = svc.exchange_authorization_code(
@@ -337,11 +409,15 @@ async def token_endpoint(request: Request, server: Any = Depends(get_server)) ->
 
 @router.post("/oauth/revoke", include_in_schema=False)
 async def revoke_endpoint(request: Request, server: Any = Depends(get_server)) -> JSONResponse:
+    try:
+        check_oauth_rate_limit("revoke", resolve_client_ip(request))
+    except OAuthRateLimited as exc:
+        return _rate_limit_response(exc)
     svc = _service(server)
     try:
         form = await request.form()
-        client_id, client_secret = _client_auth(request, form)
-        svc.authenticate_client(client_id, client_secret)
+        client_id, client_secret, auth_method = _client_auth(request, form)
+        svc.authenticate_client(client_id, client_secret, auth_method=auth_method)
         token = str(form.get("token") or "")
         svc.revoke(client_id=client_id, token=token)
     except OAuthError as exc:
@@ -355,6 +431,64 @@ async def revoke_endpoint(request: Request, server: Any = Depends(get_server)) -
     return JSONResponse(content={}, headers={"Cache-Control": "no-store"})
 
 
+# ----- user self-service connections --------------------------------------
+
+
+class UserOAuthConnectionOut(BaseModel):
+    family_id: str
+    client_id: str
+    client_name: str
+    scope: str
+    created_at: int
+    expires_at: int
+
+
+class UserOAuthRevokeOut(BaseModel):
+    ok: bool = True
+    revoked: int = 0
+
+
+@router.get(
+    "/api/oauth/connections",
+    response_model=list[UserOAuthConnectionOut],
+    summary="List my authorized OAuth connections",
+    description="Active OAuth refresh-token families authorized by the signed-in user.",
+)
+async def list_my_oauth_connections(
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> list[UserOAuthConnectionOut]:
+    return [
+        UserOAuthConnectionOut(**item)
+        for item in list_user_connections(server.services, user_id=int(user.id))
+    ]
+
+
+@router.post(
+    "/api/oauth/connections/{family_id}/revoke",
+    response_model=UserOAuthRevokeOut,
+    summary="Revoke one of my OAuth connections",
+    description="Revokes the refresh-token family, immediately invalidating its access tokens.",
+)
+async def revoke_my_oauth_connection(
+    family_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> UserOAuthRevokeOut:
+    revoked = revoke_user_connection(
+        server.services,
+        user_id=int(user.id),
+        family_id=family_id,
+    )
+    _audit(
+        server,
+        actor=f"user:{user.id}",
+        action="oauth.user.connection.revoke",
+        target=family_id,
+    )
+    return UserOAuthRevokeOut(revoked=revoked)
+
+
 # ----- static pages --------------------------------------------------------
 
 
@@ -364,7 +498,7 @@ _AUTHORIZE_PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>授权访问 OctopOS</title>
-<style>
+<style nonce="__NONCE__">
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
     background: #f5f7fb; color: #1f2328; font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
@@ -411,7 +545,7 @@ _AUTHORIZE_PAGE = """<!doctype html>
   </div>
   <p id="error" class="error" hidden></p>
 </main>
-<script>
+<script nonce="__NONCE__">
 (function () {
   var REQ = __OAUTH_REQUEST__;
   var SCOPE_LABELS = {
@@ -497,7 +631,7 @@ _AUTHORIZE_PAGE = """<!doctype html>
 _ERROR_PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>授权请求无效</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f5f7fb;color:#1f2328;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+<style nonce="__NONCE__">body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f5f7fb;color:#1f2328;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
 .card{width:min(440px,calc(100vw - 32px));background:#fff;border:1px solid #e3e8f0;border-radius:14px;padding:28px}
 h1{margin:0 0 12px;font-size:20px}p{margin:0;color:#5b6675;line-height:1.65}</style></head>
 <body><main class="card"><h1>授权请求无效</h1><p>__MESSAGE__</p></main></body></html>

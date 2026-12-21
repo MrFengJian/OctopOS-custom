@@ -292,6 +292,15 @@ export interface ChannelBindingList {
   identities: ChannelBinding[];
 }
 
+export interface AuthorizedOAuthConnection {
+  family_id: string;
+  client_id: string;
+  client_name: string;
+  scope: string;
+  created_at: number;
+  expires_at: number;
+}
+
 export interface OidcStatus {
   enabled: boolean;
   display_name: string;
@@ -548,6 +557,17 @@ export const authApi = {
   /** IM identities already bound to this account. */
   listChannelBindings: () =>
     request<ChannelBindingList>("/auth/channel-bindings"),
+
+  /** Active OAuth connections authorized by the current user. */
+  listOAuthConnections: () =>
+    request<AuthorizedOAuthConnection[]>("/oauth/connections"),
+
+  /** Revoke one of the current user's OAuth connections. */
+  revokeOAuthConnection: (familyId: string) =>
+    request<{ ok: boolean; revoked: number }>(
+      `/oauth/connections/${encodeURIComponent(familyId)}/revoke`,
+      { method: "POST" },
+    ),
 
   /** Remove one IM identity from this account. */
   deleteChannelBinding: (

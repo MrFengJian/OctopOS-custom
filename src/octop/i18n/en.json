@@ -843,7 +843,7 @@
     "cronjob_delete": "Delete cron job",
     "cronjob_run_now": "Run cron job now",
     "search_knowledge": "Search knowledge base",
-    "octop_api": "Call Octop API",
+    "octop_api": "Call OctopOS API",
     "agent_list": "List experts",
     "ask_agent": "Ask expert",
     "goal_set": "Set team goal",
