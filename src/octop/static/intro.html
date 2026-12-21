@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="OctopOS 是一个自托管的 AI 工作台。它提供文本、图片、视频等常规 AI 能力，Agent 可以独立完成任务；MiniApp 是核心特色功能，可把工作成果做成对话之外可直接使用的应用，数据与凭证保留在本机或内网。"
+      content="OctopOS 是一个自托管的 AI 工作台。它提供文本、图片、视频等常规 AI 能力，Agent 可以独立完成任务；MiniApp 是核心特色功能，可把工作成果做成对话之外可直接使用的应用，并通过内置 MCP 网关与 OAuth 2.1 授权给外部 AI 客户端，数据与凭证保留在本机或内网。"
     />
     <meta name="theme-color" content="#ffffff" id="meta-theme-color" />
     <link rel="canonical" href="https://cc.7zhilu.com/intro.html" />
@@ -18,7 +18,7 @@
     />
     <meta
       property="og:description"
-      content="自托管、多用户、多 Agent 的 AI 工作台。支持文本、图片、视频等常规能力，Agent 独立完成工作；MiniApp 为特色功能，把成果做成可长期使用、可交接的应用。"
+      content="自托管、多用户、多 Agent 的 AI 工作台。支持文本、图片、视频等常规能力，Agent 独立完成工作；MiniApp 为特色功能，把成果做成可长期使用、可交接的应用，并可通过 MCP 授权给外部 AI 客户端创建和管理。"
     />
     <meta property="og:url" content="https://cc.7zhilu.com/intro.html" />
     <meta
@@ -32,7 +32,7 @@
     />
     <meta
       name="twitter:description"
-      content="自托管、多用户、多 Agent 的 AI 工作台。支持文本、图片、视频等常规能力，Agent 独立完成工作；MiniApp 为特色功能，把成果做成可长期使用、可交接的应用。"
+      content="自托管、多用户、多 Agent 的 AI 工作台。支持文本、图片、视频等常规能力，Agent 独立完成工作；MiniApp 为特色功能，把成果做成可长期使用、可交接的应用，并可通过 MCP 授权给外部 AI 客户端创建和管理。"
     />
     <meta
       name="twitter:image"
@@ -1011,6 +1011,18 @@
       .card li b {
         color: var(--ink);
         font-weight: 600;
+      }
+      .card pre {
+        margin: 12px 0 0;
+        max-width: 100%;
+        background: var(--code-bg);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 12px 14px;
+        white-space: pre-wrap;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--ink);
       }
 
       .state {
@@ -2209,6 +2221,7 @@
           <a href="#why">为什么</a>
           <a href="#edge">差异化</a>
           <a href="#miniapp">MiniApp</a>
+          <a href="#mcp">MCP</a>
           <a href="#showcase">展示</a>
           <a href="#capabilities">能力</a>
           <a href="#scenarios">场景</a>
@@ -2277,6 +2290,7 @@
         <a href="#why">为什么 · 两个问题</a>
         <a href="#edge">为什么是 OctopOS</a>
         <a href="#miniapp">MiniApp · 特色功能</a>
+        <a href="#mcp">MCP · 外部客户端接入</a>
         <a href="#showcase">应用展示 · 已上线 MiniApp</a>
         <a href="#capabilities">能力概览</a>
         <a href="#scenarios">应用场景</a>
@@ -2300,12 +2314,13 @@
             <div class="reveal">
               <div class="eyebrow">Self-hosted · Agent-native · MiniApp</div>
               <h1>让 Agent 完成工作<br /><span class="accent">把成果做成应用</span></h1>
-              <p class="hero-sub">OctopOS 是一个可部署在本地或内网的 AI 工作台。Agent 拥有独立的技能、记忆和工具，可以处理文本、图片、视频等常规任务；MiniApp 是 OctopOS 的特色功能，能把任务结果做成对话之外可长期使用的应用。产出的应用保存在本地，支持<b>分享给他人、协同修改</b>，并保留每一次改动记录。</p>
+              <p class="hero-sub">OctopOS 是一个可部署在本地或内网的 AI 工作台。Agent 拥有独立的技能、记忆和工具，可以处理文本、图片、视频等常规任务；MiniApp 是 OctopOS 的特色功能，能把任务结果做成对话之外可长期使用的应用。产出的应用保存在本地，支持<b>分享给他人、协同修改</b>，并保留每一次改动记录；内置 MCP 网关与 OAuth 2.1 授权，外部 AI 客户端也可在授权后创建和管理 MiniApp。</p>
               <p class="hero-lead">服务端只运行一个 Python 进程，除模型接口外不依赖其他外部服务。文本、图片、视频和语音等常规 AI 能力均可直接使用；数据、密钥和配置保存在本机或内网，Web、CLI、IM 与 API 共用同一套 Agent 运行时。</p>
               <div class="cta">
                 <a class="btn btn-primary" href="/login">进入控制台</a>
                 <a class="btn btn-secondary" href="#edge">查看核心差异</a>
                 <a class="btn btn-secondary" href="#miniapp">了解 MiniApp</a>
+                <a class="btn btn-secondary" href="#mcp">了解 MCP 接入</a>
                 <a class="btn btn-secondary" href="#showcase">查看实际应用</a>
                 <a class="btn btn-secondary" href="#deploy">部署方式</a>
               </div>
@@ -2325,7 +2340,7 @@
               <div
                 class="hero-arch"
                 role="img"
-                aria-label="OctopOS 单进程分层架构：入口与应用层、服务层、运行时核心、能力层、工作区与控制面"
+                aria-label="OctopOS 单进程分层架构：入口与应用层、服务与授权层（OAuth 2.1 / MCP 网关）、运行时核心、能力层、工作区与控制面"
               >
                 <div class="mock-bar">
                   <i></i><i></i><i></i><span>OctopOS · 单进程分层架构</span>
@@ -2338,7 +2353,8 @@
                     </div>
                     <div class="ha-d">
                       Web 控制台 · CLI · IM 通道 · HTTP / SSE / WebSocket ·
-                      Webhooks · MiniApp 桌面 / 看板 / 公开链接
+                      Webhooks · 外部 MCP 客户端 · MiniApp 桌面 / 看板 / 公开链接 /
+                      免密链接
                     </div>
                   </div>
                   <div class="ha-arrow" aria-hidden="true">
@@ -2348,11 +2364,12 @@
                   </div>
                   <div class="ha-node">
                     <div class="ha-top">
-                      <span class="ha-n">03</span
-                      ><span class="ha-t">服务层</span>
+                      <span class="ha-n">03–04</span
+                      ><span class="ha-t">服务与授权层</span>
                     </div>
                     <div class="ha-d">
-                      FastAPI + WebSocket · OctopServer.start() 按依赖启动
+                      FastAPI + WebSocket · OctopServer.start() · OAuth 2.1
+                      授权服务器 · MiniApp MCP 网关
                     </div>
                   </div>
                   <div class="ha-arrow" aria-hidden="true">
@@ -2362,12 +2379,12 @@
                   </div>
                   <div class="ha-node core">
                     <div class="ha-top">
-                      <span class="ha-n">04</span
+                      <span class="ha-n">05</span
                       ><span class="ha-t">运行时核心</span>
                     </div>
                     <div class="ha-d">
                       AgentManager · Gateway · Cron / Events · Teams · MiniApp
-                      宿主
+                      宿主 · 工作区 / 实体中心
                     </div>
                   </div>
                   <div class="ha-arrow" aria-hidden="true">
@@ -2377,7 +2394,7 @@
                   </div>
                   <div class="ha-node">
                     <div class="ha-top">
-                      <span class="ha-n">05</span
+                      <span class="ha-n">06</span
                       ><span class="ha-t">能力层</span>
                     </div>
                     <div class="ha-d">
@@ -2393,22 +2410,26 @@
                   <div class="ha-duo">
                     <div class="ha-node">
                       <div class="ha-top">
-                        <span class="ha-n">06</span
+                        <span class="ha-n">07</span
                         ><span class="ha-t">工作区</span>
                       </div>
-                      <div class="ha-d">本地磁盘 · Docker 沙箱 · COS / S3</div>
+                      <div class="ha-d">
+                        本地磁盘 · Docker 沙箱 · COS / S3 · 协作空间
+                      </div>
                     </div>
                     <div class="ha-node">
                       <div class="ha-top">
-                        <span class="ha-n">07</span
+                        <span class="ha-n">08</span
                         ><span class="ha-t">控制面</span>
                       </div>
-                      <div class="ha-d">SQLite（WAL）· PostgreSQL</div>
+                      <div class="ha-d">
+                        SQLite（WAL）· PostgreSQL · OAuth 凭证 · 审计
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-              <p class="mock-caption">单进程启动，重启后状态自动恢复</p>
+              <p class="mock-caption">单进程启动，重启后状态自动恢复；外部 AI 客户端经 OAuth 2.1 接入 MCP 网关</p>
             </div>
           </div>
 
@@ -2423,7 +2444,7 @@
               <b>协作工作区与实体中心</b><span>共享文件、会话与记忆 · 业务对象统一管理</span>
             </div>
             <div class="hero-domain">
-              <b>连接器与 MCP</b><span>31 个内置连接器 · MCP 网关 · 密钥不落入工作区</span>
+              <b>连接器与 MCP</b><span>31 个内置连接器 · OAuth 2.1 授权 · MiniApp MCP 网关</span>
             </div>
             <div class="hero-domain">
               <b>通道与调度</b><span>10 种 IM 通道 · Cron 定时 · 事件触发 · Webhook</span>
@@ -2514,9 +2535,9 @@
             </div>
             <div class="edge-card">
               <div class="edge-k">04</div>
-              <h3>IM、连接器与定时任务均已内置</h3><p>10 种 IM 通道汇入同一个收件箱，内置 31 个连接器和 MCP 网关。Cron、事件和 Webhook 可让业务系统主动唤起 Agent，知识库、记忆、技能与专家团队负责完成任务。</p>
+              <h3>IM、连接器与定时任务均已内置</h3><p>10 种 IM 通道汇入同一个收件箱，内置 31 个连接器和 MCP 网关；外部 AI 客户端也可通过 OAuth 2.1 接入并操作 MiniApp。Cron、事件和 Webhook 可让业务系统主动唤起 Agent，知识库、记忆、技能与专家团队负责完成任务。</p>
               <span class="edge-proof"
-                >10 IM 通道 · 31 连接器 · 5 事件平面</span
+                >10 IM 通道 · 31 连接器 · 18 MCP 工具</span
               >
             </div>
             <div class="edge-card">
@@ -2600,7 +2621,7 @@
             <h2>MiniApp：把 Agent 的工作做成应用</h2>
             <p>MiniApp 是 OctopOS 的特色功能。每个 Agent 都有自己的 <code>SOUL.md</code>、技能、记忆和工具，能够独立完成任务；任务结束后，结果会保存在 MiniApp 中：一张定义好字段的数据表，加一份单文件 HTML 页面。</p>
             <p>页面能够承载的内容不限于表格和表单。单个 HTML 文件可以加载 three.js 等库制作 3D 游戏和互动场景，也可以通过宿主桥接获取外部数据、调用服务，构建完整的业务应用。</p>
-            <p>它有三种使用方式：在对话之外随时打开，将工作结果保存下来供同事使用，或者作为一个可发布、可协作、有操作记录的应用来管理。</p>
+            <p>它有三种使用方式：在对话之外随时打开，将工作结果保存下来供同事使用，或者作为一个可发布、可协作、有操作记录的应用来管理。内置 MCP 网关与 OAuth 2.1 授权服务器后，外部 AI 客户端（如 WorkBuddy、CodeBuddy）也能在授权后创建、读取和更新 MiniApp。</p>
           </div>
 
           <div class="mini-example reveal">
@@ -2724,10 +2745,10 @@
               <p>页面不运行后端逻辑，所需能力均写入清单，由宿主代为调用并逐项放行。</p>
               <ul>
                 <li><b>AI 模型</b><span class="state done">已交付</span>：页内只读数据助手（支持查表与图表）、一次性文本生成 <code>octopApp.generate</code>，以及行级与表级 AI 任务</li>
-                <li><b>MCP / 连接器工具</b><span class="state done">已交付</span>：只读外部工具可作为数据源，按游标增量同步进表。</li>
+                <li><b>调用外部 MCP / 连接器</b><span class="state done">已交付</span>：只读外部工具可作为数据源，按游标增量同步进表。</li>
                 <li><b>外部服务</b><span class="state done">已交付</span>：通过 <code>service(name).call()</code> 调用连接器或公开 HTTP，内置 SSRF 白名单、缓存与限流。</li>
                 <li><b>外部写服务</b><span class="state done">已交付</span>：外部写入提供工具契约、幂等记录与两阶段确认，并支持分片上传与媒体代理。</li>
-                <li><b>将应用打包为 MCP 服务对外提供</b><span class="state wip">进行中</span></li>
+                <li><b>对外开放 MCP</b><span class="state done">已交付</span>：内置 <code>/api/mcp/miniapps</code> 网关与 OAuth 2.1 授权服务器，外部 AI 客户端可调用 18 个 <code>miniapp_*</code> 工具，并生成一次性免密链接打开应用。</li>
                 <li><b>按应用选择模型</b><span class="state wip">进行中</span>：目前沿用 Agent 的默认模型。</li>
               </ul>
             </div>
@@ -2749,6 +2770,8 @@
                 <li><b>可见性</b>：支持行级可见范围、公开表范围、PII 脱敏与出站请求控制。</li>
                 <li><b>版本与交接</b>：发布快照可回滚，应用可交接给另一个 Agent，删除操作有保护。</li>
                 <li><b>事件与同步</b>：事件收件箱、出站 Webhook，以及按计划从工作区与连接器同步数据。</li>
+                <li><b>团队协作桥接</b>：页面可按能力位访问团队共享文件与实体（<code>workspace.read</code> / <code>entity.read</code> / <code>entity.write</code>），公开链接不展开实体标签。</li>
+                <li><b>外部 MCP 授权</b>：OAuth 2.1 授权连接使用独立令牌，仅可访问 MiniApp MCP 端点；用户与管理员可随时撤销，改密或禁用账号自动失效。</li>
               </ul>
             </div>
           </div>
@@ -2759,7 +2782,7 @@
             </div>
             <div class="stat"><b>23</b><span>页内 SDK 顶层方法</span></div>
             <div class="stat">
-              <b>14</b><span>页面能力项，按清单逐项放行</span>
+              <b>17</b><span>页面能力项，按清单逐项放行</span>
             </div>
             <div class="stat">
               <b>5</b><span>种使用入口：桌面 / 看板 / IM / 公开链接 / 小组件</span>
@@ -2786,7 +2809,7 @@
                 <li><b>无需安装</b>：可从桌面窗口、看板格子、对话卡片、只读公开链接与桌面小组件打开。</li>
                 <li><b>页面不持有凭证</b>：页面在沙箱 iframe 中运行，没有 JWT，也不能直接联网，对外请求均由宿主按清单代发。</li>
                 <li><b>完成即可交接</b>：应用可交接给同事或另一个 Agent，文件与表格数据一并迁移；版本可回滚，改动能追溯。</li>
-                <li><b>Agent 自主完成</b>：42 个 <code>app_*</code> 工具支持 Agent 自行建表、写入数据、生成页面和发送事件，无需人工拖拽配置。</li>
+                <li><b>Agent 自主完成</b>：42 个 <code>app_*</code> 工具支持 Agent 自行建表、写入数据、生成页面和发送事件，无需人工拖拽配置；外部 AI 客户端也可通过 18 个 <code>miniapp_*</code> MCP 工具操作同一套数据与权限。</li>
               </ul>
             </div>
             <div class="card">
@@ -2817,7 +2840,166 @@
             </div>
           </div>
 
-          <p class="callout reveal"><b>边界说明：</b>MiniApp 并非原生小程序运行时：没有独立进程，页面代码也不在服务端执行。它更接近展示与交互层，权威数据仍在原生表和业务流程中。一个应用只有一份 HTML，多个视图通过页内标签切换。它不承担审批职责，审批由 HITL 处理，MiniApp 只承载结果。</p>
+          <p class="callout reveal"><b>边界说明：</b>MiniApp 并非原生小程序运行时：没有独立进程，页面代码也不在服务端执行。它更接近展示与交互层，权威数据仍在原生表和业务流程中。一个应用只有一份 HTML，多个视图通过页内标签切换。它不承担审批职责，审批由 HITL 处理，MiniApp 只承载结果。外部 AI 客户端通过 MCP 网关操作同一套数据、权限与审计，不改变这一边界。</p>
+        </div>
+      </section>
+
+      <!-- ══ MCP ══ -->
+      <section id="mcp">
+        <div class="wrap">
+          <div class="sec-head reveal">
+            <div class="eyebrow">MCP · 外部 AI 客户端接入</div>
+            <h2>通过 MCP 接入 MiniApp，外部 AI 客户端也能创建和管理应用</h2>
+            <p>OctopOS 内置 OAuth 2.1 授权服务器和 MiniApp MCP 网关。外部 AI 客户端（例如 WorkBuddy、CodeBuddy 的个人连接器）只需填写 MCP 地址 <code>https://&lt;你的域名&gt;/api/mcp/miniapps</code>，即可在用户授权后调用 18 个 <code>miniapp_*</code> 工具，查看、创建、修改、分享和删除 MiniApp。</p>
+            <p>授权复用 OctopOS 现有的账号与权限体系：外部连接获得独立的 OAuth 令牌，只能访问 MCP 端点；每次工具调用仍按授权用户的 Agent 与应用 ACL 校验并写入审计。工具还可以生成一次性免密链接，让用户在对话中直接打开单个 MiniApp 或应用列表，无需再次登录。</p>
+          </div>
+
+          <div class="flow reveal">
+            <div class="flow-step core">
+              <div class="n">01</div>
+              <div class="t">填写 MCP 地址</div><div class="d">在外部 AI 客户端添加 <code>/api/mcp/miniapps</code></div>
+            </div>
+            <div class="flow-step">
+              <div class="n">02</div>
+              <div class="t">OAuth 2.1 授权</div>
+              <div class="d">自动发现元数据、动态注册，浏览器登录并确认 PKCE 授权</div>
+            </div>
+            <div class="flow-step face">
+              <div class="n">03</div>
+              <div class="t">调用 18 个工具</div>
+              <div class="d">按 <code>miniapp.read</code> / <code>miniapp.write</code> 范围调用 MCP 工具</div>
+            </div>
+            <div class="flow-step">
+              <div class="n">04</div>
+              <div class="t">免密打开应用</div>
+              <div class="d">一次性链接直达单个 MiniApp 或 MiniApp 列表</div>
+            </div>
+          </div>
+
+          <div class="grid g2 reveal">
+            <div class="card">
+              <div class="h">
+                <span class="ic violet"
+                  ><svg viewBox="0 0 24 24">
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <path d="M3 9h18M9 9v11" /></svg
+                ></span>
+                <h3>18 个 <code>miniapp_*</code> 工具</h3>
+              </div>
+              <p>覆盖查看、创建、改结构、写页面、读写行、分享与删除；复用现有 <code>app_*</code> 工具与 <code>AppService</code>，权限、ACL 和审计与内置 MiniApp 保持一致。</p>
+              <ul>
+                <li><b><code>miniapp.read</code> · 5 个只读工具</b>：<code>miniapp_list</code>、<code>miniapp_list_agents</code>、<code>miniapp_get</code>、<code>miniapp_get_html</code>、<code>miniapp_read_rows</code>。</li>
+                <li><b><code>miniapp.write</code> · 13 个写入工具</b>：<code>miniapp_create</code>、<code>miniapp_add_table</code>、<code>miniapp_add_columns</code>、<code>miniapp_alter_schema</code>、<code>miniapp_write_html</code>、<code>miniapp_append_row</code>、<code>miniapp_update_row</code>、<code>miniapp_delete_row</code>、<code>miniapp_set_capabilities</code>、<code>miniapp_share_link</code>、<code>miniapp_access_link</code>、<code>miniapp_apps_link</code>、<code>miniapp_delete</code>。</li>
+                <li><b>身份与权限</b>：工具通过 <code>tool_scope</code> 注入授权用户身份，继续经过 <code>AppService</code> 授权、页面能力位与 <code>audit_log</code> 审计。</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="h">
+                <span class="ic violet"
+                  ><svg viewBox="0 0 24 24">
+                    <path d="M10 14a5 5 0 007 0l3-3a5 5 0 00-7-7l-1.5 1.5" />
+                    <path d="M14 10a5 5 0 00-7 0l-3 3a5 5 0 007 7l1.5-1.5" /></svg
+                ></span>
+                <h3>Streamable HTTP MCP 端点</h3>
+              </div>
+              <p><code>/api/mcp/miniapps</code> 提供 JSON-RPC 2.0 的 <code>initialize</code>、<code>ping</code>、<code>tools/list</code> 与 <code>tools/call</code>，支持 MCP 协议版本协商与 <code>mcp-session-id</code>。</p>
+              <ul>
+                <li><b>传输方式</b>：POST 调用工具，GET 打开 SSE 事件流，DELETE 关闭会话。</li>
+                <li><b>标准发现</b>：未携带凭证返回 <code>401</code> 与 <code>WWW-Authenticate: Bearer resource_metadata=…</code>，客户端据此自动发现授权服务器。</li>
+                <li><b>范围校验</b>：缺少所需 scope 时返回 <code>403 insufficient_scope</code>，只读令牌无法调用写入工具。</li>
+                <li><b>结构化结果</b>：工具结果同时返回文本内容与 <code>structuredContent</code>，错误以 <code>isError</code> 标记。</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="h">
+                <span class="ic violet"
+                  ><svg viewBox="0 0 24 24">
+                    <circle cx="8" cy="15" r="4" />
+                    <path d="M11 12l9-9M16 7l3 3" /></svg
+                ></span>
+                <h3>内置 OAuth 2.1 授权服务器</h3>
+              </div>
+              <p>提供 <code>/.well-known/oauth-protected-resource</code>、<code>/.well-known/oauth-authorization-server</code> 元数据，以及动态注册、授权、令牌与撤销端点。</p>
+              <ul>
+                <li><b>授权流程</b>：RFC 7591 动态客户端注册 + 授权码 + 强制 PKCE S256；授权码 5 分钟有效、一次性消费。</li>
+                <li><b>令牌策略</b>：access token 有效期 1 小时；refresh token 有效期 60 天并每次轮换，检测到重用立即撤销整个 family。</li>
+                <li><b>客户端类型</b>：支持公共客户端（<code>none</code>）与 <code>client_secret_post/basic</code>；客户端名称与回调域名走白名单，本机 loopback 回调支持可变端口（RFC 8252）。</li>
+                <li><b>端点限流</b>：注册、令牌与撤销端点均按客户端地址限流，授权页使用短期 consent token 提交决定。</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="h">
+                <span class="ic violet"
+                  ><svg viewBox="0 0 24 24">
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <path d="M8 2v4M16 2v4M3 10h18" /></svg
+                ></span>
+                <h3>一次性免密访问链接</h3>
+              </div>
+              <p>MCP 工具可在结果中附带一次性链接，用户在对话里点击即可打开应用，无需再次登录。</p>
+              <ul>
+                <li><b>打开单个 MiniApp</b>：<code>miniapp_access_link</code> 生成 app-scoped 会话，直达 <code>/apps/{id}</code>。</li>
+                <li><b>打开应用列表</b>：<code>miniapp_apps_link</code> 生成 apps-scoped 会话，进入 <code>/apps/all</code> 无侧栏页面。</li>
+                <li><b>安全约束</b>：链接高熵随机、只存哈希、60–3600 秒有效、原子消费并限流；换取的会话只开放 MiniApp 相关接口。</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="h">
+                <span class="ic violet"
+                  ><svg viewBox="0 0 24 24">
+                    <path
+                      d="M12 3l7 4v6c0 4.4-3 7.4-7 8.4C8 20.4 5 17.4 5 13V7z"
+                    />
+                    <path d="M9.5 12l1.8 1.8L15 10" /></svg
+                ></span>
+                <h3>权限边界与随时撤销</h3>
+              </div>
+              <p>外部连接不会扩大权限范围，也不会绕过控制台的认证边界。</p>
+              <ul>
+                <li><b>令牌隔离</b>：OAuth access token 使用独立 <code>oauth</code> scope，只能访问 <code>/api/mcp/miniapps</code>，不能当作 Dashboard 会话。</li>
+                <li><b>用户撤销</b>：在控制台账号设置的「已授权连接」查看并撤销连接，撤销后其访问令牌与刷新令牌立即失效。</li>
+                <li><b>管理员管控</b>：设置 → 安全 → OAuth 授权可查看客户端与连接、撤销客户端令牌、禁用或启用客户端；被禁用的客户端无法继续调用 MCP。</li>
+                <li><b>自动失效</b>：用户修改密码、重置密码、被禁用或删除时，自动撤销其全部 OAuth 连接；过期凭证由每日任务清理。</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="h">
+                <span class="ic violet"
+                  ><svg viewBox="0 0 24 24">
+                    <rect x="3" y="4" width="18" height="13" rx="2" />
+                    <path d="M8 21h8M12 17v4" /></svg
+                ></span>
+                <h3>接入配置</h3>
+              </div>
+              <p>外部 AI 客户端填写 MCP 地址即可按标准流程完成授权，无需手动配置客户端 ID 或密钥。</p>
+              <pre><span class="c"># 在 WorkBuddy / CodeBuddy 中添加 MCP 连接器</span>
+MCP URL    https://&lt;你的域名&gt;/api/mcp/miniapps
+认证方式   OAuth 2.1 · 自动发现 · PKCE S256
+权限范围   miniapp.read  miniapp.write
+
+<span class="c"># OctopOS 侧需配置公网 HTTPS 地址</span>
+public_base_url = "https://&lt;你的域名&gt;"</pre>
+              <ul>
+                <li><b>部署要求</b>：对外开放时需使用 HTTPS，并配置 <code>public_base_url</code>（或环境变量 <code>OCTOP_PUBLIC_BASE_URL</code>），用于生成 issuer、回调与免密链接。</li>
+                <li><b>授权账号</b>：仅支持 active member；访客账号不参与 OAuth 授权，创建 MiniApp 还需至少可访问一个 Agent。</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="stats reveal">
+            <div class="stat">
+              <b>18</b><span><code>miniapp_*</code> MCP 工具</span>
+            </div>
+            <div class="stat">
+              <b>2</b><span>权限范围：<code>miniapp.read</code> / <code>miniapp.write</code></span>
+            </div>
+            <div class="stat"><b>5 分钟</b><span>一次性授权码有效期</span></div>
+            <div class="stat"><b>1 小时</b><span>OAuth access token 有效期</span></div>
+            <div class="stat"><b>60 天</b><span>refresh token，轮换并检测重用</span></div>
+            <div class="stat"><b>2</b><span>种一次性免密链接：单个应用 / 应用列表</span></div>
+          </div>
+
+          <p class="callout reveal"><b>适用范围：</b>当前 MCP 网关只暴露 MiniApp 工具资源 <code>/api/mcp/miniapps</code>，动态注册面向 WorkBuddy / CodeBuddy 连接器的名称与回调白名单（含本机 loopback）；OctopOS 不是通用第三方 OAuth IdP。外部连接权限不超过授权登录的 OctopOS 用户，所有调用沿用 MiniApp 的 ACL、页面能力位与审计。</p>
         </div>
       </section>
 
@@ -2942,6 +3124,99 @@
               <span class="showcase-body">
                 <strong class="showcase-name">学生考试排座</strong>
                 <span class="showcase-desc">按学号批量编排考试考场：多考场分配、座位图、考台账与 CSV 导出</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_SEW1Z3CJW8"
+              href="/p/O-KH7Ii508cwfw4Xm3wD5deJuO1vu6j1k9l7ZBdHLiY"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/O-KH7Ii508cwfw4Xm3wD5deJuO1vu6j1k9l7ZBdHLiY/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">招生作战台 · 线索·预约·话术库</strong>
+                <span class="showcase-desc">培训机构招生一站式工作台：线索登记与跟进看板、试听预约排期、招生话术库，支持手机与电脑自适应。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_WSZT09E4KZ"
+              href="/p/bTxS19VPdEii0lT3pZjH6UXn5UXo5UGW3vbVY1jWxaw"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb mono tone-1" aria-hidden="true">造</span>
+              <span class="showcase-body">
+                <strong class="showcase-name">SST-MOM · 制造运营工作台</strong>
+                <span class="showcase-desc">以工单为主线，串联质量检验、出厂试验、物料齐套、库存与设备点检的制造运营工作台。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_GYQTQMMP3M"
+              href="/p/x13o-T2cX_adGICAOhYzrpWOr9PLpd6G0HEELhE0Uls"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb mono tone-2" aria-hidden="true">产</span>
+              <span class="showcase-body">
+                <strong class="showcase-name">MES · 生产工单执行看板</strong>
+                <span class="showcase-desc">固态变压器生产工单的工序进度、交期与异常跟踪，按工单查看执行状态与交期风险。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_1K28F2EQWE"
+              href="/p/eV_kqj5IsInSghgjojA827UOokxyvzARYn75PDw3yW8"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb mono tone-3" aria-hidden="true">质</span>
+              <span class="showcase-body">
+                <strong class="showcase-name">QMS · 质量检验与追溯</strong>
+                <span class="showcase-desc">来料 / 过程 / 出厂检验记录、缺陷与不合格品闭环处置，支持筛选与统计。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_93XS43GHQG"
+              href="/p/CW39tdu28TZsBC1BUxYPERyx5fW1I4aQCuhcGjaei6Y"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb mono tone-4" aria-hidden="true">设</span>
+              <span class="showcase-body">
+                <strong class="showcase-name">TPM · 设备点检与维保</strong>
+                <span class="showcase-desc">生产与试验设备台账、点检周期、异常与维修状态跟踪。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_3WN4NHRJGP"
+              href="/p/KD96h08O5rLMoTeA1gvVO5e_XvP6of06fTMNSQYYzBY"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb mono tone-1" aria-hidden="true">料</span>
+              <span class="showcase-body">
+                <strong class="showcase-name">WMS · 物料库存与齐套</strong>
+                <span class="showcase-desc">关键物料库存、安全库存、待齐套需求与缺料预警。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_232HPKBAK2"
+              href="/p/EWFIEhq_qe5t1iqFpAlMvNERTUf3d_9SNuusYB4NElk"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb mono tone-2" aria-hidden="true">试</span>
+              <span class="showcase-body">
+                <strong class="showcase-name">LAB · 出厂试验数据管理</strong>
+                <span class="showcase-desc">固态变压器出厂试验的耐压、局放、效率、温升数据与结论记录。</span>
               </span>
             </a>
             </div>
@@ -3154,7 +3429,7 @@
           <div class="showcase-group" data-showcase-category="devops">
             <div class="showcase-group-head reveal">
               <h3>研发与运维</h3>
-              <p>软件制品、漏洞报告、主机巡检与开发辅助工具。</p>
+              <p>软件制品、漏洞报告、安全评估、主机巡检与开发辅助工具。</p>
             </div>
             <div class="showcase-grid">
             <a
@@ -3187,6 +3462,19 @@
             </a>
             <a
               class="showcase-card reveal"
+              data-app-id="app_YWSWH0QX59"
+              href="/p/XCP8DvDu59B2ncP6svCW0aKPDBmkb1yxVaGgqMDodgM"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb mono tone-2" aria-hidden="true">屏</span>
+              <span class="showcase-body">
+                <strong class="showcase-name">屏幕分辨率测试台</strong>
+                <span class="showcase-desc">实时检测物理像素、视口尺寸、像素比、设备与触控信息，并可一键保存检测记录到台账。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
               data-app-id="app_HJSWT7BKTF"
               href="/p/Jafva7Fx0PP2SZg_FsjxbBX4Ag3JMOO2hW9bXRLPnNs"
               target="_blank"
@@ -3209,6 +3497,201 @@
               <span class="showcase-body">
                 <strong class="showcase-name">软件制品漏洞报告</strong>
                 <span class="showcase-desc">制品漏洞早报发布台：每日早报正文、漏洞等级分布、受影响制品与组件明细，数据由「制品库 · SBOM 台账」自动同步</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_K3H590G37P"
+              href="/p/xud_25-0MRboEHVFs_c-leg7fzLNipAlAz4ryWY4wX8"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/xud_25-0MRboEHVFs_c-leg7fzLNipAlAz4ryWY4wX8/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">入网安全评估</strong>
+                <span class="showcase-desc">新系统 / 新设备入网前的安全评估与准入审核：检查项、准入结论与评估流程。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_9HK4D27S51"
+              href="/p/3Sx7UrH_7QQx24T4brcvoxWate67SWkG7Scj3IHaSfk"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/3Sx7UrH_7QQx24T4brcvoxWate67SWkG7Scj3IHaSfk/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">风险暴露面排查</strong>
+                <span class="showcase-desc">资产发现与暴露面测绘：资产拓扑、排查能力与流程，识别对外暴露的高风险资产。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_KQ9A8SQ1HP"
+              href="/p/ArqdZRNXQfWO1AxDVMLkWYWgBtAq62Fms19okYS2G5s"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/ArqdZRNXQfWO1AxDVMLkWYWgBtAq62Fms19okYS2G5s/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">代码审计+SCA</strong>
+                <span class="showcase-desc">白盒代码审计与软件成分分析结合：两个引擎、一份报告，检出源码缺陷与开源组件风险。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_YPDVAQTXAV"
+              href="/p/d7-pmiJq8eOLeTP5UV1lrTh4iPs_dkEHT4qHoda2Jyc"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/d7-pmiJq8eOLeTP5UV1lrTh4iPs_dkEHT4qHoda2Jyc/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">Git 代码仓库增量检测</strong>
+                <span class="showcase-desc">Git 增量检测团队周报：新增与修复趋势、团队周报、未关闭问题分布与明细。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_XM2PDGMDHW"
+              href="/p/Og9Uw3yicrRsInjGyZWZ2ZzQDedBSJQyIdGFfuM8Txg"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/Og9Uw3yicrRsInjGyZWZ2ZzQDedBSJQyIdGFfuM8Txg/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">无源码审计</strong>
+                <span class="showcase-desc">无源码场景下的黑盒 / 二进制安全审计：两条通道、报告交付物与流程。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_K3X0K0S9N0"
+              href="/p/7rllNXvxe6GJHHagQq040A7NChoc6LPtegxwaR3UoFs"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/7rllNXvxe6GJHHagQq040A7NChoc6LPtegxwaR3UoFs/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">逻辑漏洞检测</strong>
+                <span class="showcase-desc">识别越权、支付篡改、并发条件竞争等业务逻辑类漏洞：业务链路、四类检查维度与扫描器区别。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_3QNWPPC5J7"
+              href="/p/7N39sh-T_Z_GypJTlWW947iYdBBa_ydVTlb-8xdQg3o"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/7N39sh-T_Z_GypJTlWW947iYdBBa_ydVTlb-8xdQg3o/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">动态验证</strong>
+                <span class="showcase-desc">对上线资产进行动态验证：验证漏洞是否真实可利用，含验证流水线与原因说明。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_3W8VGV9Y87"
+              href="/p/Knf639a-BZ9jPsHutPIfs2iei2PsBIsTLa4162KIsuE"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/Knf639a-BZ9jPsHutPIfs2iei2PsBIsTLa4162KIsuE/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">SCA+动态验证</strong>
+                <span class="showcase-desc">开源组件成分分析与动态验证联动：逐层收敛，确认组件漏洞可利用性。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_9M39ESW74D"
+              href="/p/BnnfWC1Pk2ut2ldRnnE2mM_KW_q-X8FwpreZrze09I0"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/BnnfWC1Pk2ut2ldRnnE2mM_KW_q-X8FwpreZrze09I0/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">基线核查</strong>
+                <span class="showcase-desc">主机 / 中间件 / 数据库 / 容器安全基线核查：合规率趋势、按类别与资产统计、不符合项明细。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_6YN9X5QNAS"
+              href="/p/EBIUp-mD8EHH7H2u-xY6FGqlDHsps9C92eYOUfzfoEM"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/EBIUp-mD8EHH7H2u-xY6FGqlDHsps9C92eYOUfzfoEM/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">基线核查 TV 大屏</strong>
+                <span class="showcase-desc">基线核查 · 合规报表 TV 版：多页大屏报表，支持遥控器 / 方向键翻页（演示数据）。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_331KFCZREG"
+              href="/p/g8hRZnSrrqAfW7RWJ-W3mLnAKyhGSErwLaq5HTuy_Jg"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/g8hRZnSrrqAfW7RWJ-W3mLnAKyhGSErwLaq5HTuy_Jg/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">基线核查 TV 触屏版</strong>
+                <span class="showcase-desc">纸墨风格的基线核查 TV 大屏：触摸翻页、章节导航、大按钮（演示数据）。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_JGGAJMZNG3"
+              href="/p/k4jzdSxM7BS93uZshnmpIPja0GBuewavnATP_zb53rA"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/k4jzdSxM7BS93uZshnmpIPja0GBuewavnATP_zb53rA/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">有效性验证</strong>
+                <span class="showcase-desc">对已修复漏洞开展复核：修复前后对比、复核四件事与复核流程，验证修复真实有效。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_G2A0RZT4WT"
+              href="/p/ztfsHQlPeJPR0J9p6AAOy8GFJBoXTl0r0uhPIgRJYxs"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/ztfsHQlPeJPR0J9p6AAOy8GFJBoXTl0r0uhPIgRJYxs/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">知识库自动迭代</strong>
+                <span class="showcase-desc">漏洞知识库自动更新与迭代：沉淀检测规则、POC 与案例，含迭代闭环与记录。</span>
               </span>
             </a>
             </div>
@@ -3431,16 +3914,31 @@
             <a
               class="showcase-card reveal"
               data-app-id="app_69QYSXVXCP"
-              href="/p/ysMvGBTe0Qsfgl3L4ctmP9_z8Go8Uy_Ypkt0QlHnt-A"
+              href="/p/hyJOITHbEUnwxJjX5PtLQ5AhzV-WgkpLzsyV38RDmPE"
               target="_blank"
               rel="noopener noreferrer"
             >
               <span class="showcase-thumb" aria-hidden="true">
-                <img src="/api/public/apps/ysMvGBTe0Qsfgl3L4ctmP9_z8Go8Uy_Ypkt0QlHnt-A/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+                <img src="/api/public/apps/hyJOITHbEUnwxJjX5PtLQ5AhzV-WgkpLzsyV38RDmPE/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
               </span>
               <span class="showcase-body">
                 <strong class="showcase-name">我的书斋</strong>
                 <span class="showcase-desc">我的书斋：书架、摘录、知识卡片与回收站。支持在读进度、评分、标签，书籍详情聚合摘录与笔记。</span>
+              </span>
+            </a>
+            <a
+              class="showcase-card reveal"
+              data-app-id="app_SF5NDMWCVH"
+              href="/p/At9pmA1aWPXd1gZRHK11lWl8dcgktPSoKxIo5EDy_Lc"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span class="showcase-thumb" aria-hidden="true">
+                <img src="/api/public/apps/At9pmA1aWPXd1gZRHK11lWl8dcgktPSoKxIo5EDy_Lc/assets/icon.png" alt="" width="52" height="52" loading="lazy" decoding="async" />
+              </span>
+              <span class="showcase-body">
+                <strong class="showcase-name">我的书斋 TV 触屏版</strong>
+                <span class="showcase-desc">我的书斋的触摸屏 TV 版：纸墨风格大屏书架，手指翻页、点书看详情、可筛选与阅读笔记（沿用书斋数据）。</span>
               </span>
             </a>
             <a
@@ -3546,7 +4044,7 @@
                   <path d="M10 14a5 5 0 007 0l3-3a5 5 0 00-7-7l-1.5 1.5" />
                   <path d="M14 10a5 5 0 00-7 0l-3 3a5 5 0 007 7l1.5-1.5" /></svg
               ></span>
-              <h3>连接器与 MCP 网关</h3><p>内置 31 个 OAuth / MCP 连接器，凭证不写入 Agent 工作区；外部 Agent 也可反向调用你的专家。</p>
+              <h3>连接器与 MCP 网关</h3><p>内置 31 个 OAuth / MCP 连接器，凭证不写入 Agent 工作区；外部 Agent 可反向调用你的专家，外部 AI 客户端也可通过 OAuth 2.1 接入 MiniApp MCP 网关。</p>
             </div>
             <div class="cell">
               <span class="ic"
@@ -3852,7 +4350,7 @@
           <div class="sec-head reveal">
             <div class="eyebrow">Architecture</div>
             <h2>一个 Python 进程，承载完整工作台</h2>
-            <p>调用 <code>OctopServer.start()</code> 后，运行时按依赖顺序启动；状态存储在 SQLite 或 PostgreSQL 中，重启后即可恢复。MiniApp 宿主、模型、MCP 与外部服务均由宿主代理，页面本身不持有凭证。</p>
+            <p>调用 <code>OctopServer.start()</code> 后，运行时按依赖顺序启动；状态存储在 SQLite 或 PostgreSQL 中，重启后即可恢复。MiniApp 宿主、模型、MCP 与外部服务均由宿主代理，页面本身不持有凭证；外部 AI 客户端通过内置 OAuth 2.1 授权服务器与 MCP 网关接入 MiniApp。</p>
           </div>
           <div class="arch reveal">
             <div class="arch-row two">
@@ -3867,6 +4365,7 @@
                   <span class="chip">IM 通道</span
                   ><span class="chip">HTTP / SSE / WebSocket</span>
                   <span class="chip">Webhooks</span>
+                  <span class="chip">外部 MCP 客户端</span>
                 </div>
               </div>
               <div class="arch-node face">
@@ -3879,6 +4378,7 @@
                   ><span class="chip">看板格子</span>
                   <span class="chip">对话侧栏 / IM 卡片</span
                   ><span class="chip">只读公开链接</span>
+                  <span class="chip">一次性免密链接</span>
                   <span class="chip">小组件</span>
                 </div>
               </div>
@@ -3886,25 +4386,46 @@
 
             <div class="arch-link two"><i></i><i></i></div>
 
-            <div class="arch-row one">
-              <div class="arch-node center">
+            <div class="arch-row two">
+              <div class="arch-node">
                 <div class="arch-head">
                   <span class="n">03</span><span class="t">服务层</span>
                 </div>
-                <div class="arch-role">HTTP 路由、鉴权与会话管理</div>
+                <div class="arch-role">HTTP 路由、鉴权、会话与 API 文档</div>
                 <div class="arch-chips">
                   <span class="chip">FastAPI + WebSocket</span
                   ><span class="chip">OctopServer</span>
+                  <span class="chip">JWT / scope 边界</span
+                  ><span class="chip">免密链接与 Portal 会话</span>
+                </div>
+              </div>
+              <div class="arch-node face">
+                <div class="arch-head">
+                  <span class="n">04</span
+                  ><span class="t">授权与 MCP 网关</span>
+                </div>
+                <div class="arch-role">
+                  面向外部 AI 客户端的 OAuth 2.1 授权与工具网关
+                </div>
+                <div class="arch-chips">
+                  <span class="chip">OAuth 2.1 授权服务器</span
+                  ><span class="chip">DCR / PKCE S256</span>
+                  <span class="chip">令牌轮换与撤销</span
+                  ><span class="chip">/api/mcp/miniapps</span>
+                  <span class="chip">18 个 miniapp_* 工具</span
+                  ><span class="chip">miniapp.read / write</span>
                 </div>
               </div>
             </div>
 
-            <div class="arch-link one"><i class="hot"></i></div>
+            <div class="arch-link two">
+              <i class="hot"></i><i class="hot"></i>
+            </div>
 
             <div class="arch-row one">
               <div class="arch-node core">
                 <div class="arch-head">
-                  <span class="n">04</span><span class="t">运行时</span
+                  <span class="n">05</span><span class="t">运行时</span
                   ><span class="arch-badge">核心</span>
                 </div>
                 <div class="arch-role">Agent 生命周期、消息分发、调度与宿主桥接</div>
@@ -3915,6 +4436,7 @@
                   ><span class="chip">Teams / Autopilot</span>
                   <span class="chip">MiniApp 宿主</span
                   ><span class="chip">桥接代理</span>
+                  <span class="chip">工作区 / 实体中心</span>
                 </div>
               </div>
             </div>
@@ -3926,7 +4448,7 @@
             <div class="arch-row three">
               <div class="arch-node">
                 <div class="arch-head">
-                  <span class="n">05</span><span class="t">能力层</span>
+                  <span class="n">06</span><span class="t">能力层</span>
                 </div>
                 <div class="arch-role">模型、工具、记忆与知识</div>
                 <div class="arch-chips">
@@ -3940,7 +4462,7 @@
               </div>
               <div class="arch-node">
                 <div class="arch-head">
-                  <span class="n">06</span><span class="t">工作区</span>
+                  <span class="n">07</span><span class="t">工作区</span>
                 </div>
                 <div class="arch-role">Agent 的文件与执行环境</div>
                 <div class="arch-chips">
@@ -3948,22 +4470,27 @@
                   ><span class="chip">Docker 沙箱</span>
                   <span class="chip">COS / S3</span
                   ><span class="chip">每 Agent 独立</span>
+                  <span class="chip">协作空间共享文件</span>
                 </div>
               </div>
               <div class="arch-node">
                 <div class="arch-head">
-                  <span class="n">07</span><span class="t">控制面</span>
+                  <span class="n">08</span><span class="t">控制面</span>
                 </div>
-                <div class="arch-role">配置、会话与状态持久化</div>
+                <div class="arch-role">配置、会话、凭证与状态持久化</div>
                 <div class="arch-chips">
                   <span class="chip">SQLite（默认，WAL）</span
                   ><span class="chip">PostgreSQL（可选）</span>
                   <span class="chip">SharedServices / RepoBundle</span>
+                  <span class="chip">OAuth / Portal 凭证</span>
+                  <span class="chip">审计与备份</span>
                 </div>
               </div>
             </div>
 
-            <p class="arch-caption">自上而下依次为表面层（01–02）、引擎层（03–04）与基础层（05–07）；箭头表示调用方向。</p>
+            <p class="arch-caption">
+              自上而下依次为表面层（01–02）、引擎层（03–05）与基础层（06–08）；箭头表示调用方向。外部 AI 客户端经 OAuth 2.1 授权后，通过 MiniApp MCP 网关调用 18 个 <code>miniapp_*</code> 工具。
+            </p>
           </div>
         </div>
       </section>
@@ -3986,7 +4513,7 @@
               <h3>审批与护栏</h3><p>提供工具级人工确认（HITL）、Shell 命令守卫规则，以及出站与只读接口的 PII 脱敏。</p>
             </div>
             <div class="sec-item">
-              <h3>MiniApp 页面不持有凭证</h3><p>页面在沙箱 iframe 中运行，不持有 JWT，外部 I/O 由宿主按能力清单代理；公开链接为只读快照，可随时撤销。</p>
+              <h3>MiniApp 页面不持有凭证</h3><p>页面在沙箱 iframe 中运行，不持有 JWT，外部 I/O 由宿主按能力清单代理；公开链接为只读快照，可随时撤销；外部 MCP 连接使用独立的 OAuth 2.1 令牌与读写 scope，可在账号设置或后台撤销。</p>
             </div>
             <div class="sec-item">
               <h3>可选隔离执行</h3><p>可为单个 Agent 启用 Docker 沙箱后端；默认的单用户部署面向可信机器优化。</p>
