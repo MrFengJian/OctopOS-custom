@@ -93,6 +93,8 @@ def test_apps_scope_allows_readonly_miniapps_and_bootstrap() -> None:
     _check_apps_scope(payload, method="GET", path=f"/api/apps/{app_id}/preview")
     _check_apps_scope(payload, method="GET", path=f"/api/apps/{app_id}/rows")
     _check_apps_scope(payload, method="GET", path=f"/api/apps/{app_id}/aggregate")
+    _check_apps_scope(payload, method="POST", path=f"/api/apps/{app_id}/rows/query")
+    _check_apps_scope(payload, method="POST", path=f"/api/apps/{app_id}/aggregate/query")
     _check_apps_scope(payload, method="GET", path=f"/api/apps/{app_id}/assets/icon.png")
     _check_apps_scope(payload, method="GET", path=f"/api/apps/{app_id}/data-version")
     _check_apps_scope(payload, method="GET", path=f"/api/apps/{app_id}/events")
@@ -102,6 +104,7 @@ def test_apps_scope_allows_readonly_miniapps_and_bootstrap() -> None:
 
     for method, path in (
         ("POST", f"/api/apps/{app_id}/rows"),
+        ("POST", f"/api/apps/{app_id}/rows/batch"),
         ("PATCH", f"/api/apps/{app_id}/rows/row_1"),
         ("DELETE", f"/api/apps/{app_id}/rows/row_1"),
         ("POST", f"/api/apps/{app_id}/generate"),

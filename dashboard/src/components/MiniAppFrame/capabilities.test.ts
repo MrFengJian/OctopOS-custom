@@ -62,9 +62,11 @@ describe("MiniApp capabilities", () => {
   it("gates the row write methods behind data.write", () => {
     expect(isMethodAllowed("update", [CAP.DATA_WRITE])).toBe(true);
     expect(isMethodAllowed("updateMany", [CAP.DATA_WRITE])).toBe(true);
+    expect(isMethodAllowed("batch", [CAP.DATA_WRITE])).toBe(true);
     expect(isMethodAllowed("remove", [CAP.DATA_WRITE])).toBe(true);
     expect(isMethodAllowed("update", [CAP.DATA_READ])).toBe(false);
     expect(isMethodAllowed("updateMany", [CAP.DATA_READ])).toBe(false);
+    expect(isMethodAllowed("batch", [CAP.DATA_READ])).toBe(false);
     expect(isMethodAllowed("remove", [CAP.DATA_READ])).toBe(false);
   });
 

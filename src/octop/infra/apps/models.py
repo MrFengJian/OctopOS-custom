@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from octop.infra.apps.numbers import normalize_decimal
 from octop.infra.apps.pii import detect_header_pii
 from octop.infra.apps.pii import redact_text as redact_pii_text
 from octop.infra.errors import ErrorCode, OctopError
@@ -52,6 +53,7 @@ COLUMN_TYPES = frozenset(
         "text",
         "integer",
         "number",
+        "decimal",
         "boolean",
         "date",
         "datetime",
@@ -161,6 +163,10 @@ class Column:
     """Target table key for a ``reference`` column."""
     ref_label: str | None = None
     """Target column used as the display label; falls back to a text column."""
+    scale: int | None = None
+    """Fractional digit limit for ``decimal`` columns (None = unbounded)."""
+    default: str | None = None
+    """Optional normalized default value for writes that omit the column."""
 
     def to_dict(self) -> dict[str, object]:
         data: dict[str, object] = {
@@ -169,6 +175,10 @@ class Column:
             "type": self.type,
             "required": self.required,
         }
+        if self.scale is not None:
+            data["scale"] = self.scale
+        if self.default is not None:
+            data["default"] = self.default
         if self.values:
             data["values"] = list(self.values)
         if self.pii:
@@ -223,6 +233,8 @@ def _parse_column(raw: object, *, index: int) -> Column:
         "ref_table",
         "ref_label",
         "entity_type",
+        "scale",
+        "default",
     }
     if unknown:
         raise _invalid(
@@ -346,6 +358,68 @@ def _parse_column(raw: object, *, index: int) -> Column:
         # Sensitive column names are classified even when the creator forgot
         # to pass ``pii``; explicit metadata remains authoritative.
         pii = detect_header_pii(name) or detect_header_pii(label)
+    scale: int | None = None
+    raw_scale = raw.get("scale")
+    if raw_scale is not None:
+        if col_type != "decimal":
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} only accepts scale for decimal columns",
+            )
+        if isinstance(raw_scale, bool) or not isinstance(raw_scale, int):
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} scale must be an integer",
+            )
+        if raw_scale < 0 or raw_scale > 18:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} scale must be between 0 and 18",
+            )
+        scale = raw_scale
+    default: str | None = None
+    raw_default = raw.get("default")
+    if raw_default is not None:
+        if not isinstance(raw_default, str) or not raw_default.strip():
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} default must be a non-empty string",
+            )
+        if col_type in {"reference", "entity_ref"}:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} ({col_type}) cannot have a default value",
+            )
+        if pii:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"sensitive column {name!r} cannot have a default value",
+            )
+        probe = Column(
+            name=name,
+            label=label,
+            type=col_type,
+            required=False,
+            values=values,
+            pii=None,
+            ref_table=ref_table,
+            ref_label=ref_label,
+            entity_type=entity_type,
+            scale=scale,
+        )
+        try:
+            normalized_default = _normalize_value(probe, raw_default)
+        except OctopError as exc:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} has an invalid default: {exc.message}",
+            ) from None
+        if not normalized_default:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                f"column {name!r} default must not be empty",
+            )
+        default = normalized_default
     return Column(
         name=name,
         label=label,
@@ -356,6 +430,8 @@ def _parse_column(raw: object, *, index: int) -> Column:
         ref_table=ref_table,
         ref_label=ref_label,
         entity_type=entity_type,
+        scale=scale,
+        default=default,
     )
 
 
@@ -468,6 +544,15 @@ def _normalize_value(col: Column, raw: object) -> str:
                 f"column {col.name!r} expects a finite number",
             )
         return repr(number)
+    if col.type == "decimal":
+        try:
+            return normalize_decimal(text, col.scale, max_len=MAX_CELL_LEN)
+        except ValueError as exc:
+            raise _invalid(
+                ErrorCode.APP_ROW_INVALID,
+                f"column {col.name!r} expects a decimal, got {text!r}: {exc}",
+                column=col.name,
+            ) from None
     if col.type == "boolean":
         lowered = text.lower()
         if lowered in _TRUE_VALUES:
@@ -521,7 +606,12 @@ def validate_row(schema: Schema, raw: Mapping[str, object]) -> dict[str, str]:
         )
     row: dict[str, str] = {}
     for col in schema.columns:
-        value = _normalize_value(col, raw.get(col.name))
+        if col.name not in raw or raw.get(col.name) is None:
+            value = (
+                col.default if col.default is not None else _normalize_value(col, raw.get(col.name))
+            )
+        else:
+            value = _normalize_value(col, raw.get(col.name))
         if col.required and not value:
             raise _invalid(
                 ErrorCode.APP_ROW_INVALID,

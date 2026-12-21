@@ -66,6 +66,9 @@ def test_sensitive_tools_require_hitl() -> None:
     }.isdisjoint(APP_HITL_TOOL_NAMES)
     assert APP_TOOL_RISKS["app_set_capabilities"] == RISK_SENSITIVE
     assert "app_update_row" not in APP_HITL_TOOL_NAMES
+    assert {"app_batch_rows", "app_delete_table"} <= APP_HITL_TOOL_NAMES
+    assert APP_TOOL_RISKS["app_batch_rows"] == RISK_SENSITIVE
+    assert APP_TOOL_RISKS["app_delete_table"] == RISK_SENSITIVE
 
 
 def test_read_only_limit_keeps_only_read_tools() -> None:

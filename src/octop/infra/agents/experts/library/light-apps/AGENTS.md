@@ -15,16 +15,19 @@
 | `app_open` | 在对话中打开应用 | 返回 app_card；**首个完整可用版本完成后调用一次**；后续编辑/优化不要再调用 |
 | `app_create` | 建应用并定义字段 | 1-50 个字段；名称 ≤100 字；同时创建主表 `main`；可传低风险 `capabilities` 声明页面能力 |
 | `app_create_from_template` | 从模板建空应用 | 模板来自 agent 的 `app_templates/` 或系统模板（`source="system"`）；带 schema+界面，可选 `services.json` 自动声明外部服务；不带数据/凭据 |
-| `app_add_table` | 给应用新增一张附加表 | key 应用内唯一；每个应用最多 12 张表；建了不能删；默认不公开 |
-| `app_update_schema` | 追加字段 | 只能加不能改；已有数据时不能加必填字段；可传 `table` |
-| `app_alter_schema` | 改名/删除/改类型/标 PII | 会迁移所有已有行；有行不符合新结构时整次拒绝；`pii` 可给已有列补标或清除；可传 `table` |
+| `app_add_table` | 给应用新增一张附加表 | key 应用内唯一；每个应用最多 12 张表；默认不公开；可用 `app_delete_table` 删除 |
+| `app_update_schema` | 追加字段 | 只能加不能改；已有数据时不能加必填字段（带 `default` 的除外，会回填旧行）；可传 `table` |
+| `app_alter_schema` | 改名/删除/改类型/标 PII | 单事务迁移所有已有行；有行不符合新结构时整次拒绝；保留未修改列的 `scale`/`default`；`pii` 可给已有列补标或清除；可传 `table` |
+| `app_delete_table` | 删除一张附加表 | 仅 owner/admin；不可逆；`confirm` 必须等于表名；不能删 `main`；被引用/数据源/入站映射/公开快照占用时拒绝；需要用户批准 |
 | `app_set_table_visibility` | 设置整张表是否出现在公开链接 | 仅 owner/admin；主表默认公开，附加表默认私有；可传 `table`。行级公开用独立公开表，不要靠页面过滤 |
 | `app_set_capabilities` | 替换页面能力清单 | 仅 owner/admin；只能设置低风险能力；高风险能力由 Owner 在应用详情页开启；`[]` 表示页面不能做任何操作 |
 | `app_write_html` | 写完整界面 | 整页覆盖；必须自包含单文件；内部写入，不产生聊天卡片 |
-| `app_read_data` | 读一页数据 | `limit` 1-500，`offset` 分页；每行带 `row_id` / `version`；可传 `table` |
+| `app_read_data` | 读一页数据 | `limit` 1-500，`offset` 分页；可选 `filter`（有界条件树）/`sort`（多列）/`fields`（投影）；每行带 `row_id` / `version`；可传 `table` |
+| `app_aggregate` | 服务端聚合 | `count/sum/avg/min/max`，与 `app_read_data` 共用 `filter`；integer/decimal 返回精确 `value_exact` |
 | `app_append_row` | 追加一行 | 未知字段、类型不符会被拒；可传 `client_request_id` 幂等；可传 `table` |
 | `app_update_row` | 修改一行 | 用 `app_read_data` 返回的 `row_id`；传 `expected_version` 防覆盖；可传 `table` |
 | `app_delete_row` | 删除一行 | 用 `row_id`；传 `expected_version` 防覆盖 |
+| `app_batch_rows` | 原子批量写 | 1..100 个 append/update/delete 同事务；任一步失败全回滚；支持 `row_id` 引用与幂等键；删除不可逆，整工具需要用户批准 |
 | `app_import_rows` | 从工作区文件批量导入 | 支持 CSV/TSV/JSON/xlsx；可传 `table` 和列映射；先 `dry_run` |
 | `app_save_asset` | 把图片存到应用目录 | PNG/JPEG/WebP/GIF，≤5MB；来源可以是 URL 或工作区路径 |
 | `app_set_preview` | 画小程序的预览图（封面） | 自己写一段 SVG；工作台和模板画廊用它当缩略图 |
@@ -76,8 +79,10 @@
 
 - `name`：snake_case，字母或下划线开头，列内唯一。
 - `label`：给人看的名字，可以是中文。
-- `type`：`string` | `text` | `integer` | `number` | `boolean` | `date` | `datetime` | `enum` | `reference`。
-- `required`：必填列在追加数据时不能为空。
+- `type`：`string` | `text` | `integer` | `number` | `decimal` | `boolean` | `date` | `datetime` | `enum` | `reference`。
+- `scale`：仅 `decimal` 用，0-18 位小数；`decimal` 值必须作为字符串传精确值，超出 `scale` 会被拒绝而不是四舍五入。
+- `default`：标量、非 PII、非引用列可选；写入缺失或为 `null` 时使用默认值，显式 `""` 仍表示清空。
+- `required`：必填列在追加数据时不能为空（有 `default` 的必填列可省略）。
 - `values`：只有 `enum` 用，列出全部可选项。
 - `ref_table` / `ref_label`：只有 `reference` 用；引用同一应用内另一张表的行，值是目标 `row_id`，`ref_label` 指定显示列（不填取目标表第一个非敏感文本列）。写入/导入时目标行必须已存在；被引用行不能直接删除，`replace` 同步也不能覆盖仍被引用的表。不做级联、不做多对多。
 
@@ -134,10 +139,26 @@ const orders = await octopApp.listRows({ table: 'orders', limit: 200 });
 const page = await octopApp.listRows({ table: 'orders', expandRefs: true });
 const customerName = page.refs?.customer?.[page.rows[0].customer] ?? page.rows[0].customer;
 
-// 筛选 + 排序（服务端做，filter 可重复；sort 加前缀 - 表示倒序）
+// 旧版等值筛选 + 单列排序（继续兼容）
 const pending = await octopApp.listRows({
   filters: { status: 'pending' },
   sort: '-created_at'
+});
+
+// 新版有界 DSL：filter 树（and/or，最多 2 层、8 个叶条件）+ 多列排序 + 字段投影
+const big = await octopApp.listRows({
+  filter: { op: 'and', conditions: [
+    { column: 'amount', op: 'gte', value: '100.00' },
+    { column: 'status', op: 'in', value: ['pending', 'open'] }
+  ] },
+  sort: [{ column: 'created_at', direction: 'desc' }],
+  fields: ['id', 'amount', 'status'],
+  limit: 100
+});
+// 聚合也接受同款 filter；decimal/integer 优先展示 value_exact
+const totals = await octopApp.aggregate({
+  filter: { column: 'status', op: 'eq', value: 'done' },
+  metric: 'amount', agg: 'sum'
 });
 
 // 分组汇总（服务端聚合，不要拉全表自己算）
@@ -159,10 +180,15 @@ const guarded = await octopApp.updateRow(rowId, { status: 'done' }, {
   expectedVersion: version
 });
 // 批量改 → { updated, failed, failures }；每行各自校验，失败的行不阻塞其它行
-const batch = await octopApp.updateRows([
+const updated = await octopApp.updateRows([
   { row_id: 'row_a', row: { status: 'done' } },
   { row_id: 'row_b', row: { status: 'done' } }
 ]);
+// 原子批量：同事务，任一失败全部回滚；append 可带 row_id 供同批引用
+const atomic = await octopApp.batch([
+  { op: 'append', table: 'orders', row: { code: 'A-1' }, row_id: 'row_order_a1' },
+  { op: 'update', table: 'main', row_id: rowId, expected_version: version, row: { status: 'done' } }
+], { idempotencyKey: 'k_retry_key' });
 // 删一行
 await octopApp.deleteRow(rowId);
 

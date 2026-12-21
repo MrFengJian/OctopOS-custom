@@ -9,7 +9,7 @@ import pytest
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.agents import AgentRepo
-from octop.infra.db.repos.apps import LightAppRepo
+from octop.infra.db.repos.apps import LightAppRepo, SchemaConflictError
 from octop.infra.db.repos.users import UserRepo
 from octop.infra.utils.ulid import new_ulid
 
@@ -38,8 +38,13 @@ def test_light_app_tables_exist(db: SqlitePool) -> None:
         }
         version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(light_apps)")}
-    assert {"light_apps", "light_app_collaborators", "light_app_row_history"} <= names
-    assert version == 62
+    assert {
+        "light_apps",
+        "light_app_collaborators",
+        "light_app_row_history",
+        "light_app_batch_operations",
+    } <= names
+    assert version == 63
     assert {"app_id", "agent_id", "owner_user_id", "row_count"} <= columns
 
 
@@ -262,3 +267,35 @@ def test_source_delete_cascades_with_app(db: SqlitePool, ids: dict[str, object])
     )
     repo.delete(app.app_id)
     assert repo.list_sources(app.app_id) == []
+
+
+def test_row_writes_verify_expected_schema_version(db: SqlitePool, ids: dict[str, object]) -> None:
+    repo = LightAppRepo(db)
+    app = repo.create(
+        agent_id=str(ids["agent_id"]),
+        owner_user_id=int(ids["alice"]),
+        name="Tracker",
+        storage_version=2,
+    )
+    repo.create_table(app.app_id, "main", public_visible=True)
+    repo.set_table_schema(app.app_id, "main", '{"version": 5, "columns": []}', 5)
+
+    with pytest.raises(SchemaConflictError):
+        repo.append_data_row(
+            app.app_id,
+            "main",
+            {"title": "A"},
+            expected_schema_version=4,
+        )
+    assert repo.count_data_rows(app.app_id, "main") == 0
+
+    _, stored = repo.append_data_row(
+        app.app_id,
+        "main",
+        {"title": "A"},
+        expected_schema_version=5,
+    )
+    assert stored.values == {"title": "A"}
+
+    with db.transaction() as conn, pytest.raises(SchemaConflictError):
+        repo.acquire_tables_for_write_conn(conn, app.app_id, {"main": 4})

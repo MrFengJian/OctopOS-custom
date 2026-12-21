@@ -16,6 +16,8 @@
 >
 > **多用户共享工作区（共享文件树/记忆）、数据基座与本体规则的设计稿见 [多用户共享工作区 · MiniApp · 数据基座/本体规则](./shared-workspace-data-foundation-design.md)，落地计划见 [实施落地计划](./shared-workspace-implementation-plan.md)。**
 >
+> **DataStore 能力增强（精确数值、查询 DSL、原子批写、DDL 收口）设计见 [MiniApp DataStore 能力增强设计](./miniapp-datastore-enhancement-design.md)，落地计划见 [实施落地计划](./miniapp-datastore-enhancement-implementation-plan.md)。已实现（2026-12-21，schema v63）。**
+>
 > **P1a/P1b/P2 已落地（2026-11-23）**：`light_app_tasks`（050）、Tier 1 `summarize_row`、Tier 2 `table_digest`（只读 `query_rows`/`aggregate` 工具循环）、`pre_review`（图文初审 + 固定列写回）与「内容审核台」系统模板、任务 API/SDK、`usage_log.app_id/task_id`（051）、每应用每日 token 上限、应用详情「AI 任务」页签、行操作「AI 任务」创建入口、4 个 Agent 任务工具（`app_run_task` / `app_get_task` / `app_list_tasks` / `app_cancel_task`）与 `GET /apps/{id}/task-types`、页面图片上传（`asset.write` + `octopApp.upload`）、行查询下推（SQLite `json_extract` / PG `jsonb->>`，2 万行约 47ms）、AI 任务完成/失败通知（`notifications` kind=`app_task`，点击进入应用任务页）。后续优先级见计划 §14.1：预算预扣/结算优先，任务 HITL 改为接入外部副作用时触发。
 >
 > **外部写服务与扩展（V1-B / 2026-11-23，schema v52）**：`light_app_services` 增加 `mode` / `base_url` / `extension_id` / `secret_ref` / `read_tools_json` / `write_tools_json` / 超时与请求响应上限 / 确认声明 / `allow_private_network`；新增 `light_app_service_operations` 薄幂等账本；新增 `external.write` 能力位、`provider=extension` 与 `POST /api/apps/{id}/services/{name}/invoke`、`GET /api/apps/{id}/services/{name}/operations/{op_id}`；幂等键按 `(service, tool, actor)` 作用域，同 key 不同参数返回 409；高风险工具两阶段确认；服务 token 加密存储且不回传页面。配套落地动态 CSP（`media_paths`）、50MB 分片上传、媒体 Range/206/HEAD 代理 + 30 分钟短时 token、admin-only `allow_private_network`，以及 `video-workbench` 系统模板。详见 §2.13 与 [视频审片工作台实施计划](./video-workbench-implementation-plan.md)。

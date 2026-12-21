@@ -73,6 +73,7 @@ const TYPE_OPTIONS = [
   { value: "text", labelKey: "apps.create.typeText" },
   { value: "integer", labelKey: "apps.create.typeInteger" },
   { value: "number", labelKey: "apps.create.typeNumber" },
+  { value: "decimal", labelKey: "apps.create.typeDecimal" },
   { value: "boolean", labelKey: "apps.create.typeBoolean" },
   { value: "date", labelKey: "apps.create.typeDate" },
   { value: "datetime", labelKey: "apps.create.typeDatetime" },
@@ -134,7 +135,10 @@ function numericNames(sheet: AppInspectSheet | undefined): string[] {
   return sheet.columns
     .filter(
       (column) =>
-        !column.pii && (column.type === "number" || column.type === "integer"),
+        !column.pii &&
+        (column.type === "number" ||
+          column.type === "integer" ||
+          column.type === "decimal"),
     )
     .map((column) => column.name_suggestion);
 }
@@ -303,7 +307,9 @@ export default function CreateMiniAppModal({
           (field) =>
             field.include &&
             !field.pii &&
-            (field.type === "number" || field.type === "integer"),
+            (field.type === "number" ||
+              field.type === "integer" ||
+              field.type === "decimal"),
         )
         .map((field) => ({
           value: field.name,

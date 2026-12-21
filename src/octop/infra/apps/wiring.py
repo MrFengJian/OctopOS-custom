@@ -37,6 +37,7 @@ def build_app_service(
         binding_repo=repos.app_binding_repo,
         service_repo=repos.app_service_repo,
         service_operation_repo=repos.app_service_operation_repo,
+        batch_operation_repo=repos.app_batch_operation_repo,
         extension_http_transport=extension_http_transport,
         connector_repo=repos.connector_repo,
         event_repo=repos.app_event_repo,

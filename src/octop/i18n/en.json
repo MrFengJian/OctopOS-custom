@@ -525,6 +525,7 @@
     "APP_FORBIDDEN": "You do not have permission to access this MiniApp.",
     "APP_NAME_INVALID": "Invalid app name.",
     "APP_SCHEMA_INVALID": "Invalid app schema.",
+    "APP_QUERY_INVALID": "Invalid app query.",
     "APP_ROW_NOT_FOUND": "Row not found.",
     "APP_ROW_IN_USE": "This row is referenced by {table}.{column}; remove those references first.",
     "APP_CONFLICT": "The row changed since you loaded it; refresh and retry.",

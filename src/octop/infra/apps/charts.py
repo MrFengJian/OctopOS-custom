@@ -14,12 +14,19 @@ from typing import Any
 
 from octop.i18n import tr
 from octop.infra.apps.models import Schema
+from octop.infra.apps.numbers import (
+    canonical_decimal,
+    decimal_to_float,
+    exact_avg_string,
+    exact_sum,
+    parse_decimal,
+)
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.locale import Locale
 
 CHART_TYPES = frozenset({"bar", "line", "pie", "area", "scatter", "stacked_bar"})
 CHART_AGGS = frozenset({"sum", "avg", "count", "min", "max"})
-NUMERIC_TYPES = frozenset({"number", "integer"})
+NUMERIC_TYPES = frozenset({"number", "integer", "decimal"})
 MAX_SERIES = 3
 MAX_CHART_LIMIT = 50
 MAX_SCATTER_POINTS = 200
@@ -186,7 +193,11 @@ def build_chart_spec(
 
     safe_limit = max(1, min(int(limit or DEFAULT_CHART_LIMIT), MAX_CHART_LIMIT))
     totals: dict[str, int] = {}
-    buckets: dict[str, dict[str, list[float]]] = {}
+    buckets: dict[str, dict[str, list[Any]]] = {}
+    column_types: dict[str, str] = {}
+    for name in y_names:
+        column = schema.column(name)
+        column_types[name] = column.type if column is not None else "number"
     for row in rows:
         key = _cell_text(row.get(x_name))
         if not key:
@@ -194,9 +205,18 @@ def build_chart_spec(
         totals[key] = totals.get(key, 0) + 1
         bucket = buckets.setdefault(key, {})
         for name in y_names:
-            value = _to_float(row.get(name))
-            if value is not None:
-                bucket.setdefault(name, []).append(value)
+            if column_types[name] in {"integer", "decimal"}:
+                raw_text = _cell_text(row.get(name))
+                if not raw_text:
+                    continue
+                try:
+                    exact_value: Any = parse_decimal(raw_text)
+                except ValueError:
+                    continue
+            else:
+                exact_value = _to_float(row.get(name))
+            if exact_value is not None:
+                bucket.setdefault(name, []).append(exact_value)
 
     if aggregation == "count":
         series = [
@@ -223,7 +243,23 @@ def build_chart_spec(
                 if not values and kind == "pie":
                     missing = True
                     break
-                point[name] = _aggregate(values, aggregation) if values else 0.0
+                if column_types[name] in {"integer", "decimal"}:
+                    if not values:
+                        point[name] = 0.0
+                        continue
+                    column = schema.column(name)
+                    if aggregation == "sum":
+                        exact_text = canonical_decimal(exact_sum(values))
+                    elif aggregation == "min":
+                        exact_text = canonical_decimal(min(values))
+                    elif aggregation == "max":
+                        exact_text = canonical_decimal(max(values))
+                    else:
+                        out_scale = max(int(column.scale or 0) if column else 0, 6)
+                        exact_text = exact_avg_string(values, out_scale)
+                    point[name] = decimal_to_float(exact_text)
+                else:
+                    point[name] = _aggregate(values, aggregation) if values else 0.0
             if missing or (kind == "pie" and not point.get(y_names[0])):
                 continue
         data.append(point)

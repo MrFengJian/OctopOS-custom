@@ -84,6 +84,8 @@ def test_edit_structure_can_change_structure_but_not_manage_members() -> None:
     assert _decide(ROLE_EDIT_STRUCTURE, Action.MANAGE_STRUCTURE).allowed
     assert not _decide(ROLE_EDIT_STRUCTURE, Action.MANAGE_MEMBERS).allowed
     assert not _decide(ROLE_EDIT_STRUCTURE, Action.PUBLISH).allowed
+    assert not _decide(ROLE_EDIT_STRUCTURE, Action.DELETE_TABLE).allowed
+    assert _decide(ROLE_OWNER, Action.DELETE_TABLE, user_id=1).allowed
 
 
 def test_edit_data_writes_any_app_scoped_row_but_only_own_user_rows() -> None:

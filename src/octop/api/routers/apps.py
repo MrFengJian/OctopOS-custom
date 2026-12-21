@@ -12,7 +12,7 @@ import json
 import time
 from collections.abc import AsyncIterator
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -90,8 +90,13 @@ SharePermission = Literal["view", "edit_data", "edit_structure"]
 class AppColumn(BaseModel):
     name: str = Field(description="Machine name used as the CSV column and row key.")
     label: str = Field(description="Human-readable column label.")
-    type: str = Field(description="Value type (string, integer, boolean, date, enum, …).")
+    type: str = Field(
+        description="Value type (string, integer, number, decimal, boolean, date, enum, …)."
+    )
     required: bool = Field(default=False, description="Whether the column must be non-empty.")
+    scale: int | None = Field(
+        default=None, description="Fractional digit limit for decimal columns (0-18)."
+    )
     values: list[str] = Field(default_factory=list, description="Allowed values for enum columns.")
     pii: str | None = Field(
         default=None,
@@ -183,6 +188,13 @@ class AppFileOut(BaseModel):
     size: int | None = Field(
         default=None, description="File size in bytes, when the backend reports it."
     )
+
+
+class DropTableResponse(BaseModel):
+    table_key: str
+    deleted_rows: int
+    deleted_history_rows: int
+    deleted_entity_bindings: int
 
 
 class AppTableOut(BaseModel):
@@ -885,6 +897,146 @@ class AppRowsResponse(BaseModel):
     )
 
 
+class QueryFilterNode(BaseModel):
+    """One node of the bounded query DSL filter tree."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: str = Field(
+        description=(
+            "Leaf operator (eq, ne, gt, gte, lt, lte, in, contains, is_empty, "
+            "not_empty) or group operator (and, or)."
+        )
+    )
+    column: str | None = Field(default=None, description="Column name for a leaf condition.")
+    value: Any = Field(
+        default=None,
+        description="Leaf value; list for in; omitted for is_empty/not_empty.",
+    )
+    conditions: list[QueryFilterNode] | None = Field(
+        default=None, description="Child nodes for an and/or group (1..8 leaves total)."
+    )
+
+
+QueryFilterNode.model_rebuild()
+
+
+class QuerySortItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    column: str = Field(description="Column name to sort by.")
+    direction: str = Field(default="asc", description="'asc' or 'desc'.")
+
+
+class RowsQueryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    table: str = Field(default="main", description="Table key to query.")
+    filter: QueryFilterNode | None = Field(
+        default=None, description="Bounded typed filter tree; omitted means all rows."
+    )
+    sort: list[QuerySortItem] = Field(
+        default_factory=list, description="Up to 3 sort columns, applied in order."
+    )
+    fields: list[str] | None = Field(
+        default=None,
+        description="Optional projection of up to 50 schema column names.",
+    )
+    limit: int = Field(default=200, description="Rows to return (1-500).")
+    offset: int = Field(default=0, description="Rows to skip (>= 0).")
+    expand_refs: bool = Field(
+        default=False,
+        description="Resolve labels for projected reference columns into refs.",
+    )
+
+
+class AggregateQueryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    table: str = Field(default="main", description="Table key to aggregate.")
+    filter: QueryFilterNode | None = Field(
+        default=None, description="Bounded typed filter tree; omitted means all rows."
+    )
+    group_by: str | None = Field(default=None, description="Column to group by.")
+    metric: str | None = Field(default=None, description="Numeric column to aggregate.")
+    agg: str = Field(default="count", description="sum, avg, count, min or max.")
+    limit: int = Field(default=50, description="Maximum groups to return (1-200).")
+
+
+class BatchAppendOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["append"]
+    table: str = Field(default="main", description="Table to append to.")
+    row: dict[str, Any] = Field(description="Complete row keyed by column name.")
+    row_id: str | None = Field(
+        default=None,
+        description="Optional client row_id so later operations in the batch can reference it.",
+    )
+    client_request_id: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Optional application-wide idempotency key for this row.",
+    )
+
+
+class BatchUpdateOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["update"]
+    table: str = Field(default="main", description="Table containing the row.")
+    row_id: str = Field(description="Row id to replace.")
+    row: dict[str, Any] = Field(description="Complete replacement row.")
+    expected_version: int | None = Field(
+        default=None, description="Optional CAS version; mismatch rolls back the batch."
+    )
+
+
+class BatchDeleteOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["delete"]
+    table: str = Field(default="main", description="Table containing the row.")
+    row_id: str = Field(description="Row id to delete.")
+    expected_version: int | None = Field(
+        default=None, description="Optional CAS version; mismatch rolls back the batch."
+    )
+
+
+BatchOperation = Annotated[
+    BatchAppendOperation | BatchUpdateOperation | BatchDeleteOperation,
+    Field(discriminator="op"),
+]
+
+
+class BatchRowsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(
+        description="Caller-supplied key (1..128 chars); same key + same args replays."
+    )
+    operations: list[BatchOperation] = Field(
+        description="1..100 ordered row operations applied in one DB transaction."
+    )
+
+
+class BatchOperationResult(BaseModel):
+    index: int = Field(description="Zero-based operation index.")
+    op: str
+    table: str
+    row_id: str
+    version: int | None = Field(default=None, description="Row version after the operation.")
+    row: dict[str, str] | None = Field(
+        default=None, description="Current row values (masked per caller PII policy)."
+    )
+
+
+class BatchRowsResponse(BaseModel):
+    batch_id: str
+    replayed: bool = Field(description="True when an idempotent retry returned the stored result.")
+    results: list[BatchOperationResult]
+
+
 class AppendRowBody(BaseModel):
     row: dict[str, Any] = Field(description="One row keyed by column name.")
     table: str = Field(default="main", description="Table to append to.")
@@ -948,7 +1100,16 @@ class RowHistoryResponse(BaseModel):
 
 class AggregateGroup(BaseModel):
     key: str = Field(description="Group value; empty string for a blank group.")
-    value: float = Field(description="Aggregated value (count for agg=count).")
+    value: float | None = Field(
+        description=(
+            "Aggregated value (count for agg=count). Null when an exact decimal/integer "
+            "result cannot be represented as a finite float."
+        )
+    )
+    value_exact: str | None = Field(
+        default=None,
+        description="Exact decimal/integer result when metric is integer or decimal.",
+    )
     count: int = Field(description="Rows in this group.")
 
 
@@ -968,6 +1129,13 @@ class ColumnTypeSpec(BaseModel):
     type: str | None = Field(default=None, description="New column type.")
     label: str | None = Field(default=None, description="New display label.")
     required: bool | None = Field(default=None, description="Required flag.")
+    scale: int | None = Field(
+        default=None, description="Fractional digit limit for decimal columns (0-18)."
+    )
+    default: str | None = Field(
+        default=None,
+        description="Default value for omitted writes on scalar, non-PII columns.",
+    )
     values: list[str] | None = Field(default=None, description="Allowed values for an enum.")
     ref_table: str | None = Field(
         default=None, description="Target table key when type is reference."
@@ -988,7 +1156,7 @@ class AlterSchemaBody(BaseModel):
     )
     types: dict[str, ColumnTypeSpec] = Field(
         default_factory=dict,
-        description="Column name -> new type/label/required/enum values.",
+        description="Column name -> new type/label/required/scale/enum values.",
     )
     pii: dict[str, str | None] = Field(
         default_factory=dict,
@@ -1075,6 +1243,7 @@ def _columns(schema: Schema) -> list[AppColumn]:
             label=col.label,
             type=col.type,
             required=col.required,
+            scale=col.scale,
             values=list(col.values),
             pii=col.pii,
             ref_table=col.ref_table,
@@ -1203,6 +1372,7 @@ _AUDIT_ACTIONS = frozenset(
         Action.RUN_SOURCE,
         Action.PUBLISH,
         Action.DELETE_APP,
+        Action.DELETE_TABLE,
     }
 )
 
@@ -3688,6 +3858,38 @@ async def fetch_app_service_image(
     return ServiceImageOut(asset=asset)
 
 
+@router.delete(
+    "/{app_id}/tables/{table_key}",
+    response_model=DropTableResponse,
+    summary="Delete an app table",
+    description=(
+        "Permanently deletes one add-on table together with its rows, row "
+        "history and entity bindings. The main table cannot be deleted. "
+        "Requires the caller to be the owner/admin, pass confirm equal to the "
+        "table key, and removes nothing while another table references it, a "
+        "data source or ingress mapping uses it, or an active publication "
+        "still exposes it. Entity Center entities are retained."
+    ),
+)
+async def drop_app_table(
+    app_id: str,
+    table_key: str,
+    confirm: str = Query(default="", description="Must exactly equal table_key."),
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> DropTableResponse:
+    service, row, _decision = _authorize(
+        server, user, app_id, Action.DELETE_TABLE, table_key=table_key
+    )
+    result = await service.drop_table(
+        row,
+        table_key,
+        actor_user_id=user.id,
+        confirm=confirm,
+    )
+    return DropTableResponse(**result)
+
+
 @router.patch(
     "/{app_id}/tables/{table_key}",
     response_model=AppTableOut,
@@ -4387,6 +4589,133 @@ async def get_app_rows(
 
 
 @router.post(
+    "/{app_id}/rows/query",
+    response_model=AppRowsResponse,
+    summary="Query app rows with the typed DSL",
+    description=(
+        "Reads rows with a bounded declarative filter tree, multi-column sort, "
+        "optional field projection and paging. Semantics are type-aware and "
+        "identical on SQLite and PostgreSQL; old filters usually push down to "
+        "SQL while decimal/datetime predicates evaluate exactly. Requires view."
+    ),
+)
+async def query_app_rows(
+    app_id: str,
+    body: RowsQueryBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> AppRowsResponse:
+    service, row, decision = _authorize(server, user, app_id, Action.VIEW_ROW, table_key=body.table)
+    redact_pii = decision.pii_policy != "visible"
+    filter_payload = body.filter.model_dump(exclude_unset=True) if body.filter is not None else None
+    try:
+        schema, rows, row_meta, total = await service.query_rows_dsl(
+            row,
+            table=body.table,
+            filter=filter_payload,
+            sort=[item.model_dump() for item in body.sort],
+            fields=body.fields,
+            limit=body.limit,
+            offset=body.offset,
+            pii_policy=decision.pii_policy,
+            viewer_user_id=user.id,
+            include_all_rows=decision.row_scope == "all",
+        )
+    except OctopError as exc:
+        if exc.code == ErrorCode.APP_QUERY_INVALID:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("light_app_query_invalid_total")
+        raise
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+    METRICS.inc("light_app_query_total")
+    refs = (
+        await service.reference_labels(
+            row,
+            schema,
+            rows,
+            viewer_user_id=user.id,
+            include_all_rows=decision.row_scope == "all",
+            redact_pii=redact_pii,
+        )
+        if body.expand_refs
+        else {}
+    )
+    masked_pii_rows = [
+        meta["row_id"] for meta in row_meta if meta.get("pii_masked") and meta.get("row_id")
+    ]
+    pii_masked = any(meta.get("pii_masked") for meta in row_meta)
+    return AppRowsResponse(
+        columns=_columns(schema),
+        rows=rows,
+        row_meta=[RowMeta(**meta) for meta in row_meta],
+        total=total,
+        limit=body.limit,
+        offset=body.offset,
+        table=body.table,
+        pii_columns=(
+            [column.name for column in schema.columns if column.pii] if pii_masked else []
+        ),
+        masked_pii_rows=masked_pii_rows,
+        refs=refs,
+    )
+
+
+@router.post(
+    "/{app_id}/rows/batch",
+    response_model=BatchRowsResponse,
+    summary="Apply an atomic row batch",
+    description=(
+        "Applies 1..100 append/update/delete operations in one database "
+        "transaction: any validation, CAS, reference, state-machine or PII "
+        "failure rolls the whole batch back. Idempotency keys are scoped to "
+        "(app, actor) and replay stored results; errors carry details."
+        "operation_index. Requires edit permission; the public link and the "
+        "read-only apps portal cannot call this endpoint."
+    ),
+)
+async def batch_app_rows(
+    app_id: str,
+    body: BatchRowsBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> BatchRowsResponse:
+    service, row, _decision = _authorize(server, user, app_id, Action.EDIT_DATA)
+    operations = [item.model_dump() for item in body.operations]
+    result = await service.mutate_rows_batch(
+        row,
+        operations,
+        actor_user_id=user.id,
+        idempotency_key=body.idempotency_key,
+    )
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+    METRICS.inc("light_app_batch_total")
+    if user.is_admin and row.owner_user_id != user.id:
+        service.audit_admin_override(
+            user_id=user.id,
+            agent_id=row.agent_id,
+            app_id=row.app_id,
+            needed="edit_data",
+            app_owner_id=row.owner_user_id,
+            via="http",
+        )
+    _audit(
+        server,
+        actor=f"user:{user.id}",
+        action="light_app.batch",
+        target=app_id,
+        payload={
+            "batch_id": result.get("batch_id"),
+            "operations": len(operations),
+            "replayed": bool(result.get("replayed")),
+        },
+    )
+    return BatchRowsResponse(**result)
+
+
+@router.post(
     "/{app_id}/rows",
     response_model=AppendRowResponse,
     summary="Append a row",
@@ -4557,6 +4886,53 @@ async def aggregate_app_rows(
         viewer_user_id=user.id,
         include_all_rows=decision.row_scope == "all",
     )
+    return AggregateResponse(**result)
+
+
+@router.post(
+    "/{app_id}/aggregate/query",
+    response_model=AggregateResponse,
+    summary="Aggregate app rows with the typed DSL",
+    description=(
+        "Groups rows using the same bounded typed filter DSL as /rows/query. "
+        "Integer/decimal metrics return exact value_exact strings; quantity "
+        "value is null when the exact result overflows a finite float. PII "
+        "columns follow the caller's pii_policy (visible roles may aggregate "
+        "them; old GET /aggregate keeps its stricter rule). Requires view."
+    ),
+)
+async def query_app_aggregate(
+    app_id: str,
+    body: AggregateQueryBody,
+    user: User = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> AggregateResponse:
+    service, row, decision = _authorize(
+        server, user, app_id, Action.AGGREGATE, table_key=body.table
+    )
+    filter_payload = body.filter.model_dump(exclude_unset=True) if body.filter is not None else None
+    try:
+        result = await service.aggregate_rows_dsl(
+            row,
+            table=body.table,
+            filter=filter_payload,
+            group_by=body.group_by,
+            metric=body.metric,
+            agg=body.agg,
+            limit=body.limit,
+            pii_policy=decision.pii_policy,
+            viewer_user_id=user.id,
+            include_all_rows=decision.row_scope == "all",
+        )
+    except OctopError as exc:
+        if exc.code == ErrorCode.APP_QUERY_INVALID:
+            from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+            METRICS.inc("light_app_query_invalid_total")
+        raise
+    from octop.infra.metrics import METRICS  # noqa: PLC0415
+
+    METRICS.inc("light_app_query_total")
     return AggregateResponse(**result)
 
 

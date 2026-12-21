@@ -48,7 +48,7 @@ def suggest_view(
         for item in report.get("columns", [])
         if isinstance(item, dict)
     }
-    numeric = [column for column in columns if column.type in {"number", "integer"}]
+    numeric = [column for column in columns if column.type in {"number", "integer", "decimal"}]
     dates = [column for column in columns if column.type in {"date", "datetime"}]
     categorical = [column for column in columns if _is_categorical(column, stats)]
     metric_column = next((column for column in numeric if column.name == metric), None)
@@ -288,9 +288,11 @@ _TEMPLATE = """<!doctype html>
   }
   function label(name) { return (COLUMN_MAP[name] && COLUMN_MAP[name].label) || name; }
   function typeOf(name) { return (COLUMN_MAP[name] && COLUMN_MAP[name].type) || ""; }
-  function isNumeric(name) { var type = typeOf(name); return type === "number" || type === "integer"; }
+  function isNumeric(name) { var type = typeOf(name); return type === "number" || type === "integer" || type === "decimal"; }
+  function isDecimal(name) { return typeOf(name) === "decimal"; }
   function cellHtml(name, value) {
     if (value == null || value === "") return '<span style="color:var(--muted)">—</span>';
+    if (isDecimal(name)) return '<span class="num">' + escapeHtml(String(value)) + "</span>";
     if (isNumeric(name)) return '<span class="num">' + escapeHtml(fmt(value)) + "</span>";
     return escapeHtml(value);
   }

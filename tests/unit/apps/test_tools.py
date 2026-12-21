@@ -128,9 +128,12 @@ def test_build_app_tools_names(world: World) -> None:
         "app_set_capabilities",
         "app_write_html",
         "app_read_data",
+        "app_aggregate",
         "app_append_row",
+        "app_batch_rows",
         "app_update_row",
         "app_delete_row",
+        "app_delete_table",
         "app_import_rows",
         "app_save_asset",
         "app_set_preview",
@@ -1150,3 +1153,89 @@ async def test_app_access_authorized_scope_allows_shared_app_without_agent_acces
         allowed = json.loads(await read_data.ainvoke({"app_id": app_id}))
     assert allowed["app_id"] == app_id
     assert allowed["total"] == 0
+
+
+async def test_dsl_query_aggregate_and_batch_tools(world: World) -> None:
+    tools = build_app_tools(world.service)
+    create = _tool_by_name(tools, "app_create")
+    read_data = _tool_by_name(tools, "app_read_data")
+    aggregate = _tool_by_name(tools, "app_aggregate")
+    batch = _tool_by_name(tools, "app_batch_rows")
+
+    with _configurable(agent_id=world.agent_id, user=str(world.alice_id)):
+        created = json.loads(
+            await create.ainvoke(
+                {
+                    "name": "Orders",
+                    "columns": [
+                        {"name": "title", "type": "string", "required": True},
+                        {"name": "qty", "type": "integer"},
+                        {"name": "amount", "type": "decimal", "scale": 2},
+                    ],
+                }
+            )
+        )
+        app_id = created["app_id"]
+        result = json.loads(
+            await batch.ainvoke(
+                {
+                    "app_id": app_id,
+                    "idempotency_key": "k_tool_batch",
+                    "operations": [
+                        {
+                            "op": "append",
+                            "row": {"title": "B", "qty": "2", "amount": "0.20"},
+                            "row_id": "row_tool0001",
+                        },
+                        {
+                            "op": "append",
+                            "row": {"title": "A", "qty": "1", "amount": "0.10"},
+                        },
+                    ],
+                }
+            )
+        )
+        assert "error" not in result
+        assert result["replayed"] is False
+        assert len(result["results"]) == 2
+
+        replay = json.loads(
+            await batch.ainvoke(
+                {
+                    "app_id": app_id,
+                    "idempotency_key": "k_tool_batch",
+                    "operations": [
+                        {
+                            "op": "append",
+                            "row": {"title": "B", "qty": "2", "amount": "0.20"},
+                            "row_id": "row_tool0001",
+                        },
+                        {
+                            "op": "append",
+                            "row": {"title": "A", "qty": "1", "amount": "0.10"},
+                        },
+                    ],
+                }
+            )
+        )
+        assert "error" not in replay and replay["replayed"] is True
+
+        read = json.loads(
+            await read_data.ainvoke(
+                {
+                    "app_id": app_id,
+                    "filter": {"column": "qty", "op": "gte", "value": 1},
+                    "sort": [{"column": "amount", "direction": "asc"}],
+                    "fields": ["title", "amount"],
+                }
+            )
+        )
+        assert "error" not in read
+        assert [column["name"] for column in read["columns"]] == ["title", "amount"]
+        assert [row["title"] for row in read["rows"]] == ["A", "B"]
+
+        agg = json.loads(
+            await aggregate.ainvoke({"app_id": app_id, "metric": "amount", "agg": "sum"})
+        )
+        assert "error" not in agg
+        assert agg["groups"][0]["value_exact"] == "0.3"

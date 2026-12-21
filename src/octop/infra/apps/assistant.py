@@ -528,6 +528,16 @@ class AppAssistant:
                 dict[str, str] | None,
                 Field(description="Optional equality filters keyed by column name."),
             ] = None,
+            filter: Annotated[
+                dict[str, Any] | None,
+                Field(
+                    description=("Optional typed filter tree (same bounded DSL as the page API).")
+                ),
+            ] = None,
+            fields: Annotated[
+                list[str] | None,
+                Field(description="Optional projection of schema column names."),
+            ] = None,
             sort: Annotated[
                 str | None,
                 Field(
@@ -539,17 +549,43 @@ class AppAssistant:
             limit: Annotated[int, Field(description="Rows to return (1-200).")] = 50,
             offset: Annotated[int, Field(description="Rows to skip, for paging.")] = 0,
         ) -> str:
-            schema, rows, row_meta, total = await service.query_rows_detailed(
-                row,
-                table=table,
-                filters=filters,
-                sort=sort,
-                limit=limit,
-                offset=offset,
-                redact_pii=True,
-                viewer_user_id=user_id,
-                include_all_rows=(service.is_admin(user_id) or user_id == row.owner_user_id),
-            )
+            if filter is not None or fields is not None:
+                sort_list: list[dict[str, str]] = []
+                clean_sort = str(sort or "").strip()
+                if clean_sort:
+                    descending = clean_sort.startswith("-")
+                    name = clean_sort.lstrip("-").strip()
+                    if name:
+                        sort_list = [
+                            {
+                                "column": name,
+                                "direction": "desc" if descending else "asc",
+                            }
+                        ]
+                schema, rows, row_meta, total = await service.query_rows_dsl(
+                    row,
+                    table=table,
+                    filter=filter,
+                    sort=sort_list,
+                    fields=fields,
+                    limit=limit,
+                    offset=offset,
+                    redact_pii=True,
+                    viewer_user_id=user_id,
+                    include_all_rows=(service.is_admin(user_id) or user_id == row.owner_user_id),
+                )
+            else:
+                schema, rows, row_meta, total = await service.query_rows_detailed(
+                    row,
+                    table=table,
+                    filters=filters,
+                    sort=sort,
+                    limit=limit,
+                    offset=offset,
+                    redact_pii=True,
+                    viewer_user_id=user_id,
+                    include_all_rows=(service.is_admin(user_id) or user_id == row.owner_user_id),
+                )
             return json.dumps(
                 {
                     "table": table,
@@ -662,8 +698,9 @@ class AppAssistant:
                 coroutine=app_query_rows,
                 name="app_query_rows",
                 description=(
-                    "Read rows of one app table, optionally filtered by exact column values. "
-                    "Values compare case-insensitively; use paging for long tables."
+                    "Read rows of one app table, optionally filtered by exact column values "
+                    "or a bounded typed filter tree, projected to selected fields. Values "
+                    "compare case-insensitively; use paging for long tables."
                 ),
             ),
             StructuredTool.from_function(

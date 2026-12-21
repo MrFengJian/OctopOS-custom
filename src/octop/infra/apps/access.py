@@ -46,6 +46,7 @@ class Action(StrEnum):
     RUN_SOURCE = "run_source"
     PUBLISH = "publish"
     DELETE_APP = "delete_app"
+    DELETE_TABLE = "delete_table"
     VIEW_HISTORY = "view_history"
     RUN_GAME = "run_game"
 
@@ -75,6 +76,7 @@ _OWNER_ONLY = frozenset(
         Action.EXPORT_DATASET,
         Action.PUBLISH,
         Action.DELETE_APP,
+        Action.DELETE_TABLE,
     }
 )
 _READ_ACTIONS = frozenset(

@@ -16,9 +16,12 @@ export interface BridgeParams {
   row?: Record<string, unknown>;
   rowId?: string;
   rows?: BridgeRowUpdate[];
+  operations?: Array<Record<string, unknown>>;
   expectedVersion?: number;
   filters?: Record<string, string>;
-  sort?: string;
+  filter?: Record<string, unknown> | null;
+  fields?: string[] | null;
+  sort?: string | { column: string; direction?: string }[];
   expandRefs?: boolean;
   groupBy?: string;
   metric?: string;
@@ -125,6 +128,7 @@ export const KNOWN_METHODS: ReadonlySet<string> = new Set([
   "append",
   "update",
   "updateMany",
+  "batch",
   "remove",
   "generate",
   "upload",

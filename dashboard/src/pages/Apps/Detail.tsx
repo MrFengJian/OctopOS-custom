@@ -490,15 +490,71 @@ export default function AppDetailPage({
             };
           }
           if (method === "rows") {
+            const useDsl =
+              params.filter != null ||
+              Array.isArray(params.fields) ||
+              Array.isArray(params.sort);
+            if (useDsl) {
+              const sortList = Array.isArray(params.sort)
+                ? params.sort.map((item) => ({
+                    column: String(item.column ?? ""),
+                    direction: String(item.direction ?? "asc"),
+                  }))
+                : [];
+              return await appsApi.rowsQuery(appId, {
+                table: params.table || "main",
+                filter: (params.filter ?? null) as Record<
+                  string,
+                  unknown
+                > | null,
+                sort: sortList,
+                fields: Array.isArray(params.fields) ? params.fields : null,
+                limit: params.limit,
+                offset: params.offset,
+                expandRefs: params.expandRefs === true,
+              });
+            }
             return await appsApi.rows(
               appId,
               params.limit,
               params.offset,
               params.table || "main",
               params.filters,
-              params.sort,
+              typeof params.sort === "string" ? params.sort : undefined,
               params.expandRefs === true,
             );
+          }
+          if (method === "aggregate") {
+            if (params.filter != null) {
+              return await appsApi.aggregateQuery(appId, {
+                table: params.table || "main",
+                filter: params.filter as Record<string, unknown>,
+                groupBy: params.groupBy ?? null,
+                metric: params.metric ?? null,
+                agg: params.agg as
+                  | "sum"
+                  | "avg"
+                  | "count"
+                  | "min"
+                  | "max"
+                  | undefined,
+                limit: params.limit,
+              });
+            }
+            return await appsApi.aggregate(appId, {
+              table: params.table || "main",
+              groupBy: params.groupBy,
+              metric: params.metric,
+              agg: params.agg as
+                | "sum"
+                | "avg"
+                | "count"
+                | "min"
+                | "max"
+                | undefined,
+              filters: params.filters,
+              limit: params.limit,
+            });
           }
           if (method === "append") {
             const tableKey = params.table || "main";
@@ -555,6 +611,13 @@ export default function AppDetailPage({
               }
             }
             return { updated, failed: failures.length, failures };
+          }
+          if (method === "batch") {
+            const operations = Array.isArray(params.operations)
+              ? params.operations
+              : [];
+            const idempotencyKey = String(params.idempotencyKey || "");
+            return await appsApi.batchRows(appId, operations, idempotencyKey);
           }
           if (method === "remove") {
             const result = await appsApi.deleteRow(

@@ -28,6 +28,9 @@ class Metrics:
     external_poll_error_total: int = 0
     light_app_open_total: int = 0
     light_app_row_write_total: int = 0
+    light_app_query_total: int = 0
+    light_app_query_invalid_total: int = 0
+    light_app_batch_total: int = 0
     light_app_export_total: int = 0
     light_app_assistant_total: int = 0
     light_app_generate_total: int = 0
@@ -78,6 +81,9 @@ class Metrics:
                 "external_poll_error_total": self.external_poll_error_total,
                 "light_app_open_total": self.light_app_open_total,
                 "light_app_row_write_total": self.light_app_row_write_total,
+                "light_app_query_total": self.light_app_query_total,
+                "light_app_query_invalid_total": self.light_app_query_invalid_total,
+                "light_app_batch_total": self.light_app_batch_total,
                 "light_app_export_total": self.light_app_export_total,
                 "light_app_assistant_total": self.light_app_assistant_total,
                 "light_app_generate_total": self.light_app_generate_total,

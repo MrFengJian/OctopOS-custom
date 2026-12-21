@@ -200,6 +200,7 @@
     "APP_FORBIDDEN": "没有权限访问该小程序。",
     "APP_NAME_INVALID": "小程序名称无效。",
     "APP_SCHEMA_INVALID": "小程序字段定义无效。",
+    "APP_QUERY_INVALID": "小程序查询条件无效。",
     "APP_ROW_INVALID": "记录数据无效。",
     "APP_PII_UNMARKED": "该字段包含敏感数据。请将其标记为敏感字段，或把值移到受保护的字段。",
     "APP_HTML_INVALID": "小程序界面 HTML 无效。",
@@ -3107,6 +3108,7 @@
       "typeText": "长文本",
       "typeInteger": "整数",
       "typeNumber": "数字",
+      "typeDecimal": "精确小数",
       "typeBoolean": "是/否",
       "typeDate": "日期",
       "typeDatetime": "日期时间"

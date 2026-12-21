@@ -4731,7 +4731,7 @@ async def test_aggregate_rows_apply_filters_and_row_scope(world: World) -> None:
     )
     assert result["table"] == "main"
     assert result["matched_rows"] == 2
-    assert result["groups"] == [{"key": "done", "value": 6.0, "count": 2}]
+    assert result["groups"] == [{"key": "done", "value": 6.0, "value_exact": "6", "count": 2}]
 
     # A per-user table only aggregates the caller's rows unless owner/admin.
     await world.service.set_table_row_scope(row, table="main", row_scope="user")
@@ -4744,7 +4744,7 @@ async def test_aggregate_rows_apply_filters_and_row_scope(world: World) -> None:
         viewer_user_id=world.bob_id,
     )
     assert bob_view["matched_rows"] == 1
-    assert bob_view["groups"] == [{"key": "done", "value": 4.0, "count": 1}]
+    assert bob_view["groups"] == [{"key": "done", "value": 4.0, "value_exact": "4", "count": 1}]
 
     owner_view = await world.service.aggregate_rows(
         row,
@@ -4756,8 +4756,8 @@ async def test_aggregate_rows_apply_filters_and_row_scope(world: World) -> None:
     )
     assert owner_view["matched_rows"] == 3
     assert owner_view["groups"] == [
-        {"key": "done", "value": 6.0, "count": 2},
-        {"key": "new", "value": 1.0, "count": 1},
+        {"key": "done", "value": 6.0, "value_exact": "6", "count": 2},
+        {"key": "new", "value": 1.0, "value_exact": "1", "count": 1},
     ]
 
 

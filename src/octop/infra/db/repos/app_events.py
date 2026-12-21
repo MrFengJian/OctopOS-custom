@@ -85,6 +85,48 @@ class AppEventRepo:
             raise RuntimeError("event insert failed")
         return row
 
+    def create_conn(
+        self,
+        conn: Any,
+        *,
+        app_id: str,
+        event_type: str,
+        source: str = "",
+        summary: str = "",
+        payload: dict[str, Any] | None = None,
+        event_id: str | None = None,
+    ) -> str:
+        """Insert one inbox event inside an existing transaction."""
+        clean_id = event_id or f"evt_{new_short_id(14)}"
+        conn.execute(
+            "INSERT INTO light_app_events("
+            "event_id, app_id, event_type, source, summary, payload_json, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                clean_id,
+                app_id,
+                event_type,
+                source,
+                summary,
+                json.dumps(payload or {}, ensure_ascii=False),
+                now_ts(),
+            ),
+        )
+        return clean_id
+
+    def prune_conn(self, conn: Any, app_id: str, *, before: int, keep: int = 500) -> int:
+        old = conn.execute(
+            "DELETE FROM light_app_events WHERE app_id = ? AND created_at < ?",
+            (app_id, before),
+        )
+        extra = conn.execute(
+            "DELETE FROM light_app_events WHERE app_id = ? AND id NOT IN ("
+            "SELECT id FROM light_app_events WHERE app_id = ? "
+            "ORDER BY id DESC LIMIT ?)",
+            (app_id, app_id, max(1, keep)),
+        )
+        return int(old.rowcount) + int(extra.rowcount)
+
     def get_for_app(self, app_id: str, event_id: str) -> AppEventRow | None:
         """One app's inbox row; event ids are only unique within an app."""
         with self._db.connect() as conn:

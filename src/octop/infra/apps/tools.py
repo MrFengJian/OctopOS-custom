@@ -36,6 +36,7 @@ from octop.infra.apps.wiring import build_ingress_service, build_webhook_service
 from octop.infra.db.repos.apps import LightAppRow
 from octop.infra.db.services import RepoBundle
 from octop.infra.errors import OctopError
+from octop.infra.utils.ulid import new_short_id
 
 logger = logging.getLogger(__name__)
 
@@ -62,9 +63,12 @@ APP_TOOL_NAMES: tuple[str, ...] = (
     "app_set_capabilities",
     "app_write_html",
     "app_read_data",
+    "app_aggregate",
     "app_append_row",
+    "app_batch_rows",
     "app_update_row",
     "app_delete_row",
+    "app_delete_table",
     "app_import_rows",
     "app_save_asset",
     "app_set_preview",
@@ -90,13 +94,19 @@ APP_TOOL_NAMES: tuple[str, ...] = (
 _COLUMNS_HELP = (
     "Column definitions. Each item: "
     '{"name": "snake_case identifier", "label": "display label", '
-    '"type": "string|text|integer|number|boolean|date|datetime|enum|reference", '
-    '"required": false, "values": ["only for enum"], '
+    '"type": "string|text|integer|number|decimal|boolean|date|datetime|enum|reference", '
+    '"required": false, "scale": "0-18, only for decimal", '
+    '"default": "optional scalar non-PII default applied when omitted", '
+    '"values": ["only for enum"], '
     '"ref_table": "target table, only for reference", '
     '"ref_label": "target display column, only for reference", '
     '"pii": "required for sensitive data: id_card|bank_card|phone|address|salary|email|secret"}. '
     "A reference column stores the target row_id; write/import values must be "
     "row ids that already exist in ref_table. "
+    "decimal columns keep exact precision; pass decimal values as strings (and "
+    "do not silently round beyond scale). A non-empty default is allowed for "
+    "scalar, non-PII, non-reference columns; omitted/None writes use it while "
+    "explicit empty strings stay empty. "
     "Up to 50 columns; names must start with a letter or underscore. "
     "Never put a phone, ID, bank card, email or address in a free-text/note "
     "column: mark the column pii instead."
@@ -113,14 +123,17 @@ _HTML_HELP = (
     "iframe (scripts allowed, no same-origin access and no network fetch). "
     "Inside the page use the injected `window.octopApp` SDK: "
     "`await octopApp.schema(table)` returns the column definitions; "
-    "`await octopApp.listRows({table, limit, offset})` returns {rows, total}; "
+    "`await octopApp.listRows({table, limit, offset, filter, sort, fields})` "
+    "returns {rows, total}; filter is a bounded typed tree (max depth 2, 8 leaves), "
+    "sort accepts [{column, direction}], fields projects columns. "
     "`await octopApp.tables()` returns the tables visible to the current viewer; "
     "render tabs from that response instead of hardcoding table keys, because "
     "public links omit private tables. "
     "`await octopApp.appendRow({column: value}, {table})` adds a row when the "
     "viewer has edit permission; `await octopApp.updateRow(rowId, values, "
     "{table, expectedVersion})` and `updateRows(rows, {table})` edit existing "
-    "rows, and `deleteRow(rowId, {table, expectedVersion})` deletes one. "
+    "rows, `batch(operations, {idempotencyKey})` applies atomic writes, and "
+    "`deleteRow(rowId, {table, expectedVersion})` deletes one. "
     "The row_id comes from the `row_meta` array returned by listRows(). "
     "Remote scripts/styles/images/fonts are blocked, "
     "so keep CSS/JS inline and use data: or blob: URLs for images; relative URLs "
@@ -1453,8 +1466,10 @@ def build_app_tools(
             dict[str, dict[str, Any]] | None,
             Field(
                 description=(
-                    "Column name -> {type, label?, required?, values?}. Types: "
-                    "string, text, integer, number, boolean, date, datetime, enum."
+                    "Column name -> {type, label?, required?, scale?, default?, values?}. Types: "
+                    "string, text, integer, number, decimal, boolean, date, datetime, enum, "
+                    "reference. scale is 0-18 and only for decimal. default is for scalar, "
+                    "non-PII, non-reference columns."
                 )
             ),
         ] = None,
@@ -1714,6 +1729,35 @@ def build_app_tools(
             str,
             Field(description=_TABLE_HELP),
         ] = MAIN_TABLE_KEY,
+        filter: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description=(
+                    "Optional typed filter tree, e.g. "
+                    '{"op":"and","conditions":[{"column":"status","op":"eq","value":"open"}]}. '
+                    "Leaf ops: eq/ne/gt/gte/lt/lte/in/contains/is_empty/not_empty; "
+                    "max depth 2 and 8 leaf conditions. Cannot filter on PII columns."
+                )
+            ),
+        ] = None,
+        sort: Annotated[
+            list[dict[str, Any]] | None,
+            Field(
+                description=(
+                    "Optional sort list, e.g. "
+                    '[{"column":"created_at","direction":"desc"}]; at most 3 columns.'
+                )
+            ),
+        ] = None,
+        fields: Annotated[
+            list[str] | None,
+            Field(
+                description=(
+                    "Optional projection of up to 50 schema column names. Projected "
+                    "PII columns stay masked per caller policy."
+                )
+            ),
+        ] = None,
     ) -> str:
         try:
             agent_id, user_id = _tool_ctx()
@@ -1726,15 +1770,29 @@ def build_app_tools(
                 action=Action.VIEW_ROW,
                 table_key=table,
             )
-            schema, rows, row_meta, total = await service.read_rows_detailed(
-                row,
-                limit=limit,
-                offset=offset,
-                table=table,
-                pii_policy=decision.pii_policy,
-                viewer_user_id=user_id,
-                include_all_rows=decision.row_scope == "all",
-            )
+            if filter is not None or sort is not None or fields is not None:
+                schema, rows, row_meta, total = await service.query_rows_dsl(
+                    row,
+                    table=table,
+                    filter=filter,
+                    sort=sort,
+                    fields=fields,
+                    limit=limit,
+                    offset=offset,
+                    pii_policy=decision.pii_policy,
+                    viewer_user_id=user_id,
+                    include_all_rows=decision.row_scope == "all",
+                )
+            else:
+                schema, rows, row_meta, total = await service.read_rows_detailed(
+                    row,
+                    limit=limit,
+                    offset=offset,
+                    table=table,
+                    pii_policy=decision.pii_policy,
+                    viewer_user_id=user_id,
+                    include_all_rows=decision.row_scope == "all",
+                )
             pii_columns = [column.name for column in schema.columns if column.pii]
             masked_pii_rows = [
                 meta["row_id"] for meta in row_meta if meta.get("pii_masked") and meta.get("row_id")
@@ -1761,14 +1819,106 @@ def build_app_tools(
         except Exception as exc:
             return _err(exc)
 
+    async def app_aggregate(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        table: Annotated[str, Field(description=_TABLE_HELP)] = MAIN_TABLE_KEY,
+        filter: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description=("Optional typed filter tree (same shape and limits as app_read_data).")
+            ),
+        ] = None,
+        group_by: Annotated[str | None, Field(description="Optional group-by column name.")] = None,
+        metric: Annotated[
+            str | None, Field(description="Numeric metric column for sum/avg/min/max.")
+        ] = None,
+        agg: Annotated[
+            str, Field(description="Aggregation: count, sum, avg, min or max.")
+        ] = "count",
+        limit: Annotated[int, Field(description="Maximum groups to return (1-200).")] = 50,
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            row, decision = _resolve_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "view",
+                action=Action.AGGREGATE,
+                table_key=table,
+            )
+            result = await service.aggregate_rows_dsl(
+                row,
+                table=table,
+                filter=filter,
+                group_by=group_by,
+                metric=metric,
+                agg=agg,
+                limit=limit,
+                pii_policy=decision.pii_policy,
+                viewer_user_id=user_id,
+                include_all_rows=decision.row_scope == "all",
+            )
+            return _ok({"app_id": row.app_id, **result})
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_batch_rows(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        operations: Annotated[
+            list[dict[str, Any]],
+            Field(
+                description=(
+                    "1..100 ordered row operations applied atomically. Each item: "
+                    '{"op":"append","table?":"main","row":{...},"row_id?","client_request_id?"}, '
+                    '{"op":"update","table?":"main","row_id":"...","expected_version?":1,"row":{...}} '
+                    'or {"op":"delete","table?":"main","row_id":"...","expected_version?":1}. '
+                    "An append may set row_id so a later operation can reference it."
+                )
+            ),
+        ],
+        idempotency_key: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional retry key; same key + same operations replays the stored "
+                    "result. Auto-generated when omitted."
+                )
+            ),
+        ] = None,
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            row = _get_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "edit_data",
+                action=Action.EDIT_DATA,
+            )
+            _reject_if_plan_app(service, app_id)
+            key = (idempotency_key or "").strip() or f"k_{new_short_id(16)}"
+            result = await service.mutate_rows_batch(
+                row,
+                operations,
+                actor_user_id=user_id,
+                source="agent",
+                idempotency_key=key,
+            )
+            return _ok({"app_id": row.app_id, **result})
+        except Exception as exc:
+            return _err(exc)
+
     async def app_append_row(
         app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
         row: Annotated[
             dict[str, Any],
             Field(
                 description=(
-                    "One row keyed by column name. Missing optional columns become empty; "
-                    "unknown columns and type mismatches are rejected."
+                    "One row keyed by column name. Missing optional columns use their default value "
+                    "(or become empty); unknown columns and type mismatches are rejected."
                 )
             ),
         ],
@@ -1827,7 +1977,12 @@ def build_app_tools(
         ],
         row: Annotated[
             dict[str, Any],
-            Field(description="Complete row keyed by column name; missing columns become empty."),
+            Field(
+                description=(
+                    "Complete row keyed by column name; missing columns use their default "
+                    "value (or become empty). Explicit empty strings stay empty."
+                )
+            ),
         ],
         expected_version: Annotated[
             int | None,
@@ -1900,6 +2055,46 @@ def build_app_tools(
                 source="agent",
             )
             return _ok({"app_id": app.app_id, "deleted": deleted})
+        except Exception as exc:
+            return _err(exc)
+
+    async def app_delete_table(
+        app_id: Annotated[str, Field(description="App id returned by app_create/app_list.")],
+        table_key: Annotated[
+            str, Field(description="Table key to delete; the main table is protected.")
+        ],
+        confirm: Annotated[
+            str, Field(description="Must exactly equal table_key to confirm deletion.")
+        ],
+    ) -> str:
+        try:
+            agent_id, user_id = _tool_ctx()
+            app = _get_for_actor(
+                service,
+                app_id,
+                agent_id,
+                user_id,
+                "edit_structure",
+                action=Action.DELETE_TABLE,
+                table_key=table_key,
+            )
+            _reject_if_plan_app(service, app_id)
+            result = await service.drop_table(
+                app,
+                table_key,
+                actor_user_id=user_id,
+                confirm=confirm,
+            )
+            return _ok(
+                {
+                    "app_id": app.app_id,
+                    **result,
+                    "note": (
+                        "Rows, history and entity bindings were deleted; Entity Center "
+                        "entities themselves were retained."
+                    ),
+                }
+            )
         except Exception as exc:
             return _err(exc)
 
@@ -2851,7 +3046,19 @@ def build_app_tools(
             description=(
                 "Read a page of rows from a lightweight app together with its column "
                 "definitions. `row_meta` is parallel to `rows` and carries the row_id "
-                "and version needed by app_update_row / app_delete_row."
+                "and version needed by app_update_row / app_delete_row. Supports an "
+                "optional bounded filter tree, multi-column sort and field projection; "
+                "decimal values stay exact strings."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_aggregate,
+            name="app_aggregate",
+            description=(
+                "Compute a server-side aggregate (count/sum/avg/min/max) over a MiniApp "
+                "table with the same typed filter tree as app_read_data. Integer/decimal "
+                "metrics include an exact value_exact string. Read-only; respects PII and "
+                "row scope."
             ),
         ),
         StructuredTool.from_function(
@@ -2860,6 +3067,16 @@ def build_app_tools(
             description=(
                 "Append one validated row to a lightweight app. Values are coerced to the "
                 "column type; enums must match one of their declared values."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_batch_rows,
+            name="app_batch_rows",
+            description=(
+                "Apply an atomic batch of 1..100 append/update/delete operations in one "
+                "transaction; any failure rolls everything back. Deletes are irreversible "
+                "and the whole tool requires human approval. Errors include "
+                "details.operation_index. Updates replace the complete row."
             ),
         ),
         StructuredTool.from_function(
@@ -2876,6 +3093,16 @@ def build_app_tools(
             description=(
                 "Delete one row of a lightweight app. Pass expected_version to "
                 "reject a stale delete."
+            ),
+        ),
+        StructuredTool.from_function(
+            coroutine=app_delete_table,
+            name="app_delete_table",
+            description=(
+                "Permanently delete one add-on table and all of its rows/history/"
+                "entity bindings. Requires owner/admin, confirm equal to the table "
+                "key, and no references, sources, ingress mappings or active public "
+                "snapshot using it. Requires human approval; irreversible."
             ),
         ),
         StructuredTool.from_function(

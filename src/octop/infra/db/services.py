@@ -9,6 +9,7 @@ from octop.infra.db.pool import DatabasePool
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.app_access import AppAccessRequestRepo
 from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo
+from octop.infra.db.repos.app_batch_operations import LightAppBatchOperationRepo
 from octop.infra.db.repos.app_bindings import LightAppBindingRepo
 from octop.infra.db.repos.app_events import AppEventRepo
 from octop.infra.db.repos.app_ingress import LightAppIngressRepo
@@ -124,6 +125,7 @@ class RepoBundle:
     app_binding_repo: LightAppBindingRepo
     app_service_repo: LightAppServiceRepo
     app_service_operation_repo: LightAppServiceOperationRepo
+    app_batch_operation_repo: LightAppBatchOperationRepo
     app_event_repo: AppEventRepo
     app_ingress_repo: LightAppIngressRepo
     app_webhook_repo: LightAppWebhookRepo
@@ -201,6 +203,7 @@ class RepoBundle:
             app_binding_repo=LightAppBindingRepo(db),
             app_service_repo=LightAppServiceRepo(db),
             app_service_operation_repo=LightAppServiceOperationRepo(db),
+            app_batch_operation_repo=LightAppBatchOperationRepo(db),
             app_event_repo=AppEventRepo(db),
             app_ingress_repo=LightAppIngressRepo(db),
             app_webhook_repo=LightAppWebhookRepo(db),
@@ -396,6 +399,10 @@ class SharedServices:
     @property
     def app_service_operation_repo(self) -> LightAppServiceOperationRepo:
         return self.repos.app_service_operation_repo
+
+    @property
+    def app_batch_operation_repo(self) -> LightAppBatchOperationRepo:
+        return self.repos.app_batch_operation_repo
 
     @property
     def app_event_repo(self) -> AppEventRepo:

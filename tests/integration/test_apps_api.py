@@ -4732,8 +4732,8 @@ async def test_aggregate_endpoint_groups_and_filters(
     body = r.json()
     assert body["matched_rows"] == 3
     assert body["groups"] == [
-        {"key": "done", "value": 50.0, "count": 2},
-        {"key": "new", "value": 10.0, "count": 1},
+        {"key": "done", "value": 50.0, "value_exact": None, "count": 2},
+        {"key": "new", "value": 10.0, "value_exact": None, "count": 1},
     ]
 
     r = await client.get(
@@ -4742,7 +4742,7 @@ async def test_aggregate_endpoint_groups_and_filters(
     )
     assert r.status_code == 200, r.text
     assert r.json()["matched_rows"] == 2
-    assert r.json()["groups"] == [{"key": "done", "value": 2.0, "count": 2}]
+    assert r.json()["groups"] == [{"key": "done", "value": 2.0, "value_exact": None, "count": 2}]
 
     r = await client.get(
         f"/api/apps/{app_id}/aggregate?group_by=status&agg=count",
@@ -4750,6 +4750,688 @@ async def test_aggregate_endpoint_groups_and_filters(
     )
     assert r.status_code == 403
     assert r.json()["error"]["code"] == "APP_FORBIDDEN"
+
+
+async def test_decimal_column_precision_sort_and_aggregate(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(
+        srv,
+        agent_id,
+        "alice",
+        columns=[
+            {"name": "title", "type": "string", "required": True},
+            {"name": "amount", "type": "decimal", "scale": 2},
+        ],
+    )
+    for title, amount in (("a", "0.1"), ("b", "0.2"), ("c", "12345678901234567890")):
+        r = await client.post(
+            f"/api/apps/{app_id}/rows",
+            headers=alice_auth,
+            json={"row": {"title": title, "amount": amount}},
+        )
+        assert r.status_code == 200, r.text
+
+    r = await client.post(
+        f"/api/apps/{app_id}/rows",
+        headers=alice_auth,
+        json={"row": {"title": "bad", "amount": "0.123"}},
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_ROW_INVALID"
+
+    r = await client.get(f"/api/apps/{app_id}/rows?sort=amount", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    assert [row["title"] for row in r.json()["rows"]] == ["a", "b", "c"]
+    assert r.json()["rows"][2]["amount"] == "12345678901234567890"
+
+    r = await client.get(f"/api/apps/{app_id}/aggregate?metric=amount&agg=sum", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    group = r.json()["groups"][0]
+    assert group["value_exact"] == "12345678901234567890.3"
+    assert group["value"] == pytest.approx(float("12345678901234567890.3"))
+
+    r = await client.get(f"/api/apps/{app_id}/aggregate?metric=amount&agg=avg", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["groups"][0]["value_exact"] == "4115226300411522630.100000"
+
+
+async def test_rows_query_dsl_and_aggregate_query(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(
+        srv,
+        agent_id,
+        "alice",
+        columns=[
+            {"name": "title", "type": "string", "required": True},
+            {"name": "status", "type": "enum", "values": ["new", "done"]},
+            {"name": "amount", "type": "decimal", "scale": 2},
+            {"name": "qty", "type": "integer"},
+            {"name": "paid", "type": "boolean"},
+            {"name": "due", "type": "date"},
+            {"name": "created", "type": "datetime"},
+            {"name": "salary", "type": "decimal", "scale": 2, "pii": "salary"},
+        ],
+    )
+    rows = [
+        {
+            "title": "Alpha",
+            "status": "new",
+            "amount": "0.10",
+            "qty": "1",
+            "paid": "false",
+            "due": "2024-01-01",
+            "created": "2024-01-01T00:00:00Z",
+            "salary": "100.00",
+        },
+        {
+            "title": "Beta",
+            "status": "done",
+            "amount": "0.20",
+            "qty": "2",
+            "paid": "true",
+            "due": "2024-02-01",
+            "created": "2024-02-01T00:00:00+02:00",
+            "salary": "200.50",
+        },
+        {
+            "title": "Gamma",
+            "status": "new",
+            "amount": "12345678901234567890.30",
+            "qty": "10",
+            "paid": "true",
+            "due": "2024-03-01",
+            "created": "2024-03-01T00:00:00Z",
+            "salary": "300.00",
+        },
+    ]
+    for row in rows:
+        r = await client.post(f"/api/apps/{app_id}/rows", headers=alice_auth, json={"row": row})
+        assert r.status_code == 200, r.text
+
+    shared = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "view"}]},
+    )
+    assert shared.status_code == 200, shared.text
+
+    query_body = {
+        "table": "main",
+        "filter": {
+            "op": "and",
+            "conditions": [
+                {"column": "amount", "op": "gte", "value": "0.10"},
+                {
+                    "op": "or",
+                    "conditions": [
+                        {"column": "status", "op": "eq", "value": "done"},
+                        {"column": "paid", "op": "eq", "value": True},
+                    ],
+                },
+            ],
+        },
+        "sort": [
+            {"column": "amount", "direction": "desc"},
+            {"column": "title", "direction": "asc"},
+        ],
+        "fields": ["title", "amount"],
+        "limit": 10,
+        "offset": 0,
+    }
+    r = await client.post(f"/api/apps/{app_id}/rows/query", headers=alice_auth, json=query_body)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 2
+    assert [column["name"] for column in body["columns"]] == ["title", "amount"]
+    assert [row["title"] for row in body["rows"]] == ["Gamma", "Beta"]
+    assert all(set(row) == {"title", "amount"} for row in body["rows"])
+    assert body["rows"][0]["amount"] == "12345678901234567890.3"
+
+    # Simple ASCII text filter + text sort takes the SQL pushdown path.
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/query",
+        headers=alice_auth,
+        json={
+            "filter": {"column": "status", "op": "eq", "value": "done"},
+            "sort": [{"column": "title", "direction": "asc"}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert [row["title"] for row in r.json()["rows"]] == ["Beta"]
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/query",
+        headers=alice_auth,
+        json={"filter": {"column": "paid", "op": "eq", "value": True}},
+    )
+    assert r.status_code == 200, r.text
+    assert {row["title"] for row in r.json()["rows"]} == {"Beta", "Gamma"}
+
+    # Malformed DSL uses the dedicated error code.
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/query",
+        headers=alice_auth,
+        json={"filter": {"column": "missing", "op": "eq", "value": "x"}},
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_QUERY_INVALID"
+
+    # Viewer gets masked PII; PII filter/aggregate is forbidden.
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/query",
+        headers=bob_auth,
+        json={"fields": ["title", "salary"], "limit": 1},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"][0]["salary"] == "••••"
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/query",
+        headers=bob_auth,
+        json={"filter": {"column": "salary", "op": "gt", "value": "0"}},
+    )
+    assert r.status_code == 403
+    assert r.json()["error"]["code"] == "APP_FORBIDDEN"
+
+    # Owner with visible policy can aggregate PII through the new endpoint;
+    # the legacy GET endpoint keeps its strict rule.
+    r = await client.post(
+        f"/api/apps/{app_id}/aggregate/query",
+        headers=alice_auth,
+        json={"metric": "salary", "agg": "sum"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["groups"][0]["value_exact"] == "600.5"
+    r = await client.post(
+        f"/api/apps/{app_id}/aggregate/query",
+        headers=bob_auth,
+        json={"metric": "salary", "agg": "sum"},
+    )
+    assert r.status_code == 403
+    r = await client.get(f"/api/apps/{app_id}/aggregate?metric=salary&agg=sum", headers=alice_auth)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_SCHEMA_INVALID"
+
+    # Exact aggregate + OR filter on the new endpoint.
+    r = await client.post(
+        f"/api/apps/{app_id}/aggregate/query",
+        headers=alice_auth,
+        json={
+            "filter": {
+                "op": "or",
+                "conditions": [
+                    {"column": "status", "op": "eq", "value": "done"},
+                    {"column": "title", "op": "contains", "value": "alpha"},
+                ],
+            },
+            "metric": "amount",
+            "agg": "sum",
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["groups"][0]["value_exact"] == "0.3"
+
+
+async def test_atomic_batch_rows_rollback_replay_and_references(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(
+        srv,
+        agent_id,
+        "alice",
+        columns=[
+            {"name": "title", "type": "string", "required": True},
+            {"name": "status", "type": "enum", "values": ["new", "done"]},
+            {"name": "amount", "type": "decimal", "scale": 2},
+            {"name": "phone", "type": "string", "pii": "phone"},
+        ],
+    )
+    service = _service(srv)
+    app_row = service.get(app_id)
+    await service.create_table(
+        app_row,
+        table_key="items",
+        columns=[
+            {"name": "order_id", "type": "reference", "ref_table": "main"},
+            {"name": "label", "type": "string"},
+        ],
+    )
+
+    payload = {
+        "idempotency_key": "k1",
+        "operations": [
+            {
+                "op": "append",
+                "table": "main",
+                "row": {
+                    "title": "Order A",
+                    "status": "new",
+                    "amount": "19.90",
+                    "phone": "13800138000",
+                },
+                "row_id": "row_order0001",
+            },
+            {
+                "op": "append",
+                "table": "items",
+                "row": {"order_id": "row_order0001", "label": "Line 1"},
+            },
+        ],
+    }
+    r = await client.post(f"/api/apps/{app_id}/rows/batch", headers=alice_auth, json=payload)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["replayed"] is False
+    assert body["batch_id"].startswith("bat_")
+    assert [item["op"] for item in body["results"]] == ["append", "append"]
+    assert body["results"][0]["row_id"] == "row_order0001"
+    assert body["results"][0]["row"]["phone"] == "13800138000"
+    item_row_id = body["results"][1]["row_id"]
+
+    # The idempotency ledger only stores minimal metadata, never PII/row values.
+    assert srv.services is not None
+    with srv.services.db.connect() as conn:
+        stored = conn.execute(
+            "SELECT result_json FROM light_app_batch_operations WHERE batch_id = ?",
+            (body["batch_id"],),
+        ).fetchone()
+    assert stored is not None
+    result_json = str(stored["result_json"])
+    assert "13800138000" not in result_json
+    assert "19.9" not in result_json
+    assert "row_order0001" in result_json
+
+    # Same key + same args replays without duplicating rows.
+    r = await client.post(f"/api/apps/{app_id}/rows/batch", headers=alice_auth, json=payload)
+    assert r.status_code == 200, r.text
+    replay = r.json()
+    assert replay["replayed"] is True
+    assert replay["batch_id"] == body["batch_id"]
+    assert replay["results"][0]["row"]["title"] == "Order A"
+
+    # Same key + different args conflicts.
+    changed = dict(payload)
+    changed["operations"] = [{"op": "append", "table": "main", "row": {"title": "Other"}}]
+    r = await client.post(f"/api/apps/{app_id}/rows/batch", headers=alice_auth, json=changed)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_CONFLICT"
+
+    # A failed operation rolls back everything and reports operation_index.
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/batch",
+        headers=alice_auth,
+        json={
+            "idempotency_key": "k_missing_ref",
+            "operations": [
+                {"op": "append", "table": "main", "row": {"title": "Temp"}},
+                {
+                    "op": "append",
+                    "table": "items",
+                    "row": {"order_id": "row_does_not_exist", "label": "bad"},
+                },
+            ],
+        },
+    )
+    assert r.status_code == 400
+    error = r.json()["error"]
+    assert error["code"] == "APP_ROW_INVALID"
+    assert error["details"]["operation_index"] == 1
+    rows = await client.get(f"/api/apps/{app_id}/rows?table=main", headers=alice_auth)
+    assert [row["title"] for row in rows.json()["rows"]] == ["Order A"]
+
+    # CAS conflict on a later update rolls back the earlier append too.
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/batch",
+        headers=alice_auth,
+        json={
+            "idempotency_key": "k_cas",
+            "operations": [
+                {"op": "append", "table": "main", "row": {"title": "Temp2"}},
+                {
+                    "op": "update",
+                    "table": "main",
+                    "row_id": "row_order0001",
+                    "expected_version": 99,
+                    "row": {"title": "Order A", "amount": "20.00"},
+                },
+            ],
+        },
+    )
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_CONFLICT"
+    assert r.json()["error"]["details"]["operation_index"] == 1
+    rows = await client.get(f"/api/apps/{app_id}/rows?table=main", headers=alice_auth)
+    assert [row["title"] for row in rows.json()["rows"]] == ["Order A"]
+
+    # A referenced parent cannot be deleted while the child still exists.
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/batch",
+        headers=alice_auth,
+        json={
+            "idempotency_key": "k_in_use",
+            "operations": [{"op": "delete", "table": "main", "row_id": "row_order0001"}],
+        },
+    )
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_ROW_IN_USE"
+
+    # Deleting child then parent in one batch is allowed.
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/batch",
+        headers=alice_auth,
+        json={
+            "idempotency_key": "k_delete_both",
+            "operations": [
+                {"op": "delete", "table": "items", "row_id": item_row_id},
+                {"op": "delete", "table": "main", "row_id": "row_order0001"},
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    rows = await client.get(f"/api/apps/{app_id}/rows?table=main", headers=alice_auth)
+    assert rows.json()["rows"] == []
+    items = await client.get(f"/api/apps/{app_id}/rows?table=items", headers=alice_auth)
+    assert items.json()["rows"] == []
+
+    # Trigger events are written inside the batch transaction and roll back with it.
+    await service.set_table_rules(
+        service.get(app_id),
+        table="main",
+        rules={"triggers": {"on_create": {"event_type": "row.created"}}},
+    )
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/batch",
+        headers=alice_auth,
+        json={
+            "idempotency_key": "k_event_ok",
+            "operations": [
+                {
+                    "op": "append",
+                    "table": "main",
+                    "row": {"title": "Evented"},
+                    "row_id": "row_event0001",
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    with srv.services.db.connect() as conn:
+        events = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT event_type, payload_json FROM light_app_events WHERE app_id = ?",
+                (app_id,),
+            ).fetchall()
+        ]
+    assert len(events) == 1 and events[0]["event_type"] == "row.created"
+    r = await client.post(
+        f"/api/apps/{app_id}/rows/batch",
+        headers=alice_auth,
+        json={
+            "idempotency_key": "k_event_rollback",
+            "operations": [
+                {"op": "append", "table": "main", "row": {"title": "Rolled back"}},
+                {"op": "delete", "table": "main", "row_id": "row_missing0001"},
+            ],
+        },
+    )
+    assert r.status_code == 404
+    with srv.services.db.connect() as conn:
+        event_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM light_app_events WHERE app_id = ?", (app_id,)
+        ).fetchone()["c"]
+        titles = [
+            row["values_json"]
+            for row in conn.execute(
+                "SELECT values_json FROM light_app_rows WHERE app_id = ? AND table_key = 'main'",
+                (app_id,),
+            ).fetchall()
+        ]
+    assert int(event_count) == 1
+    assert not any("Rolled back" in str(item) for item in titles)
+
+
+async def test_defaults_backfill_and_schema_change_atomicity(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, srv, alice_auth, _bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(
+        srv,
+        agent_id,
+        "alice",
+        columns=[
+            {"name": "title", "type": "string", "required": True},
+            {"name": "qty", "type": "integer", "default": "1"},
+            {"name": "price", "type": "number"},
+        ],
+    )
+    r = await client.post(
+        f"/api/apps/{app_id}/rows",
+        headers=alice_auth,
+        json={"row": {"title": "A", "price": "2"}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["row"]["qty"] == "1"
+    r = await client.post(
+        f"/api/apps/{app_id}/rows",
+        headers=alice_auth,
+        json={"row": {"title": "B", "qty": "", "price": "3"}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["row"]["qty"] == ""
+    r = await client.post(
+        f"/api/apps/{app_id}/rows",
+        headers=alice_auth,
+        json={"row": {"title": "C", "qty": None, "price": "4"}},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["row"]["qty"] == "1"
+
+    service = _service(srv)
+    app_row = service.get(app_id)
+    new_schema = await service.add_columns(
+        app_row,
+        [
+            {
+                "name": "status",
+                "type": "string",
+                "required": True,
+                "default": "new",
+            }
+        ],
+    )
+    assert new_schema.column("status") is not None
+    assert new_schema.column("status").default == "new"
+    r = await client.get(f"/api/apps/{app_id}/rows?limit=10", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    assert {row["status"] for row in r.json()["rows"]} == {"new"}
+
+    with pytest.raises(OctopError) as required_exc:
+        await service.add_columns(
+            service.get(app_id),
+            [{"name": "must", "type": "string", "required": True}],
+        )
+    assert required_exc.value.code == ErrorCode.APP_SCHEMA_INVALID
+
+    # Retype to decimal carries scale/default; rename preserves other defaults.
+    await service.alter_schema(
+        service.get(app_id),
+        types={"price": {"type": "decimal", "scale": 2, "default": "1.50"}},
+    )
+    schema = await service.read_schema(service.get(app_id))
+    price = schema.column("price")
+    assert price is not None
+    assert price.type == "decimal" and price.scale == 2 and price.default == "1.5"
+    assert schema.column("status").default == "new"  # type: ignore[union-attr]
+
+    await service.alter_schema(service.get(app_id), renames={"title": "name"})
+    renamed = await service.read_schema(service.get(app_id))
+    assert "name" in renamed.names and "title" not in renamed.names
+    assert renamed.column("status").default == "new"  # type: ignore[union-attr]
+    assert renamed.column("price").scale == 2  # type: ignore[union-attr]
+    assert renamed.column("price").default == "1.5"  # type: ignore[union-attr]
+
+    # Failure injection: if the row rewrite fails, schema + rows stay unchanged.
+    rows_before = await client.get(f"/api/apps/{app_id}/rows?limit=10", headers=alice_auth)
+    version_before = renamed.version
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("injected rewrite failure")
+
+    monkeypatch.setattr(service._app_repo, "rewrite_rows_conn", boom)
+    with pytest.raises(RuntimeError, match="injected rewrite failure"):
+        await service.alter_schema(service.get(app_id), renames={"name": "title"})
+    after = await service.read_schema(service.get(app_id))
+    assert after.version == version_before
+    assert "name" in after.names and "title" not in after.names
+    rows_after = await client.get(f"/api/apps/{app_id}/rows?limit=10", headers=alice_auth)
+    assert rows_after.json()["rows"] == rows_before.json()["rows"]
+
+
+async def test_delete_table_guards_and_cleanup(
+    env_alice_bob_agent: tuple[httpx.AsyncClient, OctopServer, dict[str, str], dict[str, str], str],
+) -> None:
+    client, srv, alice_auth, bob_auth, agent_id = env_alice_bob_agent
+    app_id = await _create_app(srv, agent_id, "alice")
+    service = _service(srv)
+    row = service.get(app_id)
+    await service.create_table(
+        row,
+        table_key="orders",
+        columns=[{"name": "title", "type": "string"}],
+    )
+    await service.create_table(
+        row,
+        table_key="items",
+        columns=[
+            {"name": "order_id", "type": "reference", "ref_table": "orders"},
+            {"name": "label", "type": "string"},
+        ],
+    )
+    order = await client.post(
+        f"/api/apps/{app_id}/rows",
+        headers=alice_auth,
+        json={"table": "orders", "row": {"title": "O1"}},
+    )
+    assert order.status_code == 200, order.text
+    order_id = order.json()["row_id"]
+    item = await client.post(
+        f"/api/apps/{app_id}/rows",
+        headers=alice_auth,
+        json={"table": "items", "row": {"order_id": order_id, "label": "L1"}},
+    )
+    assert item.status_code == 200, item.text
+    item_row_id = item.json()["row_id"]
+
+    # Add an entity binding row to verify drop_table removes it but keeps the entity.
+    assert srv.services is not None
+    with srv.services.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workspaces(workspace_id, name, kind, status, settings_json, created_at, updated_at) "
+            "VALUES ('ws_test_drop', 'test', 'team', 'active', '{}', 1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO entities(entity_id, workspace_id, type_key, entity_key, canonical_name, "
+            "properties_json, status, source_kind, version, created_at, updated_at) "
+            "VALUES ('ent_test_drop', 'ws_test_drop', 'item', 'k1', 'K', '{}', 'active', 'manual', 1, 1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO entity_bindings(binding_id, workspace_id, entity_id, app_id, table_key, "
+            "row_id, column_name, binding_kind, created_at, updated_at) "
+            "VALUES ('bind_test_drop', 'ws_test_drop', 'ent_test_drop', ?, 'items', ?, '', 'record', 1, 1)",
+            (app_id, item_row_id),
+        )
+
+    r = await client.delete(f"/api/apps/{app_id}/tables/main?confirm=main", headers=alice_auth)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_SCHEMA_INVALID"
+
+    r = await client.delete(f"/api/apps/{app_id}/tables/orders?confirm=wrong", headers=alice_auth)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "APP_SCHEMA_INVALID"
+
+    # Referenced table cannot be deleted.
+    r = await client.delete(f"/api/apps/{app_id}/tables/orders?confirm=orders", headers=alice_auth)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_ROW_IN_USE"
+
+    # An active public snapshot also blocks deletion until revoked.
+    visible = await client.patch(
+        f"/api/apps/{app_id}/tables/items",
+        headers=alice_auth,
+        json={"public_visible": True},
+    )
+    assert visible.status_code == 200, visible.text
+    await service.write_html(service.get(app_id), "<h1>Public</h1>")
+    published = await client.post(
+        f"/api/apps/{app_id}/publication",
+        headers=alice_auth,
+        json={"ttl_days": 0},
+    )
+    assert published.status_code == 200, published.text
+    r = await client.delete(f"/api/apps/{app_id}/tables/items?confirm=items", headers=alice_auth)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_ROW_IN_USE"
+    revoked = await client.delete(f"/api/apps/{app_id}/publication", headers=alice_auth)
+    assert revoked.status_code == 200, revoked.text
+
+    # edit_structure collaborators are not allowed to delete tables.
+    shared = await client.put(
+        f"/api/apps/{app_id}/shares",
+        headers=alice_auth,
+        json={"shares": [{"username": "bob", "permission": "edit_structure"}]},
+    )
+    assert shared.status_code == 200, shared.text
+    r = await client.delete(f"/api/apps/{app_id}/tables/items?confirm=items", headers=bob_auth)
+    assert r.status_code == 403
+
+    r = await client.delete(f"/api/apps/{app_id}/tables/items?confirm=items", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    deleted = r.json()
+    assert deleted["table_key"] == "items"
+    assert deleted["deleted_rows"] == 1
+    assert deleted["deleted_entity_bindings"] == 1
+    with srv.services.db.connect() as conn:
+        bindings = conn.execute(
+            "SELECT COUNT(*) AS c FROM entity_bindings WHERE app_id = ? AND table_key = 'items'",
+            (app_id,),
+        ).fetchone()
+        entities = conn.execute(
+            "SELECT COUNT(*) AS c FROM entities WHERE entity_id = 'ent_test_drop'"
+        ).fetchone()
+    assert int(bindings["c"]) == 0
+    assert int(entities["c"]) == 1
+    tables = await client.get(f"/api/apps/{app_id}/tables", headers=alice_auth)
+    assert {item["table_key"] for item in tables.json()["tables"]} == {"main", "orders"}
+
+    # Once the reference is gone, the parent table can be dropped (after its
+    # data-source binding is removed).
+    assert srv.services is not None
+    alice = srv.services.user_repo.get_by_username("alice")
+    assert alice is not None
+    service.save_source(
+        service.get(app_id),
+        source_id="src_drop_test",
+        table_key="orders",
+        kind="workspace_file",
+        mode="append",
+        schedule_seconds=0,
+        params={"path": "inbound/imports/orders.csv"},
+        created_by=alice.id,
+    )
+    r = await client.delete(f"/api/apps/{app_id}/tables/orders?confirm=orders", headers=alice_auth)
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "APP_ROW_IN_USE"
+    service.delete_source(service.get(app_id), "src_drop_test")
+    r = await client.delete(f"/api/apps/{app_id}/tables/orders?confirm=orders", headers=alice_auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted_rows"] == 1
+    tables = await client.get(f"/api/apps/{app_id}/tables", headers=alice_auth)
+    assert {item["table_key"] for item in tables.json()["tables"]} == {"main"}
 
 
 async def test_outbound_webhook_crud_and_emit(

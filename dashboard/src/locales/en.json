@@ -200,6 +200,7 @@
     "APP_FORBIDDEN": "You do not have permission to access this MiniApp.",
     "APP_NAME_INVALID": "Invalid app name.",
     "APP_SCHEMA_INVALID": "Invalid app schema.",
+    "APP_QUERY_INVALID": "Invalid app query.",
     "APP_ROW_INVALID": "Invalid row.",
     "APP_PII_UNMARKED": "This column contains sensitive data. Mark it as PII or move the value to a protected column.",
     "APP_HTML_INVALID": "Invalid app HTML.",
@@ -3107,6 +3108,7 @@
       "typeText": "Long text",
       "typeInteger": "Integer",
       "typeNumber": "Number",
+      "typeDecimal": "Decimal",
       "typeBoolean": "Yes / No",
       "typeDate": "Date",
       "typeDatetime": "Date & time"

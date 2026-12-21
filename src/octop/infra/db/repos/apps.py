@@ -8,7 +8,9 @@ and permission checks do not need to touch every agent workspace.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +20,10 @@ from octop.infra.utils.ulid import new_short_id
 
 # Called inside the row-write transaction: (conn, row_id, new, old, deleted).
 EntityRowHook = Callable[[Any, str, dict[str, str], dict[str, str] | None, bool], None]
+
+
+class SchemaConflictError(RuntimeError):
+    """The table metadata or schema_version changed under a write transaction."""
 
 
 def _parse_row_values(raw: Any) -> dict[str, str]:
@@ -367,6 +373,52 @@ class LightAppRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
 
+    @property
+    def db(self) -> DatabasePool:
+        return self._db
+
+    @contextmanager
+    def transaction(self) -> Iterator[Any]:
+        """Run a multi-statement row write under one DB transaction."""
+        with self._db.transaction() as conn:
+            yield conn
+
+    def _check_schema_version_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        expected_version: int,
+        *,
+        exclusive: bool = False,
+    ) -> None:
+        sql = "SELECT schema_version FROM light_app_tables WHERE app_id = ? AND table_key = ?"
+        if self._db.dialect == "postgresql":
+            sql += " FOR UPDATE" if exclusive else " FOR SHARE"
+        row = conn.execute(sql, (app_id, table_key)).fetchone()
+        if row is None or int(row["schema_version"] or 1) != int(expected_version):
+            raise SchemaConflictError(
+                f"table {table_key!r} metadata or schema changed; reload and retry"
+            )
+
+    def acquire_tables_for_write_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        expected_versions: Mapping[str, int],
+        *,
+        exclusive: bool = False,
+    ) -> None:
+        """Lock/check table metadata rows in deterministic order."""
+        for table_key in sorted(expected_versions):
+            self._check_schema_version_conn(
+                conn,
+                app_id,
+                table_key,
+                expected_versions[table_key],
+                exclusive=exclusive,
+            )
+
     def allocate_id(self) -> str:
         for _ in range(16):
             app_id = f"app_{new_short_id(10)}"
@@ -530,6 +582,7 @@ class LightAppRepo:
         row_owner_user_id: int | None = None,
         row_id: str | None = None,
         entity_hook: EntityRowHook | None = None,
+        expected_schema_version: int | None = None,
     ) -> tuple[int, LightAppDataRow]:
         """Insert one row, or return the existing row for an idempotent retry."""
         ts = now_ts()
@@ -537,6 +590,8 @@ class LightAppRepo:
         rid = row_id or f"row_{new_short_id(12)}"
         owner = row_owner_user_id if row_owner_user_id is not None else created_by
         with self._db.transaction() as conn:
+            if expected_schema_version is not None:
+                self._check_schema_version_conn(conn, app_id, table_key, expected_schema_version)
             if client_request_id is not None:
                 existing = conn.execute(
                     "SELECT * FROM light_app_rows WHERE app_id = ? AND client_request_id = ?",
@@ -624,6 +679,7 @@ class LightAppRepo:
         row_owner_user_id: int | None = None,
         row_ids: Sequence[str] | None = None,
         entity_hook: EntityRowHook | None = None,
+        expected_schema_version: int | None = None,
     ) -> int:
         """Bulk-insert rows and update the table stats once.
 
@@ -642,6 +698,8 @@ class LightAppRepo:
             for index in range(len(rows))
         ]
         with self._db.transaction() as conn:
+            if expected_schema_version is not None:
+                self._check_schema_version_conn(conn, app_id, table_key, expected_schema_version)
             for index, payload in enumerate(payloads):
                 conn.execute(
                     "INSERT INTO light_app_rows("
@@ -755,6 +813,161 @@ class LightAppRepo:
                 total = int(count["c"]) if count else 0
         return map_rows(rows, LightAppDataRow), total
 
+    @staticmethod
+    def _escape_like(value: str) -> str:
+        return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+    def _compile_dsl_node(self, node: Mapping[str, object]) -> tuple[str, list[object]] | None:
+        kind = node.get("kind")
+        if kind == "group":
+            group_op = node.get("op")
+            children = node.get("children")
+            if group_op not in {"and", "or"} or not isinstance(children, list) or not children:
+                return None
+            parts: list[str] = []
+            params: list[object] = []
+            for child in children:
+                if not isinstance(child, Mapping):
+                    return None
+                compiled = self._compile_dsl_node(child)
+                if compiled is None:
+                    return None
+                sql, child_params = compiled
+                parts.append(f"({sql})")
+                params.extend(child_params)
+            joiner = " AND " if group_op == "and" else " OR "
+            return "(" + joiner.join(parts) + ")", params
+        if kind != "leaf":
+            return None
+        mode = node.get("mode")
+        column = node.get("column")
+        op = node.get("op")
+        if (
+            not isinstance(column, str)
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", column)
+            or not isinstance(op, str)
+            or mode not in {"text", "bool", "date"}
+        ):
+            return None
+        expr = self._row_text_expr(column)
+        coalesced = f"COALESCE({expr}, '')"
+        if op == "is_empty":
+            return f"{coalesced} = ''", []
+        if op == "not_empty":
+            return f"{coalesced} <> ''", []
+        if mode in {"text", "bool"}:
+            lowered = f"LOWER({coalesced})"
+            guard = f"({coalesced} <> '' AND " if mode == "bool" else "("
+            guard_close = ")"
+            if op == "eq":
+                value = node.get("value")
+                if not isinstance(value, str):
+                    return None
+                return f"{guard}{lowered} = ?{guard_close}", [value.strip().lower()]
+            if op == "ne":
+                value = node.get("value")
+                if not isinstance(value, str):
+                    return None
+                return f"{guard}{lowered} != ?{guard_close}", [value.strip().lower()]
+            if op == "in":
+                values = node.get("values")
+                if not isinstance(values, list) or not values:
+                    return None
+                if not all(isinstance(item, str) for item in values):
+                    return None
+                placeholders = ", ".join("?" for _ in values)
+                return f"{lowered} IN ({placeholders})", [
+                    str(item).strip().lower() for item in values
+                ]
+            if op == "contains" and mode == "text":
+                value = node.get("value")
+                if not isinstance(value, str):
+                    return None
+                pattern = "%" + self._escape_like(value.strip().lower()) + "%"
+                return f"{lowered} LIKE ? ESCAPE '!'", [pattern]
+            return None
+        # date mode: only compare non-empty canonical dates
+        guard = f"{coalesced} <> ''"
+        if op in {"eq", "ne", "gt", "gte", "lt", "lte"}:
+            value = node.get("value")
+            if not isinstance(value, str):
+                return None
+            operators = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+            return f"({guard} AND {coalesced} {operators[op]} ?)", [value]
+        if op == "in":
+            values = node.get("values")
+            if not isinstance(values, list) or not values:
+                return None
+            if not all(isinstance(item, str) for item in values):
+                return None
+            placeholders = ", ".join("?" for _ in values)
+            return f"({guard} AND {coalesced} IN ({placeholders}))", [str(item) for item in values]
+        return None
+
+    def query_data_rows_dsl(
+        self,
+        app_id: str,
+        table_key: str,
+        *,
+        filter_node: Mapping[str, object] | None,
+        filter_present: bool,
+        sort_entries: Sequence[tuple[str, str, str]],
+        limit: int,
+        offset: int,
+        created_by: int | None = None,
+    ) -> tuple[list[LightAppDataRow], int] | None:
+        """Structured-DSL query pushed down to SQL when provably equivalent.
+
+        Returns ``None`` when a predicate cannot be compiled; the caller then
+        falls back to exact Python evaluation.
+        """
+        where = "app_id = ? AND table_key = ?"
+        params: list[object] = [app_id, table_key]
+        if created_by is not None:
+            where += " AND COALESCE(row_owner_user_id, created_by) = ?"
+            params.append(created_by)
+        if filter_present:
+            if filter_node is None:
+                return None
+            compiled = self._compile_dsl_node(filter_node)
+            if compiled is None:
+                return None
+            filter_sql, filter_params = compiled
+            where += f" AND ({filter_sql})"
+            params.extend(filter_params)
+        order_parts: list[str] = []
+        for column, direction, mode in sort_entries:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", column):
+                return None
+            if direction not in {"asc", "desc"} or mode not in {"text", "bool", "date"}:
+                return None
+            direction_sql = "DESC" if direction == "desc" else "ASC"
+            expr = self._row_text_expr(column)
+            if mode == "text":
+                key = f"LOWER(COALESCE({expr}, ''))"
+                order_parts.append(f"{key} {direction_sql}")
+            else:
+                blank = f"CASE WHEN COALESCE({expr}, '') = '' THEN 1 ELSE 0 END"
+                key = f"LOWER(COALESCE({expr}, ''))" if mode == "bool" else f"COALESCE({expr}, '')"
+                order_parts.append(f"{blank} ASC, {key} {direction_sql}")
+        order_parts.append("id ASC")
+        order_sql = ", ".join(order_parts)
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT *, COUNT(*) OVER() AS __row_total FROM light_app_rows "
+                f"WHERE {where} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                (*params, int(limit), int(offset)),
+            ).fetchall()
+            if rows:
+                total = int(rows[0]["__row_total"])
+            else:
+                count = conn.execute(
+                    f"SELECT COUNT(*) AS c FROM light_app_rows WHERE {where}",
+                    tuple(params),
+                ).fetchone()
+                total = int(count["c"]) if count else 0
+        return map_rows(rows, LightAppDataRow), total
+
     def list_all_data_rows(self, app_id: str, table_key: str) -> list[LightAppDataRow]:
         with self._db.connect() as conn:
             rows = conn.execute(
@@ -861,6 +1074,7 @@ class LightAppRepo:
         history_actor: str | None = None,
         history_source: str = "",
         entity_hook: EntityRowHook | None = None,
+        expected_schema_version: int | None = None,
     ) -> LightAppDataRow | None:
         """Update one row with an optional CAS check; None means stale/missing.
 
@@ -877,6 +1091,10 @@ class LightAppRepo:
             ).fetchone()
             if existing is None:
                 return None
+            if expected_schema_version is not None:
+                self._check_schema_version_conn(
+                    conn, app_id, str(existing["table_key"]), expected_schema_version
+                )
             if expected_version is not None and int(existing["version"]) != expected_version:
                 return None
             old_len = len(str(existing["values_json"]))
@@ -931,6 +1149,7 @@ class LightAppRepo:
         history_actor: str | None = None,
         history_source: str = "",
         entity_hook: EntityRowHook | None = None,
+        expected_schema_version: int | None = None,
     ) -> bool:
         """Delete one row with an optional CAS check."""
         with self._db.transaction() as conn:
@@ -940,6 +1159,10 @@ class LightAppRepo:
             ).fetchone()
             if existing is None:
                 return False
+            if expected_schema_version is not None:
+                self._check_schema_version_conn(
+                    conn, app_id, str(existing["table_key"]), expected_schema_version
+                )
             if expected_version is not None and int(existing["version"]) != expected_version:
                 return False
             cursor = conn.execute(
@@ -979,6 +1202,380 @@ class LightAppRepo:
                 )
         return True
 
+    # ----- conn-scoped helpers for atomic multi-row batches (PR-C) -----
+
+    def get_data_row_conn(self, conn: Any, app_id: str, row_id: str) -> LightAppDataRow | None:
+        row = conn.execute(
+            "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
+            (app_id, row_id),
+        ).fetchone()
+        return LightAppDataRow.from_row(row) if row else None
+
+    def get_row_by_client_request_id_conn(
+        self, conn: Any, app_id: str, client_request_id: str
+    ) -> LightAppDataRow | None:
+        row = conn.execute(
+            "SELECT * FROM light_app_rows WHERE app_id = ? AND client_request_id = ?",
+            (app_id, client_request_id),
+        ).fetchone()
+        return LightAppDataRow.from_row(row) if row else None
+
+    def row_id_exists_conn(self, conn: Any, row_id: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 AS ok FROM light_app_rows WHERE row_id = ? LIMIT 1",
+            (row_id,),
+        ).fetchone()
+        return row is not None
+
+    def row_exists_conn(self, conn: Any, app_id: str, table_key: str, row_id: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 AS ok FROM light_app_rows "
+            "WHERE app_id = ? AND table_key = ? AND row_id = ? LIMIT 1",
+            (app_id, table_key, row_id),
+        ).fetchone()
+        return row is not None
+
+    def count_rows_conn(self, conn: Any, app_id: str, table_key: str) -> int:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM light_app_rows WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def get_table_stats_conn(self, conn: Any, app_id: str, table_key: str) -> tuple[int, int]:
+        row = conn.execute(
+            "SELECT row_count, data_bytes FROM light_app_tables WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        ).fetchone()
+        if row is None:
+            return 0, 0
+        return int(row["row_count"] or 0), int(row["data_bytes"] or 0)
+
+    def has_inbound_reference_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        target_table: str,
+        target_row_id: str,
+        ref_columns: Sequence[tuple[str, str]],
+    ) -> tuple[str, str] | None:
+        """Return the first (source_table, column) still pointing at this row."""
+        for source_table, column in ref_columns:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", column):
+                continue
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", source_table):
+                continue
+            expr = self._row_text_expr(column)
+            row = conn.execute(
+                f"SELECT row_id FROM light_app_rows WHERE app_id = ? AND table_key = ? "
+                f"AND COALESCE({expr}, '') = ? LIMIT 1",
+                (app_id, source_table, target_row_id),
+            ).fetchone()
+            if row is not None:
+                return source_table, column
+        return None
+
+    def insert_row_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        values: dict[str, str],
+        *,
+        row_id: str,
+        source: str = "manual",
+        client_request_id: str | None = None,
+        created_by: int | None = None,
+        row_owner_user_id: int | None = None,
+        entity_hook: EntityRowHook | None = None,
+    ) -> LightAppDataRow:
+        ts = now_ts()
+        payload = json.dumps(values, ensure_ascii=False)
+        owner = row_owner_user_id if row_owner_user_id is not None else created_by
+        conn.execute(
+            "INSERT INTO light_app_rows("
+            "row_id, app_id, table_key, values_json, version, source, "
+            "client_request_id, created_by, row_owner_user_id, created_at, updated_at"
+            ") VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+            (
+                row_id,
+                app_id,
+                table_key,
+                payload,
+                source,
+                client_request_id,
+                created_by,
+                owner,
+                ts,
+                ts,
+            ),
+        )
+        self._adjust_table_stats(
+            conn,
+            app_id,
+            table_key,
+            row_delta=1,
+            bytes_delta=len(payload),
+        )
+        if entity_hook is not None:
+            entity_hook(conn, row_id, values, None, False)
+        return LightAppDataRow(
+            row_id=row_id,
+            app_id=app_id,
+            table_key=table_key,
+            values=dict(values),
+            version=1,
+            source=source,
+            created_by=created_by,
+            created_at=ts,
+            updated_at=ts,
+            row_owner_user_id=owner,
+        )
+
+    def update_row_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        row_id: str,
+        values: dict[str, str],
+        *,
+        expected_version: int | None = None,
+        history_actor: str | None = None,
+        history_source: str = "",
+        entity_hook: EntityRowHook | None = None,
+    ) -> LightAppDataRow | None:
+        ts = now_ts()
+        payload = json.dumps(values, ensure_ascii=False)
+        existing = conn.execute(
+            "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
+            (app_id, row_id),
+        ).fetchone()
+        if existing is None:
+            return None
+        if expected_version is not None and int(existing["version"]) != expected_version:
+            return None
+        old_len = len(str(existing["values_json"]))
+        cursor = conn.execute(
+            "UPDATE light_app_rows SET values_json = ?, version = version + 1, updated_at = ? "
+            "WHERE app_id = ? AND row_id = ? AND version = ?",
+            (payload, ts, app_id, row_id, int(existing["version"])),
+        )
+        if cursor.rowcount == 0:
+            return None
+        self._adjust_table_stats(
+            conn,
+            app_id,
+            str(existing["table_key"]),
+            row_delta=0,
+            bytes_delta=len(payload) - old_len,
+        )
+        updated = conn.execute(
+            "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
+            (app_id, row_id),
+        ).fetchone()
+        if history_actor is not None:
+            self._insert_row_history_conn(
+                conn,
+                app_id=app_id,
+                table_key=str(existing["table_key"]),
+                row_id=row_id,
+                version=int(updated["version"]),
+                action="update",
+                actor=history_actor,
+                source=history_source,
+                before_json=str(existing["values_json"]),
+                after_json=payload,
+                changed_at=ts,
+            )
+        if entity_hook is not None:
+            entity_hook(
+                conn,
+                row_id,
+                values,
+                _parse_row_values(existing["values_json"]),
+                False,
+            )
+        return LightAppDataRow.from_row(updated)
+
+    def delete_row_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        row_id: str,
+        *,
+        expected_version: int | None = None,
+        history_actor: str | None = None,
+        history_source: str = "",
+        entity_hook: EntityRowHook | None = None,
+    ) -> bool:
+        existing = conn.execute(
+            "SELECT * FROM light_app_rows WHERE app_id = ? AND row_id = ?",
+            (app_id, row_id),
+        ).fetchone()
+        if existing is None:
+            return False
+        if expected_version is not None and int(existing["version"]) != expected_version:
+            return False
+        cursor = conn.execute(
+            "DELETE FROM light_app_rows WHERE app_id = ? AND row_id = ? AND version = ?",
+            (app_id, row_id, int(existing["version"])),
+        )
+        if cursor.rowcount == 0:
+            return False
+        self._adjust_table_stats(
+            conn,
+            app_id,
+            str(existing["table_key"]),
+            row_delta=-1,
+            bytes_delta=-len(str(existing["values_json"])),
+        )
+        if history_actor is not None:
+            self._insert_row_history_conn(
+                conn,
+                app_id=app_id,
+                table_key=str(existing["table_key"]),
+                row_id=row_id,
+                version=int(existing["version"]),
+                action="delete",
+                actor=history_actor,
+                source=history_source,
+                before_json=str(existing["values_json"]),
+                after_json=None,
+                changed_at=now_ts(),
+            )
+        if entity_hook is not None:
+            entity_hook(
+                conn,
+                row_id,
+                {},
+                _parse_row_values(existing["values_json"]),
+                True,
+            )
+        return True
+
+    @staticmethod
+    def insert_row_history_conn(
+        conn: Any,
+        *,
+        app_id: str,
+        table_key: str,
+        row_id: str,
+        version: int,
+        action: str,
+        actor: str,
+        source: str,
+        before_json: str | None,
+        after_json: str | None,
+        changed_at: int,
+    ) -> None:
+        LightAppRepo._insert_row_history_conn(
+            conn,
+            app_id=app_id,
+            table_key=table_key,
+            row_id=row_id,
+            version=version,
+            action=action,
+            actor=actor,
+            source=source,
+            before_json=before_json,
+            after_json=after_json,
+            changed_at=changed_at,
+        )
+
+    def list_data_rows_conn(self, conn: Any, app_id: str, table_key: str) -> list[LightAppDataRow]:
+        rows = conn.execute(
+            "SELECT * FROM light_app_rows WHERE app_id = ? AND table_key = ? ORDER BY id",
+            (app_id, table_key),
+        ).fetchall()
+        return map_rows(rows, LightAppDataRow)
+
+    def table_exists_conn(self, conn: Any, app_id: str, table_key: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 AS ok FROM light_app_tables WHERE app_id = ? AND table_key = ? LIMIT 1",
+            (app_id, table_key),
+        ).fetchone()
+        return row is not None
+
+    def set_table_schema_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        schema_json: str,
+        schema_version: int,
+    ) -> None:
+        conn.execute(
+            "UPDATE light_app_tables SET schema_json = ?, schema_version = ?, updated_at = ? "
+            "WHERE app_id = ? AND table_key = ?",
+            (schema_json, schema_version, now_ts(), app_id, table_key),
+        )
+
+    def rewrite_rows_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+        rows: list[tuple[str, dict[str, str]]],
+    ) -> None:
+        """Rewrite every row in an existing transaction (schema migration)."""
+        ts = now_ts()
+        payloads = [(json.dumps(values, ensure_ascii=False), row_id) for row_id, values in rows]
+        total_bytes = sum(len(payload.encode("utf-8")) for payload, _ in payloads)
+        for payload, row_id in payloads:
+            conn.execute(
+                "UPDATE light_app_rows SET values_json = ?, version = version + 1, "
+                "updated_at = ? WHERE app_id = ? AND row_id = ?",
+                (payload, ts, app_id, row_id),
+            )
+        conn.execute(
+            "UPDATE light_app_tables SET data_bytes = ?, data_version = data_version + 1, "
+            "updated_at = ? WHERE app_id = ? AND table_key = ?",
+            (total_bytes, ts, app_id, table_key),
+        )
+        self._refresh_app_totals_conn(conn, app_id)
+
+    def drop_table_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        table_key: str,
+    ) -> tuple[int, int, int]:
+        """Delete one table and its rows/history/entity bindings in a txn."""
+        row_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM light_app_rows WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        ).fetchone()
+        history_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM light_app_row_history WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        ).fetchone()
+        binding_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM entity_bindings WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        ).fetchone()
+        conn.execute(
+            "DELETE FROM entity_bindings WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        )
+        conn.execute(
+            "DELETE FROM light_app_row_history WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        )
+        conn.execute(
+            "DELETE FROM light_app_rows WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        )
+        conn.execute(
+            "DELETE FROM light_app_tables WHERE app_id = ? AND table_key = ?",
+            (app_id, table_key),
+        )
+        self._refresh_app_totals_conn(conn, app_id)
+        return (
+            int(row_count["c"]) if row_count else 0,
+            int(history_count["c"]) if history_count else 0,
+            int(binding_count["c"]) if binding_count else 0,
+        )
+
     def replace_data_rows(
         self,
         app_id: str,
@@ -990,6 +1587,7 @@ class LightAppRepo:
         row_owner_user_id: int | None = None,
         history_actor: str | None = None,
         entity_hook: EntityRowHook | None = None,
+        expected_schema_version: int | None = None,
     ) -> int:
         """Replace every row of one table in a single transaction.
 
@@ -1002,6 +1600,8 @@ class LightAppRepo:
         payloads = [json.dumps(values, ensure_ascii=False) for values in rows]
         total_bytes = sum(len(payload.encode("utf-8")) for payload in payloads)
         with self._db.transaction() as conn:
+            if expected_schema_version is not None:
+                self._check_schema_version_conn(conn, app_id, table_key, expected_schema_version)
             previous: list[DbRow] = []
             if history_actor is not None or entity_hook is not None:
                 previous = conn.execute(
@@ -1072,6 +1672,8 @@ class LightAppRepo:
         app_id: str,
         table_key: str,
         rows: list[tuple[str, dict[str, str]]],
+        *,
+        expected_schema_version: int | None = None,
     ) -> None:
         """Rewrite the values of existing rows, keeping ids and versions."""
         if not rows:
@@ -1080,6 +1682,8 @@ class LightAppRepo:
         payloads = [(json.dumps(values, ensure_ascii=False), row_id) for row_id, values in rows]
         total_bytes = sum(len(payload.encode("utf-8")) for payload, _ in payloads)
         with self._db.transaction() as conn:
+            if expected_schema_version is not None:
+                self._check_schema_version_conn(conn, app_id, table_key, expected_schema_version)
             for payload, row_id in payloads:
                 conn.execute(
                     "UPDATE light_app_rows SET values_json = ?, version = version + 1, "

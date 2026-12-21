@@ -34,7 +34,7 @@ def _version(db: SqlitePool) -> int:
 
 
 def test_workspace_tables_and_columns_exist(db: SqlitePool) -> None:
-    assert _version(db) == 62
+    assert _version(db) == 63
     with db.connect() as conn:
         tables = {
             r["name"]
@@ -152,7 +152,7 @@ def test_v52_watermark_recreates_workspace_schema(tmp_path: Path) -> None:
 
     run_migrations(pool)
 
-    assert _version(pool) == 62
+    assert _version(pool) == 63
     repo = WorkspaceRepo(pool)
     assert repo.get(f"ws_u{uid}") is not None
     assert repo.get_member(f"ws_u{uid}", uid) is not None

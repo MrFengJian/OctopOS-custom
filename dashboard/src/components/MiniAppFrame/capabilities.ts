@@ -66,6 +66,7 @@ const METHOD_CAPABILITY: Record<string, string> = {
   append: CAP.DATA_WRITE,
   update: CAP.DATA_WRITE,
   updateMany: CAP.DATA_WRITE,
+  batch: CAP.DATA_WRITE,
   remove: CAP.DATA_WRITE,
   generate: CAP.AI_GENERATE,
   upload: CAP.ASSET_WRITE,

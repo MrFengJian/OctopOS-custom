@@ -28,6 +28,13 @@ vi.mock("../../api/modules/apps", () => ({
   appsApi: {
     getHtml: vi.fn(async () => "<html><body>app</body></html>"),
     rows: vi.fn(async () => ({ rows: [] })),
+    rowsQuery: vi.fn(async () => ({ rows: [] })),
+    aggregateQuery: vi.fn(async () => ({ groups: [] })),
+    batchRows: vi.fn(async () => ({
+      batch_id: "bat_1",
+      replayed: false,
+      results: [],
+    })),
     appendRow: vi.fn(async () => ({ row_id: "row_1" })),
     updateRow: vi.fn(async () => ({ row_id: "row_1", row: {}, version: 2 })),
     deleteRow: vi.fn(async () => ({ deleted: "row_1" })),
@@ -189,6 +196,42 @@ describe("MiniAppFrame write bridge", () => {
         { status: "pending" },
         "-qty",
         false,
+      ),
+    );
+  });
+
+  it("routes typed DSL queries to rowsQuery and forwards batches", async () => {
+    const { frame } = await mountFrame(["data.read", "data.write"]);
+
+    send(frame, "rows", {
+      limit: 10,
+      filter: { column: "status", op: "eq", value: "new" },
+      sort: [{ column: "created", direction: "desc" }],
+      fields: ["status"],
+    });
+
+    await waitFor(() =>
+      expect(appsApi.rowsQuery).toHaveBeenCalledWith("app_1", {
+        table: "main",
+        filter: { column: "status", op: "eq", value: "new" },
+        sort: [{ column: "created", direction: "desc" }],
+        fields: ["status"],
+        limit: 10,
+        offset: undefined,
+        expandRefs: false,
+      }),
+    );
+
+    send(frame, "batch", {
+      operations: [{ op: "append", table: "main", row: { title: "x" } }],
+      idempotencyKey: "k1",
+    });
+
+    await waitFor(() =>
+      expect(appsApi.batchRows).toHaveBeenCalledWith(
+        "app_1",
+        [{ op: "append", table: "main", row: { title: "x" } }],
+        "k1",
       ),
     );
   });

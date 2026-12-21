@@ -525,6 +525,7 @@
     "APP_FORBIDDEN": "没有权限访问该小程序。",
     "APP_NAME_INVALID": "小程序名称无效。",
     "APP_SCHEMA_INVALID": "小程序字段定义无效。",
+    "APP_QUERY_INVALID": "小程序查询条件无效。",
     "APP_ROW_NOT_FOUND": "未找到该记录。",
     "APP_ROW_IN_USE": "该记录仍被 {table}.{column} 引用，请先解除引用。",
     "APP_CONFLICT": "该记录已被修改，请刷新后重试。",

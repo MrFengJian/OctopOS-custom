@@ -30,6 +30,7 @@ import time
 import zipfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 
@@ -41,6 +42,7 @@ from octop.infra.apps import access as app_access
 from octop.infra.apps import aggregate as app_aggregate
 from octop.infra.apps import capabilities as app_capabilities
 from octop.infra.apps import limits as app_limits
+from octop.infra.apps import query as app_query
 from octop.infra.apps import upload_sessions
 from octop.infra.apps.importer import parse_import_file
 from octop.infra.apps.inspect import detect_pii, inspect_file
@@ -71,6 +73,7 @@ from octop.infra.apps.models import (
     validate_row,
     validate_table_key,
 )
+from octop.infra.apps.numbers import parse_decimal as _parse_decimal_cell
 from octop.infra.apps.pii import find_unmarked_pii
 from octop.infra.apps.pii import redact_text as redact_pii_text
 from octop.infra.apps.preview import PREVIEW_FILENAME, validate_preview_svg
@@ -109,6 +112,10 @@ from octop.infra.db.repos.app_access import (
     is_unique_violation,
 )
 from octop.infra.db.repos.app_access_codes import AppAccessCodeRepo, AppAccessCodeRow
+from octop.infra.db.repos.app_batch_operations import (
+    LightAppBatchOperationRepo,
+    LightAppBatchOperationRow,
+)
 from octop.infra.db.repos.app_bindings import (
     BINDING_PROVIDERS,
     BUILTIN_BINDING_ID,
@@ -161,6 +168,7 @@ from octop.infra.db.repos.apps import (
     LightAppRepo,
     LightAppRow,
     LightAppSourceRow,
+    SchemaConflictError,
 )
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
@@ -547,6 +555,25 @@ SERVICE_TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
 APP_EVENT_RETENTION_SECONDS = 30 * 24 * 3600
 APP_EVENT_KEEP = 500
 APP_EVENT_MAX_PAYLOAD_BYTES = 64 * 1024
+BATCH_MAX_OPERATIONS = 100
+BATCH_MAX_REQUEST_BYTES = 1024 * 1024
+BATCH_IDEMPOTENCY_TTL_SECONDS = 7 * 24 * 3600
+BATCH_ROW_ID_RE = re.compile(r"^row_[0-9A-Za-z]{6,32}$")
+BATCH_ALLOWED_OP_KEYS = frozenset(
+    {
+        "op",
+        "table",
+        "row",
+        "row_id",
+        "expected_version",
+        "client_request_id",
+    }
+)
+
+
+class _BatchLedgerConflict(Exception):
+    """A concurrent batch committed the same idempotency key."""
+
 
 ROW_HISTORY_RETENTION_DAYS = 90
 """Row-history entries older than this are trimmed by the app scheduler."""
@@ -747,7 +774,16 @@ def _select_sheet_report(report: Mapping[str, Any], sheet: str | None) -> dict[s
     raise _invalid(ErrorCode.APP_ROW_INVALID, f"sheet not found: {sheet!r}")
 
 
-_QUICK_COLUMN_TYPES = {"string", "text", "integer", "number", "boolean", "date", "datetime"}
+_QUICK_COLUMN_TYPES = {
+    "string",
+    "text",
+    "integer",
+    "number",
+    "decimal",
+    "boolean",
+    "date",
+    "datetime",
+}
 
 
 def _quick_columns(report: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -1123,6 +1159,16 @@ def _row_sort_key(value: object, numeric: bool) -> tuple[int, float, str]:
     return (0, 0.0, text.casefold())
 
 
+def _decimal_sort_key(value: object) -> tuple[int, Decimal, str]:
+    text = str(value if value is not None else "").strip()
+    if text:
+        try:
+            return (0, _parse_decimal_cell(text), "")
+        except ValueError:
+            pass
+    return (1, Decimal(0), text.casefold())
+
+
 def _parse_sort(schema: Schema, sort: str | None) -> tuple[str, bool] | None:
     """Resolve a ``col`` / ``-col`` sort spec against the schema."""
     text = str(sort or "").strip()
@@ -1296,6 +1342,7 @@ class AppService:
         binding_repo: LightAppBindingRepo | None = None,
         service_repo: LightAppServiceRepo | None = None,
         service_operation_repo: LightAppServiceOperationRepo | None = None,
+        batch_operation_repo: LightAppBatchOperationRepo | None = None,
         extension_http_transport: httpx.AsyncBaseTransport | None = None,
         connector_repo: ConnectorRepo | None = None,
         event_repo: AppEventRepo | None = None,
@@ -1321,6 +1368,7 @@ class AppService:
         self._binding_repo = binding_repo
         self._service_repo = service_repo
         self._service_operation_repo = service_operation_repo
+        self._batch_operation_repo = batch_operation_repo or LightAppBatchOperationRepo(app_repo.db)
         self._extension_http_transport = extension_http_transport
         self._connector_repo = connector_repo
         self._event_repo = event_repo
@@ -2315,6 +2363,7 @@ class AppService:
                         rows,
                         source="migration",
                         entity_hook=self._entity_row_hook(current, table.table_key),
+                        expected_schema_version=schema.version,
                     )
                 self._app_repo.set_storage_version(current.app_id, 2)
                 await self._after_write(ws, current.app_id)
@@ -3209,14 +3258,64 @@ class AppService:
             summary=f"{trigger} {key}",
         )
 
+    def _emit_row_event_conn(
+        self,
+        conn: Any,
+        row: AppRecord,
+        key: str,
+        trigger: str,
+        row_id: str,
+        values: Mapping[str, str],
+        *,
+        rules: Mapping[str, Any],
+    ) -> None:
+        """Same trigger rules as :meth:`_emit_row_event`, inside a transaction."""
+        if self._event_repo is None:
+            return
+        triggers = rules.get("triggers")
+        if not isinstance(triggers, Mapping):
+            return
+        config = triggers.get(trigger)
+        if not isinstance(config, Mapping):
+            return
+        when = config.get("when")
+        if isinstance(when, Mapping):
+            field = str(when.get("field") or "")
+            if field and str(values.get(field, "")) != str(when.get("equals") or ""):
+                return
+        event_type = str(config.get("event_type") or f"row.{trigger.removeprefix('on_')}")[:100]
+        payload = {"table": key, "row_id": row_id}
+        if (
+            len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            > APP_EVENT_MAX_PAYLOAD_BYTES
+        ):
+            return
+        self._event_repo.create_conn(
+            conn,
+            app_id=row.app_id,
+            event_type=event_type,
+            source="trigger",
+            summary=f"{trigger} {key}"[:500],
+            payload=payload,
+        )
+        self._event_repo.prune_conn(
+            conn,
+            row.app_id,
+            before=int(time.time()) - APP_EVENT_RETENTION_SECONDS,
+            keep=APP_EVENT_KEEP,
+        )
+
     def _check_transition(
         self,
         row: AppRecord,
         key: str,
         old_values: Mapping[str, str],
         new_values: Mapping[str, str],
+        *,
+        rules: Mapping[str, Any] | None = None,
     ) -> None:
-        rules = self.table_rules(row, key)
+        if rules is None:
+            rules = self.table_rules(row, key)
         field = rules.get("state_field")
         if not isinstance(field, str) or not field:
             return
@@ -3282,6 +3381,33 @@ class AppService:
         if cache is not None:
             cache[table_key] = ids
         return ids
+
+    def _validate_references_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        schema: Schema,
+        values: Mapping[str, str],
+    ) -> None:
+        for column in self._reference_columns(schema):
+            value = str(values.get(column.name) or "").strip()
+            if not value:
+                continue
+            target_table = column.ref_table or ""
+            if not self._app_repo.table_exists_conn(conn, app_id, target_table):
+                raise _invalid(
+                    ErrorCode.APP_SCHEMA_INVALID,
+                    f"unknown table: {target_table!r}",
+                    table=target_table,
+                )
+            if not self._app_repo.row_exists_conn(conn, app_id, target_table, value):
+                raise _invalid(
+                    ErrorCode.APP_ROW_INVALID,
+                    f"column {column.name!r} references a missing row in table {target_table!r}",
+                    column=column.name,
+                    ref_table=target_table,
+                    row_id=value,
+                )
 
     async def _validate_references(
         self,
@@ -3973,24 +4099,57 @@ class AppService:
                     )
             owner_filter = self._row_owner_filter(current, key, viewer_user_id, include_all_rows)
             if current.storage_version >= 2:
-                sort_numeric = False
-                if sort_spec is not None:
-                    sort_column = schema.column(sort_spec[0])
+                sort_column = schema.column(sort_spec[0]) if sort_spec is not None else None
+                sort_decimal = sort_column is not None and sort_column.type == "decimal"
+                if sort_decimal:
+                    # SQLite's CAST AS REAL loses precision on decimals; sort
+                    # the bounded table (<= 20k rows) with exact Decimal keys.
+                    all_items = self._app_repo.list_all_data_rows(current.app_id, key)
+                    if owner_filter is not None:
+                        all_items = [
+                            item
+                            for item in all_items
+                            if app_access.row_owner_id(item) == owner_filter
+                        ]
+                    if clean_filters:
+                        wanted = {col: val.strip().lower() for col, val in clean_filters.items()}
+                        all_items = [
+                            item
+                            for item in all_items
+                            if all(
+                                str(item.values.get(col, "")).strip().lower() == val
+                                for col, val in wanted.items()
+                            )
+                        ]
+                    if sort_spec is not None:
+                        sort_name, descending = sort_spec
+                        order = sorted(
+                            range(len(all_items)),
+                            key=lambda index: _decimal_sort_key(
+                                all_items[index].values.get(sort_name, "")
+                            ),
+                            reverse=descending,
+                        )
+                        all_items = [all_items[index] for index in order]
+                    total = len(all_items)
+                    end = safe_offset + safe_limit
+                    data_rows = all_items[safe_offset:end]
+                else:
                     sort_numeric = sort_column is not None and sort_column.type in {
                         "number",
                         "integer",
                     }
-                data_rows, total = self._app_repo.query_data_rows(
-                    current.app_id,
-                    key,
-                    filters=clean_filters,
-                    sort_column=sort_spec[0] if sort_spec is not None else None,
-                    sort_numeric=sort_numeric,
-                    descending=sort_spec[1] if sort_spec is not None else False,
-                    limit=safe_limit,
-                    offset=safe_offset,
-                    created_by=owner_filter,
-                )
+                    data_rows, total = self._app_repo.query_data_rows(
+                        current.app_id,
+                        key,
+                        filters=clean_filters,
+                        sort_column=sort_spec[0] if sort_spec is not None else None,
+                        sort_numeric=sort_numeric,
+                        descending=sort_spec[1] if sort_spec is not None else False,
+                        limit=safe_limit,
+                        offset=safe_offset,
+                        created_by=owner_filter,
+                    )
                 page_rows = _normalize_rows(schema, [item.values for item in data_rows])
                 page_meta = [
                     {
@@ -4027,15 +4186,24 @@ class AppService:
                 if sort_spec is not None:
                     sort_name, descending = sort_spec
                     sort_column = schema.column(sort_name)
-                    numeric = sort_column is not None and sort_column.type in {
-                        "number",
-                        "integer",
-                    }
-                    order = sorted(
-                        range(len(rows)),
-                        key=lambda index: _row_sort_key(rows[index].get(sort_name, ""), numeric),
-                        reverse=descending,
-                    )
+                    if sort_column is not None and sort_column.type == "decimal":
+                        order = sorted(
+                            range(len(rows)),
+                            key=lambda index: _decimal_sort_key(rows[index].get(sort_name, "")),
+                            reverse=descending,
+                        )
+                    else:
+                        numeric = sort_column is not None and sort_column.type in {
+                            "number",
+                            "integer",
+                        }
+                        order = sorted(
+                            range(len(rows)),
+                            key=lambda index: _row_sort_key(
+                                rows[index].get(sort_name, ""), numeric
+                            ),
+                            reverse=descending,
+                        )
                     rows = [rows[index] for index in order]
                     meta = [meta[index] for index in order]
                     owners = [owners[index] for index in order]
@@ -4063,6 +4231,144 @@ class AppService:
             {**item, "pii_masked": flag} for item, flag in zip(page_meta, masked, strict=True)
         ]
         return schema, page, page_meta, total
+
+    async def query_rows_dsl(
+        self,
+        row: AppRecord,
+        *,
+        table: str = MAIN_TABLE_KEY,
+        filter: object = None,
+        sort: object = None,
+        fields: object = None,
+        limit: object = None,
+        offset: object = None,
+        redact_pii: bool = False,
+        pii_policy: str | None = None,
+        viewer_user_id: int | None = None,
+        include_all_rows: bool = False,
+    ) -> tuple[Schema, list[dict[str, str]], list[dict[str, Any]], int]:
+        """Bounded typed query DSL across SQL pushdown and exact Python paths."""
+        key = self._require_table(row, table)
+        await self._ensure_db_rows(row)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            current = self._app_repo.get(row.app_id) or row
+            ws = await self._workspace(current.agent_id)
+            schema = await self._read_schema(ws, current.app_id, key)
+            pii_visible = pii_policy == "visible"
+            spec = app_query.parse_query_spec(
+                schema,
+                table=key,
+                pii_visible=pii_visible,
+                filter=filter,
+                sort=sort,
+                fields=fields,
+                limit=limit,
+                offset=offset,
+            )
+            owner_filter = self._row_owner_filter(current, key, viewer_user_id, include_all_rows)
+            if current.storage_version >= 2:
+                sort_entries = app_query.pushdown_sort(spec.sort)
+                filter_payload = app_query.pushdown_filter(spec.filter)
+                can_push = sort_entries is not None and (
+                    spec.filter is None or filter_payload is not None
+                )
+                pushed: tuple[list[Any], int] | None = None
+                if can_push:
+                    pushed = self._app_repo.query_data_rows_dsl(
+                        current.app_id,
+                        key,
+                        filter_node=filter_payload,
+                        filter_present=spec.filter is not None,
+                        sort_entries=sort_entries or [],
+                        limit=spec.limit,
+                        offset=spec.offset,
+                        created_by=owner_filter,
+                    )
+                if pushed is not None:
+                    data_rows, total = pushed
+                else:
+                    all_items = self._app_repo.list_all_data_rows(current.app_id, key)
+                    if owner_filter is not None:
+                        all_items = [
+                            item
+                            for item in all_items
+                            if app_access.row_owner_id(item) == owner_filter
+                        ]
+                    if spec.filter is not None:
+                        all_items = [
+                            item
+                            for item in all_items
+                            if app_query.filter_tree_matches(spec.filter, item.values)
+                        ]
+                    if spec.sort:
+                        order = app_query.sort_order([item.values for item in all_items], spec.sort)
+                        all_items = [all_items[index] for index in order]
+                    total = len(all_items)
+                    end = spec.offset + spec.limit
+                    data_rows = all_items[spec.offset : end]
+                page_rows = _normalize_rows(schema, [item.values for item in data_rows])
+                page_meta = [
+                    {
+                        "row_id": item.row_id,
+                        "version": item.version,
+                        "source": item.source,
+                    }
+                    for item in data_rows
+                ]
+                page_owners: list[int | None] = [
+                    app_access.row_owner_id(item) for item in data_rows
+                ]
+            else:
+                if owner_filter is not None:
+                    raise OctopError(
+                        ErrorCode.APP_FORBIDDEN,
+                        "row-scoped table requires DB storage; migrate the app first",
+                    )
+                rows = await self._read_rows_file(ws, current.app_id, schema, key)
+                meta = [{"row_id": "", "version": 1, "source": "manual"} for _ in rows]
+                owners: list[int | None] = [None] * len(rows)
+                if spec.filter is not None:
+                    keep = [
+                        index
+                        for index, item in enumerate(rows)
+                        if app_query.filter_tree_matches(spec.filter, item)
+                    ]
+                    rows = [rows[index] for index in keep]
+                    meta = [meta[index] for index in keep]
+                    owners = [owners[index] for index in keep]
+                if spec.sort:
+                    rows = app_query.sort_rows(rows, spec.sort)
+                total = len(rows)
+                end = spec.offset + spec.limit
+                page_rows = rows[spec.offset : end]
+                page_meta = meta[spec.offset : end]
+                page_owners = owners[spec.offset : end]
+            if pii_policy is not None:
+                schema, page, masked = _apply_pii_policy(
+                    schema,
+                    page_rows,
+                    page_owners,
+                    pii_policy=pii_policy,
+                    viewer_user_id=viewer_user_id,
+                )
+            else:
+                schema, page = _apply_pii(schema, page_rows, redact_pii=redact_pii)
+                masked = [redact_pii] * len(page)
+            page_meta = [
+                {**item, "pii_masked": flag} for item, flag in zip(page_meta, masked, strict=True)
+            ]
+            if spec.fields is not None:
+                selected = set(spec.fields)
+                projected_columns = tuple(
+                    column for column in schema.columns if column.name in selected
+                )
+                schema = Schema(columns=projected_columns, version=schema.version)
+                page = [
+                    {column.name: item.get(column.name, "") for column in projected_columns}
+                    for item in page
+                ]
+            return schema, page, page_meta, total
 
     async def append_row(
         self,
@@ -4136,18 +4442,22 @@ class AppService:
                         f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
                         limit=MAX_CSV_BYTES,
                     )
-                index, stored = self._app_repo.append_data_row(
-                    current.app_id,
-                    key,
-                    normalized,
-                    source=source,
-                    source_id=source_id,
-                    source_key=source_key,
-                    client_request_id=client_request_id,
-                    created_by=created_by,
-                    row_owner_user_id=row_owner_user_id,
-                    entity_hook=self._entity_row_hook(current, key),
-                )
+                try:
+                    index, stored = self._app_repo.append_data_row(
+                        current.app_id,
+                        key,
+                        normalized,
+                        source=source,
+                        source_id=source_id,
+                        source_key=source_key,
+                        client_request_id=client_request_id,
+                        created_by=created_by,
+                        row_owner_user_id=row_owner_user_id,
+                        entity_hook=self._entity_row_hook(current, key),
+                        expected_schema_version=schema.version,
+                    )
+                except SchemaConflictError as exc:
+                    raise OctopError(ErrorCode.APP_CONFLICT, str(exc)) from exc
                 self._emit_row_event(current, key, "on_create", stored.row_id, stored.values)
                 await self._after_write(ws, current.app_id)
                 return index, stored
@@ -5827,6 +6137,7 @@ class AppService:
                         row_owner_user_id=owner_override,
                         history_actor=history_actor,
                         entity_hook=entity_hook,
+                        expected_schema_version=schema.version,
                     )
                 elif upsert_key:
                     for index, item in enumerate(imported_rows):
@@ -5855,6 +6166,7 @@ class AppService:
                                 created_by=owner_id,
                                 row_owner_user_id=owner_override,
                                 entity_hook=entity_hook,
+                                expected_schema_version=schema.version,
                             )
                             continue
                         source_key = "|".join(key_values)
@@ -5875,6 +6187,7 @@ class AppService:
                                 created_by=owner_id,
                                 row_owner_user_id=owner_override,
                                 entity_hook=entity_hook,
+                                expected_schema_version=schema.version,
                             )
                         else:
                             self._check_transition(current, key, existing_row.values, item)
@@ -5885,6 +6198,7 @@ class AppService:
                                 history_actor=history_actor,
                                 history_source=source,
                                 entity_hook=entity_hook,
+                                expected_schema_version=schema.version,
                             )
                             updated_count += 1
                 elif client_request_id_prefix:
@@ -5909,6 +6223,7 @@ class AppService:
                             created_by=owner_id,
                             row_owner_user_id=owner_override,
                             entity_hook=entity_hook,
+                            expected_schema_version=schema.version,
                         )
                 else:
                     self._app_repo.append_data_rows(
@@ -5918,6 +6233,7 @@ class AppService:
                         created_by=owner_id,
                         row_owner_user_id=owner_override,
                         entity_hook=entity_hook,
+                        expected_schema_version=schema.version,
                     )
                 await self._after_write(ws, current.app_id)
                 return ImportResult(
@@ -6059,15 +6375,19 @@ class AppService:
                     f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
                     limit=MAX_CSV_BYTES,
                 )
-            updated = self._app_repo.update_data_row(
-                current.app_id,
-                row_id,
-                normalized,
-                expected_version=expected_version,
-                history_actor=_history_actor(actor_user_id),
-                history_source=source,
-                entity_hook=self._entity_row_hook(current, key),
-            )
+            try:
+                updated = self._app_repo.update_data_row(
+                    current.app_id,
+                    row_id,
+                    normalized,
+                    expected_version=expected_version,
+                    history_actor=_history_actor(actor_user_id),
+                    history_source=source,
+                    entity_hook=self._entity_row_hook(current, key),
+                    expected_schema_version=schema.version,
+                )
+            except SchemaConflictError as exc:
+                raise OctopError(ErrorCode.APP_CONFLICT, str(exc)) from exc
             if updated is None:
                 raise OctopError(
                     ErrorCode.APP_CONFLICT,
@@ -6115,14 +6435,22 @@ class AppService:
                     f"row is referenced by {table_key}.{column_name}; remove those references first",
                     details={"table": table_key, "column": column_name},
                 )
-            if not self._app_repo.delete_data_row(
-                current.app_id,
-                row_id,
-                expected_version=expected_version,
-                history_actor=_history_actor(actor_user_id),
-                history_source=source,
-                entity_hook=self._entity_row_hook(current, existing_row.table_key),
-            ):
+            stored_schema = self._app_repo.get_table_schema(current.app_id, existing_row.table_key)
+            try:
+                deleted = self._app_repo.delete_data_row(
+                    current.app_id,
+                    row_id,
+                    expected_version=expected_version,
+                    history_actor=_history_actor(actor_user_id),
+                    history_source=source,
+                    entity_hook=self._entity_row_hook(current, existing_row.table_key),
+                    expected_schema_version=(
+                        stored_schema[1] if stored_schema is not None else None
+                    ),
+                )
+            except SchemaConflictError as exc:
+                raise OctopError(ErrorCode.APP_CONFLICT, str(exc)) from exc
+            if not deleted:
                 raise OctopError(
                     ErrorCode.APP_CONFLICT,
                     "row changed since it was read; refresh and retry",
@@ -6130,6 +6458,706 @@ class AppService:
             ws = await self._workspace(current.agent_id)
             await self._after_write(ws, current.app_id)
             return row_id
+
+    # ----- atomic row batches ---------------------------------------------
+
+    @staticmethod
+    def _batch_error(code: ErrorCode, message: str, **details: object) -> OctopError:
+        return OctopError(code, message, details=details)
+
+    @staticmethod
+    def _batch_with_index(exc: OctopError, index: int) -> OctopError:
+        return OctopError(
+            exc.code,
+            exc.message,
+            details={**exc.details, "operation_index": index},
+        )
+
+    @staticmethod
+    def _batch_denied_error(
+        decision: app_access.Decision,
+        table_view: AppTableView,
+        *,
+        row_scoped_action: bool = False,
+    ) -> OctopError:
+        if decision.reason in {"table hidden", "table not found"}:
+            return AppService._batch_error(
+                ErrorCode.APP_TABLE_NOT_FOUND,
+                "unknown table",
+                reason=decision.reason,
+            )
+        if (
+            row_scoped_action
+            and table_view.row_scope == "user"
+            and decision.reason == "action denied"
+        ):
+            return AppService._batch_error(ErrorCode.APP_ROW_NOT_FOUND, "row not found")
+        return AppService._batch_error(ErrorCode.APP_FORBIDDEN, decision.reason or "forbidden")
+
+    @staticmethod
+    def _batch_inbound_columns(
+        schemas: Mapping[str, Schema], target_table: str
+    ) -> list[tuple[str, str]]:
+        columns: list[tuple[str, str]] = []
+        for source_table, schema in schemas.items():
+            for column in schema.columns:
+                if column.type == "reference" and column.ref_table == target_table:
+                    columns.append((source_table, column.name))
+        return columns
+
+    def _batch_validate_references_conn(
+        self,
+        conn: Any,
+        app_id: str,
+        schemas: Mapping[str, Schema],
+        schema: Schema,
+        values: Mapping[str, str],
+    ) -> None:
+        for column in schema.columns:
+            if column.type != "reference":
+                continue
+            value = str(values.get(column.name) or "").strip()
+            if not value:
+                continue
+            target_table = column.ref_table or ""
+            if target_table not in schemas:
+                raise self._batch_error(
+                    ErrorCode.APP_SCHEMA_INVALID,
+                    f"column {column.name!r} references a missing table {target_table!r}",
+                    column=column.name,
+                    table=target_table,
+                )
+            if not self._app_repo.row_exists_conn(conn, app_id, target_table, value):
+                raise self._batch_error(
+                    ErrorCode.APP_ROW_INVALID,
+                    f"column {column.name!r} references a missing row in table {target_table!r}",
+                    column=column.name,
+                    ref_table=target_table,
+                    row_id=value,
+                )
+
+    @staticmethod
+    def _batch_mask_values(
+        schema: Schema,
+        values: Mapping[str, str],
+        owner: int | None,
+        decision: app_access.Decision,
+        viewer_user_id: int | None,
+    ) -> dict[str, str]:
+        if decision.pii_policy == "visible":
+            return dict(values)
+        _, masked, _ = _apply_pii_policy(
+            schema,
+            [dict(values)],
+            [owner],
+            pii_policy=decision.pii_policy,
+            viewer_user_id=viewer_user_id,
+        )
+        return masked[0]
+
+    def _prepare_batch_op(
+        self,
+        current: AppRecord,
+        index: int,
+        raw: object,
+        *,
+        schemas: Mapping[str, Schema],
+        table_views: Mapping[str, AppTableView],
+        actor_user_id: int,
+        batch_row_ids: set[str],
+        batch_client_ids: set[str],
+    ) -> dict[str, Any]:
+        if not isinstance(raw, Mapping):
+            raise self._batch_error(ErrorCode.APP_ROW_INVALID, "batch operation must be an object")
+        unknown = set(raw) - BATCH_ALLOWED_OP_KEYS
+        if unknown:
+            raise self._batch_error(
+                ErrorCode.APP_ROW_INVALID,
+                "batch operation has unknown fields: " + ", ".join(sorted(map(str, unknown))),
+            )
+        op = str(raw.get("op") or "").strip().lower()
+        if op not in {"append", "update", "delete"}:
+            raise self._batch_error(
+                ErrorCode.APP_ROW_INVALID, f"unsupported batch operation: {raw.get('op')!r}"
+            )
+        table_key = self._require_table(current, str(raw.get("table") or MAIN_TABLE_KEY))
+        schema = schemas[table_key]
+        table_view = table_views[table_key]
+        expected_version = raw.get("expected_version")
+        if expected_version is not None and (
+            isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+            or expected_version < 1
+        ):
+            raise self._batch_error(
+                ErrorCode.APP_ROW_INVALID, "expected_version must be a positive integer"
+            )
+        if op == "append":
+            decision = self.authorize_actor(
+                actor_user_id,
+                current,
+                app_access.Action.CREATE_ROW,
+                table_key=table_key,
+            )
+            if not decision.allowed:
+                raise self._batch_denied_error(decision, table_view)
+            raw_row = raw.get("row")
+            if not isinstance(raw_row, Mapping):
+                raise self._batch_error(ErrorCode.APP_ROW_INVALID, "append requires a row object")
+            normalized = validate_row(schema, raw_row)
+            _reject_unmarked_pii(schema, normalized, table=table_key)
+            explicit_row_id = raw.get("row_id")
+            if explicit_row_id is not None:
+                if not isinstance(explicit_row_id, str) or not BATCH_ROW_ID_RE.fullmatch(
+                    explicit_row_id
+                ):
+                    raise self._batch_error(
+                        ErrorCode.APP_ROW_INVALID, "row_id must match row_<6-32 alphanumerics>"
+                    )
+                if explicit_row_id in batch_row_ids:
+                    raise self._batch_error(
+                        ErrorCode.APP_CONFLICT,
+                        f"duplicate row_id in batch: {explicit_row_id!r}",
+                        row_id=explicit_row_id,
+                    )
+                row_id = explicit_row_id
+            else:
+                row_id = f"row_{new_short_id(12)}"
+                while row_id in batch_row_ids:
+                    row_id = f"row_{new_short_id(12)}"
+            batch_row_ids.add(row_id)
+            client_request_id = raw.get("client_request_id")
+            if client_request_id is not None:
+                if (
+                    not isinstance(client_request_id, str)
+                    or not client_request_id.strip()
+                    or len(client_request_id) > 200
+                ):
+                    raise self._batch_error(
+                        ErrorCode.APP_ROW_INVALID, "client_request_id must be 1..200 characters"
+                    )
+                client_request_id = client_request_id.strip()
+                if client_request_id in batch_client_ids:
+                    raise self._batch_error(
+                        ErrorCode.APP_CONFLICT,
+                        f"duplicate client_request_id in batch: {client_request_id!r}",
+                    )
+                batch_client_ids.add(client_request_id)
+            return {
+                "index": index,
+                "op": op,
+                "table": table_key,
+                "row_id": row_id,
+                "client_request_id": client_request_id,
+                "expected_version": None,
+                "normalized": normalized,
+                "decision": decision,
+                "row_owner": actor_user_id,
+            }
+        row_id_raw = raw.get("row_id")
+        if not isinstance(row_id_raw, str) or not row_id_raw.strip():
+            raise self._batch_error(ErrorCode.APP_ROW_INVALID, f"{op} requires row_id")
+        row_id = row_id_raw.strip()
+        existing = self._app_repo.get_data_row(current.app_id, row_id)
+        if existing is None or existing.table_key != table_key:
+            raise self._batch_error(
+                ErrorCode.APP_ROW_NOT_FOUND, f"row not found: {row_id}", row_id=row_id
+            )
+        action = app_access.Action.UPDATE_ROW if op == "update" else app_access.Action.DELETE_ROW
+        decision = self.authorize_actor(
+            actor_user_id,
+            current,
+            action,
+            table_key=table_key,
+            row_record=existing,
+        )
+        if not decision.allowed:
+            raise self._batch_denied_error(decision, table_view, row_scoped_action=True)
+        result: dict[str, Any] = {
+            "index": index,
+            "op": op,
+            "table": table_key,
+            "row_id": row_id,
+            "client_request_id": None,
+            "expected_version": expected_version,
+            "normalized": None,
+            "decision": decision,
+            "row_owner": app_access.row_owner_id(existing),
+        }
+        if op == "update":
+            raw_row = raw.get("row")
+            if not isinstance(raw_row, Mapping):
+                raise self._batch_error(
+                    ErrorCode.APP_ROW_INVALID, "update requires a complete row object"
+                )
+            normalized = validate_row(schema, raw_row)
+            _reject_unmarked_pii(schema, normalized, table=table_key)
+            result["normalized"] = normalized
+        return result
+
+    def _apply_batch_op_conn(
+        self,
+        conn: Any,
+        current: AppRecord,
+        op: dict[str, Any],
+        *,
+        schemas: Mapping[str, Schema],
+        table_views: Mapping[str, AppTableView],
+        source: str,
+        actor_user_id: int,
+    ) -> dict[str, Any]:
+        index = int(op["index"])
+        kind = str(op["op"])
+        table = str(op["table"])
+        schema = schemas[table]
+        table_view = table_views[table]
+        decision: app_access.Decision = op["decision"]
+        try:
+            if kind == "append":
+                row_id = str(op["row_id"])
+                client_request_id = op["client_request_id"]
+                normalized = op["normalized"]
+                if self._app_repo.row_id_exists_conn(conn, row_id):
+                    raise self._batch_error(
+                        ErrorCode.APP_CONFLICT,
+                        f"row_id already exists: {row_id!r}",
+                        row_id=row_id,
+                    )
+                if (
+                    client_request_id is not None
+                    and self._app_repo.get_row_by_client_request_id_conn(
+                        conn, current.app_id, str(client_request_id)
+                    )
+                    is not None
+                ):
+                    raise self._batch_error(
+                        ErrorCode.APP_CONFLICT,
+                        f"client_request_id already exists: {client_request_id!r}",
+                    )
+                self._batch_validate_references_conn(
+                    conn, current.app_id, schemas, schema, normalized
+                )
+                count = self._app_repo.count_rows_conn(conn, current.app_id, table)
+                if count >= MAX_ROWS:
+                    raise self._batch_error(
+                        ErrorCode.APP_LIMIT_EXCEEDED,
+                        f"table has reached the {MAX_ROWS}-row limit",
+                        limit=MAX_ROWS,
+                    )
+                _, data_bytes = self._app_repo.get_table_stats_conn(conn, current.app_id, table)
+                payload_bytes = len(json.dumps(normalized, ensure_ascii=False).encode("utf-8"))
+                if data_bytes + payload_bytes > MAX_CSV_BYTES:
+                    raise self._batch_error(
+                        ErrorCode.APP_LIMIT_EXCEEDED,
+                        f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
+                        limit=MAX_CSV_BYTES,
+                    )
+                try:
+                    self._app_repo.insert_row_conn(
+                        conn,
+                        current.app_id,
+                        table,
+                        normalized,
+                        row_id=row_id,
+                        source=source,
+                        client_request_id=client_request_id,
+                        created_by=actor_user_id,
+                        row_owner_user_id=actor_user_id,
+                        entity_hook=self._entity_row_hook(current, table),
+                    )
+                except Exception as exc:
+                    if is_unique_violation(exc):
+                        raise self._batch_error(
+                            ErrorCode.APP_CONFLICT,
+                            "row_id or client_request_id already exists",
+                            row_id=row_id,
+                        ) from exc
+                    raise
+                self._emit_row_event_conn(
+                    conn,
+                    current,
+                    table,
+                    "on_create",
+                    row_id,
+                    normalized,
+                    rules=table_view.rules,
+                )
+                return {
+                    "index": index,
+                    "op": kind,
+                    "table": table,
+                    "row_id": row_id,
+                    "version": 1,
+                    "_raw_row": normalized,
+                    "_owner": actor_user_id,
+                    "_decision": decision,
+                }
+            row_id = str(op["row_id"])
+            existing = self._app_repo.get_data_row_conn(conn, current.app_id, row_id)
+            if existing is None or existing.table_key != table:
+                raise self._batch_error(
+                    ErrorCode.APP_ROW_NOT_FOUND, f"row not found: {row_id}", row_id=row_id
+                )
+            owner = app_access.row_owner_id(existing)
+            if (decision.row_scope != "all" and owner != actor_user_id) or (
+                decision.role == app_access.ROLE_PARTICIPATE and owner != actor_user_id
+            ):
+                raise self._batch_error(
+                    ErrorCode.APP_ROW_NOT_FOUND, f"row not found: {row_id}", row_id=row_id
+                )
+            expected = op["expected_version"]
+            if expected is not None and existing.version != expected:
+                raise self._batch_error(
+                    ErrorCode.APP_CONFLICT,
+                    "row changed since it was read; refresh and retry",
+                    row_id=row_id,
+                )
+            if kind == "update":
+                normalized = op["normalized"]
+                cas_version = expected if expected is not None else existing.version
+                self._batch_validate_references_conn(
+                    conn, current.app_id, schemas, schema, normalized
+                )
+                self._check_transition(
+                    current,
+                    table,
+                    existing.values,
+                    normalized,
+                    rules=table_view.rules,
+                )
+                _, data_bytes = self._app_repo.get_table_stats_conn(conn, current.app_id, table)
+                old_len = len(json.dumps(existing.values, ensure_ascii=False).encode("utf-8"))
+                new_len = len(json.dumps(normalized, ensure_ascii=False).encode("utf-8"))
+                if data_bytes - old_len + new_len > MAX_CSV_BYTES:
+                    raise self._batch_error(
+                        ErrorCode.APP_LIMIT_EXCEEDED,
+                        f"table data would exceed {MAX_CSV_BYTES // (1024 * 1024)} MB",
+                        limit=MAX_CSV_BYTES,
+                    )
+                updated = self._app_repo.update_row_conn(
+                    conn,
+                    current.app_id,
+                    row_id,
+                    normalized,
+                    expected_version=cas_version,
+                    history_actor=_history_actor(actor_user_id),
+                    history_source=source,
+                    entity_hook=self._entity_row_hook(current, table),
+                )
+                if updated is None:
+                    raise self._batch_error(
+                        ErrorCode.APP_CONFLICT,
+                        "row changed since it was read; refresh and retry",
+                        row_id=row_id,
+                    )
+                self._emit_row_event_conn(
+                    conn,
+                    current,
+                    table,
+                    "on_update",
+                    row_id,
+                    updated.values,
+                    rules=table_view.rules,
+                )
+                return {
+                    "index": index,
+                    "op": kind,
+                    "table": table,
+                    "row_id": row_id,
+                    "version": updated.version,
+                    "_raw_row": normalized,
+                    "_owner": owner,
+                    "_decision": decision,
+                }
+            inbound = self._app_repo.has_inbound_reference_conn(
+                conn,
+                current.app_id,
+                table,
+                row_id,
+                self._batch_inbound_columns(schemas, table),
+            )
+            if inbound is not None:
+                raise OctopError(
+                    ErrorCode.APP_ROW_IN_USE,
+                    f"row is referenced by {inbound[0]}.{inbound[1]}; remove those references first",
+                    details={"table": inbound[0], "column": inbound[1]},
+                )
+            cas_version = expected if expected is not None else existing.version
+            deleted = self._app_repo.delete_row_conn(
+                conn,
+                current.app_id,
+                row_id,
+                expected_version=cas_version,
+                history_actor=_history_actor(actor_user_id),
+                history_source=source,
+                entity_hook=self._entity_row_hook(current, table),
+            )
+            if not deleted:
+                raise self._batch_error(
+                    ErrorCode.APP_CONFLICT,
+                    "row changed since it was read; refresh and retry",
+                    row_id=row_id,
+                )
+            return {
+                "index": index,
+                "op": kind,
+                "table": table,
+                "row_id": row_id,
+                "version": existing.version,
+                "_raw_row": None,
+                "_owner": owner,
+                "_decision": decision,
+            }
+        except OctopError as exc:
+            if "operation_index" in exc.details:
+                raise
+            raise self._batch_with_index(exc, index) from None
+
+    async def _replay_batch_results(
+        self,
+        current: AppRecord,
+        existing: LightAppBatchOperationRow,
+        *,
+        actor_user_id: int,
+    ) -> list[dict[str, Any]]:
+        try:
+            meta = json.loads(existing.result_json or "[]")
+        except ValueError:
+            meta = []
+        if not isinstance(meta, list):
+            meta = []
+        ws = await self._workspace(current.agent_id)
+        schemas: dict[str, Schema] = {}
+        results: list[dict[str, Any]] = []
+        for item in meta:
+            if not isinstance(item, Mapping):
+                continue
+            table = str(item.get("table") or MAIN_TABLE_KEY)
+            op = str(item.get("op") or "")
+            row_id = str(item.get("row_id") or "")
+            decision = self.authorize_actor(
+                actor_user_id,
+                current,
+                app_access.Action.VIEW_ROW,
+                table_key=table,
+            )
+            if not decision.allowed:
+                raise OctopError.localized(ErrorCode.APP_FORBIDDEN)
+            version_raw = item.get("version")
+            result: dict[str, Any] = {
+                "index": int(item.get("index") or 0),
+                "op": op,
+                "table": table,
+                "row_id": row_id,
+                "version": int(version_raw) if version_raw is not None else None,
+            }
+            if op in {"append", "update"}:
+                row = self._app_repo.get_data_row(current.app_id, row_id)
+                if row is not None and row.table_key == table:
+                    schema = schemas.get(table)
+                    if schema is None:
+                        schema = await self._read_schema(ws, current.app_id, table)
+                        schemas[table] = schema
+                    result["row"] = self._batch_mask_values(
+                        schema,
+                        row.values,
+                        app_access.row_owner_id(row),
+                        decision,
+                        actor_user_id,
+                    )
+            results.append(result)
+        return results
+
+    async def mutate_rows_batch(
+        self,
+        row: AppRecord,
+        operations: Sequence[Mapping[str, Any]],
+        *,
+        actor_user_id: int,
+        source: str = "manual",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Apply 1..100 row writes atomically with idempotent replay."""
+        clean_key = str(idempotency_key or "").strip()
+        if not clean_key or len(clean_key) > 128:
+            raise self._batch_error(
+                ErrorCode.APP_ROW_INVALID,
+                "idempotency_key is required (1..128 characters)",
+            )
+        raw_ops: list[Any]
+        if isinstance(operations, Sequence) and not isinstance(operations, (str, bytes, bytearray)):
+            raw_ops = list(operations)
+        else:
+            raw_ops = []
+        if not raw_ops or len(raw_ops) > BATCH_MAX_OPERATIONS:
+            raise self._batch_error(
+                ErrorCode.APP_LIMIT_EXCEEDED,
+                f"batch supports 1..{BATCH_MAX_OPERATIONS} operations",
+                limit=BATCH_MAX_OPERATIONS,
+            )
+        try:
+            canonical_args = json.dumps(
+                raw_ops, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+        except (TypeError, ValueError) as exc:
+            raise self._batch_error(
+                ErrorCode.APP_ROW_INVALID, f"invalid batch payload: {exc}"
+            ) from None
+        if len(canonical_args.encode("utf-8")) > BATCH_MAX_REQUEST_BYTES:
+            raise self._batch_error(
+                ErrorCode.APP_LIMIT_EXCEEDED,
+                "batch payload exceeds 1 MB",
+                limit=BATCH_MAX_REQUEST_BYTES,
+            )
+        args_hash = hashlib.sha256(canonical_args.encode("utf-8")).hexdigest()
+        await self._ensure_db_rows(row)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            current = self._app_repo.get(row.app_id) or row
+            if current.storage_version < 2:
+                raise self._batch_error(
+                    ErrorCode.APP_ROW_INVALID, "atomic batch requires DB storage"
+                )
+            self._ensure_main_table(current)
+            ws = await self._workspace(current.agent_id)
+            table_views = {view.table_key: view for view in self.list_tables(current)}
+            schemas: dict[str, Schema] = {}
+            for table_key in table_views:
+                schemas[table_key] = await self._read_schema(ws, current.app_id, table_key)
+            expected_versions = {table_key: schema.version for table_key, schema in schemas.items()}
+            prepared: list[dict[str, Any]] = []
+            batch_row_ids: set[str] = set()
+            batch_client_ids: set[str] = set()
+            for index, raw in enumerate(raw_ops):
+                try:
+                    prepared.append(
+                        self._prepare_batch_op(
+                            current,
+                            index,
+                            raw,
+                            schemas=schemas,
+                            table_views=table_views,
+                            actor_user_id=actor_user_id,
+                            batch_row_ids=batch_row_ids,
+                            batch_client_ids=batch_client_ids,
+                        )
+                    )
+                except OctopError as exc:
+                    if "operation_index" in exc.details:
+                        raise
+                    raise self._batch_with_index(exc, index) from None
+            outcomes: list[dict[str, Any]] = []
+            replay_row: LightAppBatchOperationRow | None = None
+            batch_id = ""
+            now = int(time.time())
+            try:
+                with self._app_repo.transaction() as conn:
+                    self._batch_operation_repo.delete_expired(now, conn=conn)
+                    existing = self._batch_operation_repo.get_by_idem(
+                        current.app_id,
+                        actor_user_id,
+                        clean_key,
+                        conn=conn,
+                    )
+                    if existing is not None:
+                        if existing.args_hash != args_hash:
+                            raise self._batch_error(
+                                ErrorCode.APP_CONFLICT,
+                                "idempotency key was used with different operations",
+                                idempotency_key=clean_key,
+                            )
+                        replay_row = existing
+                    else:
+                        self._app_repo.acquire_tables_for_write_conn(
+                            conn, current.app_id, expected_versions
+                        )
+                        for op in prepared:
+                            outcomes.append(
+                                self._apply_batch_op_conn(
+                                    conn,
+                                    current,
+                                    op,
+                                    schemas=schemas,
+                                    table_views=table_views,
+                                    source=source,
+                                    actor_user_id=actor_user_id,
+                                )
+                            )
+                        batch_id = f"bat_{new_short_id(16)}"
+                        meta = [
+                            {
+                                key: value
+                                for key, value in outcome.items()
+                                if not str(key).startswith("_")
+                            }
+                            for outcome in outcomes
+                        ]
+                        try:
+                            self._batch_operation_repo.insert_success_conn(
+                                conn,
+                                batch_id=batch_id,
+                                app_id=current.app_id,
+                                actor_user_id=actor_user_id,
+                                idempotency_key=clean_key,
+                                args_hash=args_hash,
+                                result_json=json.dumps(
+                                    meta, ensure_ascii=False, separators=(",", ":")
+                                ),
+                                expires_at=now + BATCH_IDEMPOTENCY_TTL_SECONDS,
+                            )
+                        except Exception as exc:
+                            if is_unique_violation(exc):
+                                raise _BatchLedgerConflict() from exc
+                            raise
+            except SchemaConflictError as exc:
+                raise OctopError(ErrorCode.APP_CONFLICT, str(exc)) from exc
+            except _BatchLedgerConflict:
+                existing = self._batch_operation_repo.get_by_idem(
+                    current.app_id, actor_user_id, clean_key
+                )
+                if existing is None:
+                    raise self._batch_error(
+                        ErrorCode.APP_CONFLICT,
+                        "batch idempotency conflict; retry",
+                    ) from None
+                if existing.args_hash != args_hash:
+                    raise self._batch_error(
+                        ErrorCode.APP_CONFLICT,
+                        "idempotency key was used with different operations",
+                        idempotency_key=clean_key,
+                    ) from None
+                replay_row = existing
+            if replay_row is not None:
+                replay_results = await self._replay_batch_results(
+                    current, replay_row, actor_user_id=actor_user_id
+                )
+                return {
+                    "batch_id": replay_row.batch_id,
+                    "replayed": True,
+                    "results": replay_results,
+                }
+            live_results: list[dict[str, Any]] = []
+            for outcome in outcomes:
+                table = str(outcome["table"])
+                item: dict[str, Any] = {
+                    key: value for key, value in outcome.items() if not str(key).startswith("_")
+                }
+                raw_row = outcome.get("_raw_row")
+                if raw_row is not None:
+                    item["row"] = self._batch_mask_values(
+                        schemas[table],
+                        raw_row,
+                        outcome.get("_owner"),
+                        outcome["_decision"],
+                        actor_user_id,
+                    )
+                live_results.append(item)
+            await self._after_write(ws, current.app_id)
+            return {
+                "batch_id": batch_id,
+                "replayed": False,
+                "results": live_results,
+            }
 
     async def export_rows(
         self,
@@ -6234,6 +7262,68 @@ class AppService:
         )
         result["table"] = key
         return result
+
+    async def aggregate_rows_dsl(
+        self,
+        row: AppRecord,
+        *,
+        table: str = MAIN_TABLE_KEY,
+        filter: object = None,
+        group_by: object = None,
+        metric: object = None,
+        agg: object = "count",
+        limit: object = None,
+        pii_policy: str | None = None,
+        viewer_user_id: int | None = None,
+        include_all_rows: bool = False,
+    ) -> dict[str, Any]:
+        """Aggregate with the typed filter DSL and authorization-aware PII rules."""
+        key = self._require_table(row, table)
+        await self._ensure_db_rows(row)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            current = self._app_repo.get(row.app_id) or row
+            ws = await self._workspace(current.agent_id)
+            schema = await self._read_schema(ws, current.app_id, key)
+            pii_visible = pii_policy == "visible"
+            spec = app_query.parse_aggregate_query_spec(
+                schema,
+                table=key,
+                pii_visible=pii_visible,
+                filter=filter,
+                group_by=group_by,
+                metric=metric,
+                agg=agg,
+                limit=limit,
+            )
+            owner_filter = self._row_owner_filter(current, key, viewer_user_id, include_all_rows)
+            if current.storage_version >= 2:
+                data_rows = self._app_repo.list_all_data_rows(current.app_id, key)
+                if owner_filter is not None:
+                    data_rows = [
+                        item for item in data_rows if app_access.row_owner_id(item) == owner_filter
+                    ]
+                rows = _normalize_rows(schema, [item.values for item in data_rows])
+            else:
+                if owner_filter is not None:
+                    raise OctopError(
+                        ErrorCode.APP_FORBIDDEN,
+                        "row-scoped table requires DB storage; migrate the app first",
+                    )
+                rows = await self._read_rows_file(ws, current.app_id, schema, key)
+            if spec.filter is not None:
+                rows = [item for item in rows if app_query.filter_tree_matches(spec.filter, item)]
+            result = app_aggregate.aggregate_rows(
+                schema,
+                rows,
+                group_by=spec.group_by,
+                metric=spec.metric,
+                agg=spec.agg,
+                limit=spec.limit,
+                allow_pii=pii_visible,
+            )
+            result["table"] = key
+            return result
 
     async def row_history(
         self,
@@ -6562,6 +7652,7 @@ class AppService:
             created_by=row.owner_user_id,
             row_ids=new_ids,
             entity_hook=self._entity_row_hook(row, key),
+            expected_schema_version=schema.version,
         )
         await self._after_write(ws, row.app_id)
         if row_ids is None:
@@ -6590,7 +7681,12 @@ class AppService:
                 if changed:
                     rewritten.append((item.row_id, values))
             if rewritten:
-                self._app_repo.rewrite_data_rows(row.app_id, table_view.table_key, rewritten)
+                self._app_repo.rewrite_data_rows(
+                    row.app_id,
+                    table_view.table_key,
+                    rewritten,
+                    expected_schema_version=schema.version,
+                )
 
     async def _validate_restored_references(self, row: AppRecord) -> None:
         ws = await self._workspace(row.agent_id)
@@ -10674,19 +11770,54 @@ class AppService:
             if current.storage_version >= 2:
                 new_schema = extend_schema(schema, additions)
                 added = new_schema.columns[len(schema.columns) :]
-                if self._app_repo.count_data_rows(current.app_id, key) and any(
-                    col.required for col in added
-                ):
-                    raise _invalid(
-                        ErrorCode.APP_SCHEMA_INVALID,
-                        "new columns cannot be required while the app already has rows",
-                    )
-                self._app_repo.set_table_schema(
-                    current.app_id,
-                    key,
-                    new_schema.to_json(),
-                    new_schema.version,
-                )
+                try:
+                    with self._app_repo.transaction() as conn:
+                        self._app_repo.acquire_tables_for_write_conn(
+                            conn,
+                            current.app_id,
+                            {key: schema.version},
+                            exclusive=True,
+                        )
+                        data_rows = self._app_repo.list_data_rows_conn(conn, current.app_id, key)
+                        if data_rows and any(col.required and col.default is None for col in added):
+                            raise _invalid(
+                                ErrorCode.APP_SCHEMA_INVALID,
+                                "new columns cannot be required while the app already has rows",
+                            )
+                        if any(col.default is not None for col in added):
+                            rewritten: list[tuple[str, dict[str, str]]] = []
+                            for data_row in data_rows:
+                                values = dict(data_row.values)
+                                changed = False
+                                for col in added:
+                                    if col.default is not None and (
+                                        col.name not in values or values.get(col.name) is None
+                                    ):
+                                        values[col.name] = col.default
+                                        changed = True
+                                if changed:
+                                    try:
+                                        validate_row(new_schema, values)
+                                    except OctopError as exc:
+                                        raise _invalid(
+                                            ErrorCode.APP_ROW_INVALID,
+                                            f"row {data_row.row_id} does not fit the new schema: {exc.message}",
+                                            row_id=data_row.row_id,
+                                        ) from None
+                                    rewritten.append((data_row.row_id, values))
+                            if rewritten:
+                                self._app_repo.rewrite_rows_conn(
+                                    conn, current.app_id, key, rewritten
+                                )
+                        self._app_repo.set_table_schema_conn(
+                            conn,
+                            current.app_id,
+                            key,
+                            new_schema.to_json(),
+                            new_schema.version,
+                        )
+                except SchemaConflictError as exc:
+                    raise OctopError(ErrorCode.APP_CONFLICT, str(exc)) from exc
                 self._app_repo.touch(current.app_id)
                 schema_file, _ = table_file_names(key)
                 try:
@@ -10708,11 +11839,15 @@ class AppService:
             rows = await self._read_rows_file(ws, current.app_id, schema, key)
             new_schema = extend_schema(schema, additions)
             added = new_schema.columns[len(schema.columns) :]
-            if rows and any(col.required for col in added):
+            if rows and any(col.required and col.default is None for col in added):
                 raise _invalid(
                     ErrorCode.APP_SCHEMA_INVALID,
                     "new columns cannot be required while the app already has rows",
                 )
+            for item in rows:
+                for col in added:
+                    if col.default is not None and col.name not in item:
+                        item[col.name] = col.default
             csv_text = render_csv(new_schema, rows)
             schema_file, data_file = table_file_names(key)
             await self._write_atomic(
@@ -10794,6 +11929,18 @@ class AppService:
                 if column_type == "reference":
                     payload["ref_table"] = spec.get("ref_table", column.ref_table)
                     payload["ref_label"] = spec.get("ref_label", column.ref_label)
+                if "scale" in spec:
+                    payload["scale"] = spec["scale"]
+                elif (
+                    column_type == "decimal"
+                    and column.type == "decimal"
+                    and column.scale is not None
+                ):
+                    payload["scale"] = column.scale
+                if "default" in spec:
+                    payload["default"] = spec["default"]
+                elif column.default is not None:
+                    payload["default"] = column.default
                 if column.name in clean_pii:
                     if clean_pii[column.name]:
                         payload["pii"] = clean_pii[column.name]
@@ -10814,40 +11961,48 @@ class AppService:
                 )
             new_schema = Schema(columns=tuple(new_columns), version=schema.version + 1)
             errors: list[str] = []
-            reference_cache: dict[str, set[str]] = {}
             if current.storage_version >= 2:
-                rewritten: list[tuple[str, dict[str, str]]] = []
-                for data_row in self._app_repo.list_all_data_rows(current.app_id, key):
-                    values = {
-                        clean_renames.get(name, name): value
-                        for name, value in data_row.values.items()
-                        if name not in clean_drops
-                    }
-                    try:
-                        normalized = validate_row(new_schema, values)
-                        await self._validate_references(
-                            current,
-                            new_schema,
-                            normalized,
-                            cache=reference_cache,
+                try:
+                    with self._app_repo.transaction() as conn:
+                        self._app_repo.acquire_tables_for_write_conn(
+                            conn,
+                            current.app_id,
+                            {key: schema.version},
+                            exclusive=True,
                         )
-                        rewritten.append((data_row.row_id, normalized))
-                    except OctopError as exc:
-                        if len(errors) < MAX_IMPORT_ERRORS:
-                            errors.append(f"row {data_row.row_id}: {exc.message}")
-                if errors:
-                    raise _invalid(
-                        ErrorCode.APP_ROW_INVALID,
-                        "schema change rejected; existing rows do not fit the new schema",
-                        errors=errors,
-                    )
-                self._app_repo.set_table_schema(
-                    current.app_id,
-                    key,
-                    new_schema.to_json(),
-                    new_schema.version,
-                )
-                self._app_repo.rewrite_data_rows(current.app_id, key, rewritten)
+                        current_rows = self._app_repo.list_data_rows_conn(conn, current.app_id, key)
+                        rewritten: list[tuple[str, dict[str, str]]] = []
+                        for data_row in current_rows:
+                            values = {
+                                clean_renames.get(name, name): value
+                                for name, value in data_row.values.items()
+                                if name not in clean_drops
+                            }
+                            try:
+                                normalized = validate_row(new_schema, values)
+                                self._validate_references_conn(
+                                    conn, current.app_id, new_schema, normalized
+                                )
+                                rewritten.append((data_row.row_id, normalized))
+                            except OctopError as exc:
+                                if len(errors) < MAX_IMPORT_ERRORS:
+                                    errors.append(f"row {data_row.row_id}: {exc.message}")
+                        if errors:
+                            raise _invalid(
+                                ErrorCode.APP_ROW_INVALID,
+                                "schema change rejected; existing rows do not fit the new schema",
+                                errors=errors,
+                            )
+                        self._app_repo.set_table_schema_conn(
+                            conn,
+                            current.app_id,
+                            key,
+                            new_schema.to_json(),
+                            new_schema.version,
+                        )
+                        self._app_repo.rewrite_rows_conn(conn, current.app_id, key, rewritten)
+                except SchemaConflictError as exc:
+                    raise OctopError(ErrorCode.APP_CONFLICT, str(exc)) from exc
             else:
                 rows = await self._read_rows_file(ws, current.app_id, schema, key)
                 rewritten_rows: list[dict[str, str]] = []
@@ -10885,6 +12040,167 @@ class AppService:
             self._app_repo.touch(current.app_id)
             await self._after_write(ws, current.app_id)
             return new_schema
+
+    async def drop_table(
+        self,
+        row: AppRecord,
+        table_key: str,
+        *,
+        actor_user_id: int,
+        confirm: str,
+    ) -> dict[str, Any]:
+        """Delete one add-on table and its rows, history and entity bindings."""
+        key = self._require_table(row, table_key)
+        if key == MAIN_TABLE_KEY:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                "the main table cannot be deleted",
+                table=key,
+            )
+        if confirm != key:
+            raise _invalid(
+                ErrorCode.APP_SCHEMA_INVALID,
+                "confirmation must exactly match the table key",
+                table=key,
+            )
+        await self._ensure_db_rows(row)
+        async with _lock_for(row.app_id):
+            self._require_live(row.app_id)
+            current = self._app_repo.get(row.app_id) or row
+            if current.storage_version < 2:
+                raise _invalid(
+                    ErrorCode.APP_SCHEMA_INVALID,
+                    "table deletion requires DB storage",
+                )
+            ws = await self._workspace(current.agent_id)
+            table_views = {view.table_key: view for view in self.list_tables(current)}
+            if key not in table_views:
+                raise _invalid(
+                    ErrorCode.APP_SCHEMA_INVALID,
+                    f"unknown table: {key!r}",
+                    table=key,
+                )
+            schemas: dict[str, Schema] = {}
+            for table_name in table_views:
+                schemas[table_name] = await self._read_schema(ws, current.app_id, table_name)
+            schema = schemas[key]
+            # Inbound reference columns from any other table block deletion.
+            for other_key, other_schema in schemas.items():
+                if other_key == key:
+                    continue
+                for column in self._reference_columns(other_schema):
+                    if column.ref_table == key:
+                        raise OctopError(
+                            ErrorCode.APP_ROW_IN_USE,
+                            f"table {key!r} is referenced by {other_key}.{column.name}; "
+                            "drop the reference column first",
+                            details={
+                                "reason": "reference",
+                                "table": other_key,
+                                "column": column.name,
+                            },
+                        )
+            for source in self._app_repo.list_sources(current.app_id):
+                if source.table_key == key:
+                    raise OctopError(
+                        ErrorCode.APP_ROW_IN_USE,
+                        f"table {key!r} is used by data source {source.source_id}; "
+                        "remove the source first",
+                        details={"reason": "source", "source_id": source.source_id},
+                    )
+            if self._ingress_repo is not None and self._external_subscription_repo is not None:
+                for ingress in self._ingress_repo.list_for_app(current.app_id):
+                    if ingress.mode != "app.import":
+                        continue
+                    subscription = self._external_subscription_repo.get(ingress.subscription_id)
+                    if subscription is None:
+                        continue
+                    try:
+                        mapping = json.loads(subscription.mapping_json or "{}")
+                    except ValueError:
+                        mapping = {}
+                    if not isinstance(mapping, Mapping):
+                        continue
+                    mapped_table = str(mapping.get("table") or MAIN_TABLE_KEY)
+                    if mapped_table == key:
+                        raise OctopError(
+                            ErrorCode.APP_ROW_IN_USE,
+                            f"table {key!r} is referenced by ingress {ingress.name!r}; "
+                            "update or delete the ingress first",
+                            details={
+                                "reason": "ingress",
+                                "ingress_id": ingress.ingress_id,
+                            },
+                        )
+            publication = self._app_repo.get_publication(current.app_id)
+            if (
+                publication is not None
+                and publication.revoked_at is None
+                and (publication.expires_at is None or publication.expires_at > int(self._clock()))
+            ):
+                blocked = False
+                if publication.snapshot_at is None:
+                    blocked = table_views[key].public_visible
+                else:
+                    try:
+                        snapshot = json.loads(publication.tables_snapshot_json or "[]")
+                    except ValueError:
+                        snapshot = []
+                    if isinstance(snapshot, list):
+                        blocked = any(
+                            isinstance(item, Mapping) and str(item.get("table_key") or "") == key
+                            for item in snapshot
+                        )
+                if blocked:
+                    raise OctopError(
+                        ErrorCode.APP_ROW_IN_USE,
+                        f"table {key!r} is in the active public publication; "
+                        "hide it and republish or revoke the link first",
+                        details={"reason": "publication"},
+                    )
+            try:
+                with self._app_repo.transaction() as conn:
+                    self._app_repo.acquire_tables_for_write_conn(
+                        conn,
+                        current.app_id,
+                        {key: schema.version},
+                        exclusive=True,
+                    )
+                    deleted_rows, deleted_history, deleted_bindings = (
+                        self._app_repo.drop_table_conn(conn, current.app_id, key)
+                    )
+            except SchemaConflictError as exc:
+                raise OctopError(ErrorCode.APP_CONFLICT, str(exc)) from exc
+            schema_file, data_file = table_file_names(key)
+            for filename in (schema_file, data_file):
+                try:
+                    await ws.adelete(app_path(current.app_id, filename))
+                except FileNotFoundError:
+                    continue
+                except Exception:
+                    logger.warning(
+                        "failed to delete workspace mirror %s/%s",
+                        current.app_id,
+                        filename,
+                        exc_info=True,
+                    )
+            await self._after_write(ws, current.app_id)
+            result = {
+                "table_key": key,
+                "deleted_rows": deleted_rows,
+                "deleted_history_rows": deleted_history,
+                "deleted_entity_bindings": deleted_bindings,
+            }
+            if self._audit_repo is not None:
+                workspace_id = getattr(current, "workspace_id", None)
+                self._audit_repo.write(
+                    actor=f"user:{actor_user_id}",
+                    action="light_app.table.drop",
+                    target=current.app_id,
+                    payload=json.dumps(result, ensure_ascii=False),
+                    workspace_id=str(workspace_id) if workspace_id else None,
+                )
+            return result
 
     # ----- sharing -----
 

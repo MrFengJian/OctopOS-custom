@@ -48,6 +48,12 @@ class _QueryRowsArgs(BaseModel):
     filters: dict[str, str] | None = Field(
         default=None, description="Optional equality filters keyed by column name."
     )
+    filter: dict[str, Any] | None = Field(
+        default=None, description="Optional bounded typed filter tree."
+    )
+    fields: list[str] | None = Field(
+        default=None, description="Optional projection of schema column names."
+    )
     sort: str | None = Field(
         default=None, description="Sort column; prefix with '-' for descending."
     )
@@ -62,6 +68,9 @@ class _AggregateArgs(BaseModel):
     agg: str = Field(default="count", description="Aggregation: sum, avg, count, min or max.")
     filters: dict[str, str] | None = Field(
         default=None, description="Optional equality filters keyed by column name."
+    )
+    filter: dict[str, Any] | None = Field(
+        default=None, description="Optional bounded typed filter tree."
     )
 
 
@@ -438,6 +447,8 @@ class AppTaskService:
         async def query_rows(
             table: str = MAIN_TABLE_KEY,
             filters: dict[str, str] | None = None,
+            filter: dict[str, Any] | None = None,
+            fields: list[str] | None = None,
             sort: str | None = None,
             limit: int = 50,
             offset: int = 0,
@@ -451,17 +462,43 @@ class AppTaskService:
             if not table_decision.allowed:
                 return json.dumps({"error": "forbidden"}, ensure_ascii=False)
             try:
-                _schema, rows, row_meta, total = await service.query_rows_detailed(
-                    row,
-                    table=table,
-                    filters=filters,
-                    sort=sort,
-                    limit=min(int(limit), 100),
-                    offset=int(offset),
-                    pii_policy=table_decision.pii_policy,
-                    viewer_user_id=task.actor_user_id,
-                    include_all_rows=table_decision.row_scope == "all",
-                )
+                if filter is not None or fields is not None:
+                    sort_list: list[dict[str, str]] = []
+                    clean_sort = str(sort or "").strip()
+                    if clean_sort:
+                        descending = clean_sort.startswith("-")
+                        name = clean_sort.lstrip("-").strip()
+                        if name:
+                            sort_list = [
+                                {
+                                    "column": name,
+                                    "direction": "desc" if descending else "asc",
+                                }
+                            ]
+                    _schema, rows, row_meta, total = await service.query_rows_dsl(
+                        row,
+                        table=table,
+                        filter=filter,
+                        sort=sort_list,
+                        fields=fields,
+                        limit=min(int(limit), 100),
+                        offset=int(offset),
+                        pii_policy=table_decision.pii_policy,
+                        viewer_user_id=task.actor_user_id,
+                        include_all_rows=table_decision.row_scope == "all",
+                    )
+                else:
+                    _schema, rows, row_meta, total = await service.query_rows_detailed(
+                        row,
+                        table=table,
+                        filters=filters,
+                        sort=sort,
+                        limit=min(int(limit), 100),
+                        offset=int(offset),
+                        pii_policy=table_decision.pii_policy,
+                        viewer_user_id=task.actor_user_id,
+                        include_all_rows=table_decision.row_scope == "all",
+                    )
             except Exception as exc:  # noqa: BLE001 - feed the error back
                 return json.dumps({"error": str(exc)[:500]}, ensure_ascii=False)
             return json.dumps(
@@ -475,6 +512,7 @@ class AppTaskService:
             metric: str | None = None,
             agg: str = "count",
             filters: dict[str, str] | None = None,
+            filter: dict[str, Any] | None = None,
         ) -> str:
             table_decision = service.authorize_actor(
                 task.actor_user_id,
@@ -485,16 +523,29 @@ class AppTaskService:
             if not table_decision.allowed:
                 return json.dumps({"error": "forbidden"}, ensure_ascii=False)
             try:
-                result = await service.aggregate_rows(
-                    row,
-                    table=table,
-                    group_by=group_by,
-                    metric=metric,
-                    agg=agg,
-                    filters=filters,
-                    viewer_user_id=task.actor_user_id,
-                    include_all_rows=table_decision.row_scope == "all",
-                )
+                if filter is not None:
+                    result = await service.aggregate_rows_dsl(
+                        row,
+                        table=table,
+                        filter=filter,
+                        group_by=group_by,
+                        metric=metric,
+                        agg=agg,
+                        pii_policy=table_decision.pii_policy,
+                        viewer_user_id=task.actor_user_id,
+                        include_all_rows=table_decision.row_scope == "all",
+                    )
+                else:
+                    result = await service.aggregate_rows(
+                        row,
+                        table=table,
+                        group_by=group_by,
+                        metric=metric,
+                        agg=agg,
+                        filters=filters,
+                        viewer_user_id=task.actor_user_id,
+                        include_all_rows=table_decision.row_scope == "all",
+                    )
             except Exception as exc:  # noqa: BLE001 - feed the error back
                 return json.dumps({"error": str(exc)[:500]}, ensure_ascii=False)
             return json.dumps(result, ensure_ascii=False)[:MAX_TOOL_RESULT_CHARS]

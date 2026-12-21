@@ -11,6 +11,8 @@ export interface AppColumn {
   label: string;
   type: string;
   required: boolean;
+  scale?: number | null;
+  default?: string | null;
   values: string[];
   pii?: string | null;
   ref_table?: string | null;
@@ -556,6 +558,52 @@ export interface AppRowsResponse {
   refs?: Record<string, Record<string, string>>;
 }
 
+export interface AppQueryFilterNode {
+  op: string;
+  column?: string | null;
+  value?: unknown;
+  conditions?: AppQueryFilterNode[] | null;
+}
+
+export interface AppQuerySortItem {
+  column: string;
+  direction?: "asc" | "desc" | string;
+}
+
+export interface AppRowsQueryOptions {
+  table?: string;
+  filter?: AppQueryFilterNode | Record<string, unknown> | null;
+  sort?: AppQuerySortItem[];
+  fields?: string[] | null;
+  limit?: number;
+  offset?: number;
+  expandRefs?: boolean;
+}
+
+export interface AppAggregateQueryOptions {
+  table?: string;
+  filter?: AppQueryFilterNode | Record<string, unknown> | null;
+  groupBy?: string | null;
+  metric?: string | null;
+  agg?: "sum" | "avg" | "count" | "min" | "max";
+  limit?: number;
+}
+
+export interface AppBatchOperationResult {
+  index: number;
+  op: string;
+  table: string;
+  row_id: string;
+  version: number | null;
+  row: Record<string, string> | null;
+}
+
+export interface AppBatchResponse {
+  batch_id: string;
+  replayed: boolean;
+  results: AppBatchOperationResult[];
+}
+
 export interface AppRowUpdate {
   row_id: string;
   row: Record<string, string>;
@@ -583,7 +631,8 @@ export interface AppRowHistoryResponse {
 
 export interface AppAggregateGroup {
   key: string;
-  value: number;
+  value: number | null;
+  value_exact?: string | null;
   count: number;
 }
 
@@ -1491,6 +1540,46 @@ export const appsApi = {
       `/apps/${encodeId(appId)}/rows?${params.toString()}`,
     );
   },
+
+  rowsQuery: (appId: string, options: AppRowsQueryOptions = {}) =>
+    request<AppRowsResponse>(`/apps/${encodeId(appId)}/rows/query`, {
+      method: "POST",
+      body: JSON.stringify({
+        table: options.table || "main",
+        filter: options.filter ?? null,
+        sort: options.sort ?? [],
+        fields: options.fields ?? null,
+        limit: options.limit ?? 200,
+        offset: options.offset ?? 0,
+        expand_refs: options.expandRefs === true,
+      }),
+    }),
+
+  aggregateQuery: (appId: string, options: AppAggregateQueryOptions = {}) =>
+    request<AppAggregateResponse>(`/apps/${encodeId(appId)}/aggregate/query`, {
+      method: "POST",
+      body: JSON.stringify({
+        table: options.table || "main",
+        filter: options.filter ?? null,
+        group_by: options.groupBy ?? null,
+        metric: options.metric ?? null,
+        agg: options.agg || "count",
+        limit: options.limit ?? 50,
+      }),
+    }),
+
+  batchRows: (
+    appId: string,
+    operations: Array<Record<string, unknown>>,
+    idempotencyKey: string,
+  ) =>
+    request<AppBatchResponse>(`/apps/${encodeId(appId)}/rows/batch`, {
+      method: "POST",
+      body: JSON.stringify({
+        idempotency_key: idempotencyKey,
+        operations,
+      }),
+    }),
 
   appendRow: (
     appId: string,

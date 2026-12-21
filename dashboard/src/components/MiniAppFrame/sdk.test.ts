@@ -20,6 +20,13 @@ describe("APP_SDK", () => {
     expect(APP_SDK).toContain('call("aggregate"');
   });
 
+  it("exposes typed row queries and atomic batches", () => {
+    expect(APP_SDK).toContain("opts.filter");
+    expect(APP_SDK).toContain("opts.fields");
+    expect(APP_SDK).toContain("batch: function");
+    expect(APP_SDK).toContain('call("batch"');
+  });
+
   it("opts into reference label expansion", () => {
     expect(APP_SDK).toContain("expandRefs");
     expect(APP_SDK).toContain("expandRefs: opts.expandRefs === true");

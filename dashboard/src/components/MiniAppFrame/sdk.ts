@@ -101,14 +101,17 @@ export const APP_SDK = `(function () {
     tables: function () { return call("tables"); },
     listRows: function (options) {
       var opts = options || {};
-      return call("rows", {
+      var payload = {
         limit: opts.limit,
         offset: opts.offset,
         table: opts.table || null,
         filters: opts.filters,
         sort: opts.sort,
         expandRefs: opts.expandRefs === true
-      });
+      };
+      if (opts.filter !== undefined) payload.filter = opts.filter;
+      if (opts.fields !== undefined) payload.fields = opts.fields;
+      return call("rows", payload);
     },
     aggregate: function (options) { return call("aggregate", options || {}); },
     appendRow: function (row, options) {
@@ -129,6 +132,16 @@ export const APP_SDK = `(function () {
         rows: rows || [],
         table: opts.table || null
       });
+    },
+    batch: function (operations, options) {
+      var opts = options || {};
+      var key = opts.idempotencyKey || (
+        "k_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
+      );
+      return call("batch", {
+        operations: operations || [],
+        idempotencyKey: key
+      }, 60000);
     },
     deleteRow: function (rowId, options) {
       var opts = options || {};
