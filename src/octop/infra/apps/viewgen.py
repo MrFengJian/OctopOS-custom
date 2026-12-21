@@ -165,6 +165,7 @@ def _columns_payload(schema: Schema | None) -> list[dict[str, Any]]:
             "name": column.name,
             "label": column.label,
             "type": column.type,
+            "scale": column.scale,
             "pii": column.pii,
             "values": list(column.values),
         }
@@ -286,6 +287,124 @@ _TEMPLATE = """<!doctype html>
     var parsed = number(value);
     return parsed.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
   }
+  function pow10(exp) {
+    var result = BigInt(1);
+    var base = BigInt(10);
+    var n = exp;
+    while (n > 0) {
+      if (n % 2 === 1) result *= base;
+      base *= base;
+      n = Math.floor(n / 2);
+    }
+    return result;
+  }
+  function parseDecimal(value) {
+    var text = String(value == null ? "" : value).trim();
+    if (!/^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$/.test(text)) return null;
+    var negative = text.charAt(0) === "-";
+    if (text.charAt(0) === "+" || text.charAt(0) === "-") text = text.slice(1);
+    var parts = text.split(".");
+    var whole = parts[0] || "0";
+    var frac = parts[1] || "";
+    var digits = (whole + frac).replace(/^0+/, "");
+    if (!digits) return { negative: false, digits: BigInt(0), scale: 0 };
+    var scale = frac.length;
+    while (scale > 0 && digits.charAt(digits.length - 1) === "0") {
+      digits = digits.slice(0, -1);
+      scale -= 1;
+    }
+    return { negative: negative, digits: BigInt(digits), scale: scale };
+  }
+  function decimalSumParts(items) {
+    var maxScale = 0;
+    var parsed = [];
+    for (var i = 0; i < items.length; i++) {
+      var item = parseDecimal(items[i]);
+      if (!item) continue;
+      parsed.push(item);
+      if (item.scale > maxScale) maxScale = item.scale;
+    }
+    if (!parsed.length) return null;
+    var total = BigInt(0);
+    for (var j = 0; j < parsed.length; j++) {
+      var part = parsed[j];
+      var scaled = part.digits * pow10(maxScale - part.scale);
+      total += part.negative ? -scaled : scaled;
+    }
+    return { total: total, scale: maxScale, count: parsed.length };
+  }
+  function formatDecimalParts(total, scale) {
+    if (total === BigInt(0)) return "0";
+    var negative = total < BigInt(0);
+    var digits = (negative ? -total : total).toString();
+    if (scale > 0) {
+      if (digits.length <= scale) digits = "0".repeat(scale - digits.length + 1) + digits;
+      digits = digits.slice(0, digits.length - scale) + "." + digits.slice(digits.length - scale);
+      digits = digits.replace(/0+$/, "").replace(/\\.$/, "");
+    }
+    return (negative ? "-" : "") + digits;
+  }
+  function formatDecimalFixed(quotient, scale) {
+    var negative = quotient < BigInt(0);
+    var digits = (negative ? -quotient : quotient).toString();
+    if (scale <= 0) return (negative ? "-" : "") + digits;
+    while (digits.length <= scale) digits = "0" + digits;
+    var integer = digits.slice(0, digits.length - scale);
+    var fraction = digits.slice(digits.length - scale);
+    return (negative ? "-" : "") + integer + "." + fraction;
+  }
+  function decimalAggregate(name, op) {
+    var values = [];
+    for (var i = 0; i < filtered.length; i++) {
+      var raw = filtered[i][name];
+      if (raw != null && raw !== "") values.push(raw);
+    }
+    var sum = decimalSumParts(values);
+    if (!sum) return "";
+    if (op === "avg") {
+      var scale = Math.max(Number(COLUMN_MAP[name] && COLUMN_MAP[name].scale) || 0, 6);
+      var numerator = sum.total;
+      var denominator = BigInt(sum.count);
+      var shift = scale - sum.scale;
+      if (shift >= 0) numerator *= pow10(shift);
+      else denominator *= pow10(-shift);
+      var negative = numerator < BigInt(0);
+      var absolute = negative ? -numerator : numerator;
+      var quotient = absolute / denominator;
+      var remainder = absolute % denominator;
+      if (remainder * BigInt(2) >= denominator) quotient += BigInt(1);
+      return formatDecimalFixed(negative ? -quotient : quotient, scale);
+    }
+    return formatDecimalParts(sum.total, sum.scale);
+  }
+  function formatDecimalText(text) {
+    if (text == null || text === "") return "—";
+    var negative = String(text).charAt(0) === "-";
+    var body = negative ? String(text).slice(1) : String(text);
+    var parts = body.split(".");
+    var whole = (parts[0] || "0").replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+    return (negative ? "-" : "") + whole + (parts.length > 1 ? "." + parts[1] : "");
+  }
+  function decimalCompare(leftText, rightText) {
+    var left = parseDecimal(leftText);
+    var right = parseDecimal(rightText);
+    if (!left && !right) return 0;
+    if (!left) return -1;
+    if (!right) return 1;
+    var scale = Math.max(left.scale, right.scale);
+    var lv = left.digits * pow10(scale - left.scale);
+    var rv = right.digits * pow10(scale - right.scale);
+    if (left.negative) lv = -lv;
+    if (right.negative) rv = -rv;
+    return lv < rv ? -1 : lv > rv ? 1 : 0;
+  }
+  function decimalChartNumber(text) {
+    var parsed = Number(text);
+    if (isFinite(parsed)) return parsed;
+    var part = parseDecimal(text);
+    if (!part) return 0;
+    return part.negative ? -Number.MAX_VALUE : Number.MAX_VALUE;
+  }
   function label(name) { return (COLUMN_MAP[name] && COLUMN_MAP[name].label) || name; }
   function typeOf(name) { return (COLUMN_MAP[name] && COLUMN_MAP[name].type) || ""; }
   function isNumeric(name) { var type = typeOf(name); return type === "number" || type === "integer" || type === "decimal"; }
@@ -332,28 +451,55 @@ _TEMPLATE = """<!doctype html>
     if (SPEC.view === "ledger") { $("#kpis").classList.add("hidden"); return; }
     $("#kpis").classList.remove("hidden");
     $("#kpis").innerHTML = (SPEC.kpis || []).map(function (kpi) {
-      var value = kpi.agg === "count" ? aggregate("", "count") : aggregate(kpi.column, kpi.agg);
-      var text = kpi.agg === "count" ? fmt(value) : (isNumeric(kpi.column) ? fmt(value) : value);
+      var text;
+      if (kpi.agg === "count") {
+        text = fmt(aggregate("", "count"));
+      } else if (isDecimal(kpi.column)) {
+        text = formatDecimalText(decimalAggregate(kpi.column, kpi.agg));
+      } else if (isNumeric(kpi.column)) {
+        text = fmt(aggregate(kpi.column, kpi.agg));
+      } else {
+        text = aggregate(kpi.column, kpi.agg);
+      }
       return '<div class="kpi"><div class="label">' + escapeHtml(kpi.label || label(kpi.column)) + '</div><strong>' + escapeHtml(text) + "</strong></div>";
     }).join("");
   }
   function groupSums(x, y, op) {
     var map = {};
+    var decimalMode = op !== "count" && y && isDecimal(y);
     for (var i = 0; i < filtered.length; i++) {
       var key = String(filtered[i][x] == null ? "" : filtered[i][x]) || "（空）";
-      map[key] = (map[key] || 0) + (op === "count" ? 1 : number(filtered[i][y]));
+      if (op === "count") {
+        map[key] = (map[key] || 0) + 1;
+      } else if (decimalMode) {
+        (map[key] = map[key] || []).push(filtered[i][y]);
+      } else {
+        map[key] = (map[key] || 0) + number(filtered[i][y]);
+      }
     }
-    return Object.keys(map).map(function (key) { return { key: key, value: map[key] }; })
-      .sort(function (a, b) { return b.value - a.value; }).slice(0, 12);
+    var entries = Object.keys(map).map(function (key) {
+      if (op === "count") return { key: key, value: map[key] };
+      if (decimalMode) {
+        var sum = decimalSumParts(map[key]);
+        var exact = sum ? formatDecimalParts(sum.total, sum.scale) : "0";
+        return { key: key, value: decimalChartNumber(exact), exact: exact };
+      }
+      return { key: key, value: map[key] };
+    });
+    entries.sort(decimalMode
+      ? function (a, b) { return decimalCompare(b.exact, a.exact); }
+      : function (a, b) { return b.value - a.value; });
+    return entries.slice(0, 12);
   }
   function renderBars(chart) {
     var entries = groupSums(chart.x, chart.y, chart.agg);
     var max = entries.length ? entries[0].value : 0;
     var bars = entries.map(function (entry) {
       var width = max ? Math.max(2, Math.round(entry.value / max * 100)) : 0;
+      var display = entry.exact != null ? formatDecimalText(entry.exact) : fmt(entry.value);
       return '<div class="bar-row"><span class="bar-name" title="' + escapeHtml(entry.key) + '">' + escapeHtml(entry.key) +
         '</span><div class="bar-track"><div class="bar-fill" style="width:' + width + '%"></div></div><span class="bar-value">' +
-        escapeHtml(fmt(entry.value)) + "</span></div>";
+        escapeHtml(display) + "</span></div>";
     }).join("");
     return '<div class="card"><h2>' + escapeHtml(chart.label || "分布") + '</h2><div class="bars">' + (bars || '<p class="empty">暂无数据</p>') + "</div></div>";
   }

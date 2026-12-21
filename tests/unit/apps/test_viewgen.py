@@ -150,3 +150,41 @@ def test_template_id_rejects_traversal() -> None:
     with pytest.raises(OctopError) as exc:
         clean_template_id("../secret")
     assert exc.value.code == ErrorCode.APP_NOT_FOUND
+
+
+def test_decimal_columns_use_exact_client_aggregation() -> None:
+    schema = parse_schema_payload(
+        {
+            "columns": [
+                {"name": "date", "label": "日期", "type": "date"},
+                {
+                    "name": "region",
+                    "label": "区域",
+                    "type": "enum",
+                    "values": ["华东", "华南"],
+                },
+                {"name": "amount", "label": "金额", "type": "decimal", "scale": 2},
+            ]
+        }
+    )
+    report = {
+        "columns": [
+            {"name_suggestion": "date", "type": "date", "distinct": 30},
+            {"name_suggestion": "region", "type": "enum", "distinct": 2},
+            {"name_suggestion": "amount", "type": "decimal", "distinct": 100},
+        ]
+    }
+    spec = suggest_view(report, schema, metric="amount", group="region", title="金额")
+    assert any(kpi["column"] == "amount" for kpi in spec["kpis"])
+    html = render_html(schema, spec, title="金额")
+    validate_html(html)
+    assert '"type": "decimal"' in html
+    assert '"scale": 2' in html
+    # The generated page must not route decimal KPIs/charts through Number().
+    assert "function decimalAggregate" in html
+    assert "function decimalSumParts" in html
+    assert "function formatDecimalText" in html
+    assert "BigInt(10)" in html
+    assert "isDecimal(kpi.column)" in html
+    assert "formatDecimalText(decimalAggregate(kpi.column, kpi.agg))" in html
+    assert "entry.exact != null" in html
