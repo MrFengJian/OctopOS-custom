@@ -10,7 +10,6 @@ import { storeUiLocale, type UiLocale } from "../../utils/locale";
 import { authApi } from "../../api/modules/auth";
 import { preferencesApi } from "../../api/modules/preferences";
 import BootOfflinePanel from "../../components/BootOfflinePanel";
-import { useTheme } from "../../context/ThemeContext";
 import { isNetworkFetchError } from "../../utils/networkError";
 import { publicUrl } from "../../utils/publicUrl";
 import { isDesktopShell } from "../../utils/desktopBridge";
@@ -36,7 +35,6 @@ const { Text } = Typography;
 
 export default function SetupPage() {
   const { t, i18n } = useTranslation();
-  const { isDark } = useTheme();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const localAccount =
@@ -267,15 +265,12 @@ export default function SetupPage() {
           <div className={styles.wizardHeaderTop}>
             <div className={styles.wizardHeaderBrand}>
               <img
-                src={
-                  isDark
-                    ? publicUrl("logo_horizontal_white.png")
-                    : publicUrl("logo_horizontal_dark.png")
-                }
-                alt="云湾网安AI管家"
+                src={publicUrl("logo_seal.png")}
+                alt="掌舵 · 私董智库"
                 className={styles.wizardHeaderLogo}
               />
               <div className={styles.wizardHeaderBrandText}>
+                <div className={styles.wizardHeaderTitle}>掌舵 · 私董智库</div>
                 <Text type="secondary" className={styles.wizardHeaderSubtitle}>
                   <Wand2 size={11} /> {t("wizard.title")}
                 </Text>

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from types import ModuleType
 
+import httpx
 import pytest
 
 
@@ -124,3 +125,72 @@ def test_dry_run_cli_optional_avatar_export(
     for p in exported:
         assert p.read_bytes().startswith(b"\xff\xd8\xff")
     assert "exported 10 embedded images" in capsys.readouterr().out
+
+
+def test_upload_avatar_retries_only_on_agent_busy(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/api/agents/mob-src-finance/avatar"
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return httpx.Response(
+                409,
+                json={"error": {"code": "AGENT_BUSY", "message": "Agent 正忙。"}},
+            )
+        return httpx.Response(201, json={"icon_url": "/api/agents/mob-src-finance/avatar"})
+
+    client = mod.SeedClient("http://127.0.0.1:9", busy_timeout=5.0)
+    client.http.close()
+    client.http = httpx.Client(
+        base_url="http://127.0.0.1:9", transport=httpx.MockTransport(handler)
+    )
+    avatar = mod.decode_avatars()["finance"]
+    client.upload_avatar("mob-src-finance", avatar)
+    assert calls["n"] == 3
+    client.http.close()
+
+
+def test_upload_avatar_does_not_retry_name_conflict_409(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(409, json={"error": {"code": "AGENT_NAME_TAKEN", "message": "dup"}})
+
+    client = mod.SeedClient("http://127.0.0.1:9", busy_timeout=30.0)
+    client.http.close()
+    client.http = httpx.Client(
+        base_url="http://127.0.0.1:9", transport=httpx.MockTransport(handler)
+    )
+    avatar = mod.decode_avatars()["finance"]
+    with pytest.raises(RuntimeError, match="AGENT_NAME_TAKEN"):
+        client.upload_avatar("mob-src-finance", avatar)
+    assert calls["n"] == 1
+    client.http.close()
+
+
+def test_upload_avatar_gives_up_after_busy_timeout(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"error": {"code": "AGENT_BUSY", "message": "busy"}})
+
+    client = mod.SeedClient("http://127.0.0.1:9", busy_timeout=0.0)
+    client.http.close()
+    client.http = httpx.Client(
+        base_url="http://127.0.0.1:9", transport=httpx.MockTransport(handler)
+    )
+    avatar = mod.decode_avatars()["finance"]
+    with pytest.raises(RuntimeError, match="HTTP 409.*AGENT_BUSY"):
+        client.upload_avatar("mob-src-finance", avatar)
+    client.http.close()

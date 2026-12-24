@@ -2,7 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favico.svg" />
+    <link rel="icon" type="image/png" href="%BASE_URL%logo_seal.png" />
+    <link rel="shortcut icon" href="%BASE_URL%favicon.ico" />
     <link rel="apple-touch-icon" href="%BASE_URL%apple-touch-icon.png" />
     <meta
       name="viewport"
@@ -26,10 +27,10 @@
       name="apple-mobile-web-app-status-bar-style"
       content="black-translucent"
     />
-    <meta name="apple-mobile-web-app-title" content="云湾网安AI管家" />
+    <meta name="apple-mobile-web-app-title" content="掌舵 · 私董智库" />
     <!-- Web App Manifest -->
     <link rel="manifest" href="%BASE_URL%manifest.json" />
-    <title>云湾网安AI管家</title>
+    <title>掌舵 · 私董智库</title>
     <!--
       Resolve dashboard theme before first paint. Must stay a classic script:
       the splash CSS keys off html[data-theme], not prefers-color-scheme,
@@ -179,22 +180,29 @@
         align-items: center;
         animation: octop-boot-in 420ms ease-out both;
       }
-      /* Horizontal lockup: dark wordmark on light, white on dark. */
-      .octop-boot-logo {
+      /* Prototype seal lockup: same emblem on light and dark. */
+      .octop-boot-brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+      }
+      .octop-boot-seal {
         display: block;
-        height: 72px;
-        width: auto;
-        max-width: min(260px, 75vw);
+        width: 64px;
+        height: 64px;
         object-fit: contain;
       }
-      .octop-boot-logo-dark {
-        display: none;
+      .octop-boot-title {
+        font-family: "Songti SC", "STSong", "Noto Serif CJK SC",
+          "Source Han Serif SC", "SimSun", serif;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        color: #4c3322;
       }
-      html[data-theme="dark"] .octop-boot-logo-light {
-        display: none;
-      }
-      html[data-theme="dark"] .octop-boot-logo-dark {
-        display: block;
+      html[data-theme="dark"] .octop-boot-title {
+        color: #f5ead8;
       }
       /* Arc + status: same composition as BrandLoading / shell splash. */
       .octop-boot-status {
@@ -367,18 +375,16 @@
       <div id="root">
         <div id="octop-boot" role="status" aria-live="polite">
           <div class="octop-boot-stack">
-            <img
-              class="octop-boot-logo octop-boot-logo-light"
-              src="%BASE_URL%logo_horizontal_dark.png"
-              alt="云湾网安AI管家"
-              height="72"
-            />
-            <img
-              class="octop-boot-logo octop-boot-logo-dark"
-              src="%BASE_URL%logo_horizontal_white.png"
-              alt="云湾网安AI管家"
-              height="72"
-            />
+            <div class="octop-boot-brand">
+              <img
+                class="octop-boot-seal"
+                src="%BASE_URL%logo_seal.png"
+                alt="掌舵 · 私董智库"
+                width="64"
+                height="64"
+              />
+              <div class="octop-boot-title">掌舵 · 私董智库</div>
+            </div>
             <p class="octop-boot-status">
               <span class="octop-boot-spinner" aria-hidden="true">
                 <span class="octop-boot-spinner-track"></span>

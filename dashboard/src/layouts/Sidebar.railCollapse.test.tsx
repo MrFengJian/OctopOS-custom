@@ -104,13 +104,17 @@ describe("nav rail fold control", () => {
     ).toBeTruthy();
   });
 
-  it("uses the 云湾网安AI管家 app mark when collapsed", () => {
+  it("uses the prototype seal mark when collapsed", () => {
     renderSidebar({ collapsed: true });
-    const mark = screen.getByAltText("云湾网安AI管家") as HTMLImageElement;
-    expect(mark.getAttribute("src")).toMatch(
-      /logo_vertical_(dark|white)\.svg$/,
-    );
-    expect(mark.getAttribute("src")).not.toContain("logo_mark.svg");
+    const mark = screen.getByAltText("掌舵 · 私董智库") as HTMLImageElement;
+    expect(mark.getAttribute("src")).toMatch(/logo_seal\.png$/);
+  });
+
+  it("shows the seal and 掌舵 · 私董智库 lockup when expanded", () => {
+    renderSidebar({ collapsed: false });
+    const mark = screen.getByAltText("掌舵 · 私董智库") as HTMLImageElement;
+    expect(mark.getAttribute("src")).toMatch(/logo_seal\.png$/);
+    expect(screen.getByText("掌舵 · 私董智库")).toBeInTheDocument();
   });
 
   it("keeps the mobile close control in its drawer header", async () => {

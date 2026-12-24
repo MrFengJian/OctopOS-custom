@@ -14,7 +14,6 @@ import AvatarDropdown from "../components/AvatarDropdown";
 import CurrentVersionBadge from "../components/CurrentVersionBadge";
 import { ArrowLeftRight, ChevronDown, PanelLeftClose, X } from "lucide-react";
 import cx from "classnames";
-import { useTheme } from "../context/ThemeContext";
 import { useLayoutMode } from "../context/LayoutModeContext";
 import { useDesktopChromeStyle } from "../hooks/useDesktopChrome";
 import { useUserRole } from "../hooks/useUserRole";
@@ -429,7 +428,6 @@ export default function Sidebar({
   const navigate = useNavigate();
   const location = useLocation();
   const { t } = useTranslation();
-  const { isDark } = useTheme();
   const role = useUserRole();
   const user = useCurrentUser();
   const setUser = useSetCurrentUser();
@@ -485,12 +483,6 @@ export default function Sidebar({
   // macOS traffic lights sit above the brand; Windows already has its own
   // caption row, so the logo starts at the top of the rail.
   const reserveTrafficLightBand = desktopChrome === "mac";
-  const wordmarkSrc = isDark
-    ? publicUrl("logo_horizontal_white.png")
-    : publicUrl("logo_horizontal_dark.png");
-  const collapsedMarkSrc = isDark
-    ? publicUrl("logo_vertical_white.svg")
-    : publicUrl("logo_vertical_dark.svg");
 
   const selectMinimalPane = useCallback(
     (pane: MinimalNavPane, opts?: { expand?: boolean }) => {
@@ -532,22 +524,22 @@ export default function Sidebar({
   const brandInner = (
     <>
       <img
-        src={isRailCollapsed ? collapsedMarkSrc : wordmarkSrc}
-        alt="云湾网安AI管家"
-        className={isRailCollapsed ? styles.brandMarkCollapsed : undefined}
-        style={{
-          height: isRailCollapsed ? 26 : isMobile ? 38 : 36,
-          width: "auto",
-          maxWidth: isRailCollapsed ? 36 : isMobile ? 190 : 160,
-          objectFit: "contain",
-          display: "block",
-          flexShrink: 0,
-        }}
+        src={publicUrl("logo_seal.png")}
+        alt="掌舵 · 私董智库"
+        className={
+          isRailCollapsed
+            ? `${styles.brandSeal} ${styles.brandMarkCollapsed}`
+            : styles.brandSeal
+        }
       />
-      {!isRailCollapsed && !isMobile && (
-        /* Let the version badges shrink without squeezing the wordmark. */
-        <div className={styles.brandMeta}>
-          <CurrentVersionBadge isMobile={isMobile} />
+      {!isRailCollapsed && (
+        <div className={styles.brandLockupText}>
+          <span className={styles.brandTitle}>掌舵 · 私董智库</span>
+          {!isMobile && (
+            <div className={styles.brandMeta}>
+              <CurrentVersionBadge isMobile={isMobile} />
+            </div>
+          )}
         </div>
       )}
     </>

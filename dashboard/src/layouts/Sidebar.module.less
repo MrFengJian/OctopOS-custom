@@ -347,20 +347,51 @@
   box-sizing: border-box;
 }
 
-/* The OctopOS app mark is a centered square tile; keep it from shrinking
+/* Prototype seal emblem (brown tile, gold rim, serif 舵). */
+.brandSeal {
+  display: block;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  object-fit: contain;
+}
+
+.brandLockupText {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.brandTitle {
+  white-space: nowrap;
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC",
+    "SimSun", serif;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+  color: var(--fn-text-primary, #33291f);
+}
+
+/* The prototype seal is a centered square tile; keep it from shrinking
    in the collapsed rail. */
 .brandMarkCollapsed {
   flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
 }
 
-/* Version badges shrink before the wordmark does. */
+/* Version badge sits below the brand title so it never squeezes it. */
 .brandMeta {
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
   overflow: hidden;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
 }
 
 /* Logo, version, then the fold control against the rail's right edge. */

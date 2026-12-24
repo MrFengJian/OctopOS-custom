@@ -28,7 +28,6 @@ import { apiErrorMessage } from "../../utils/apiError";
 import { publicUrl } from "../../utils/publicUrl";
 import { refreshServerLabels } from "../../i18n";
 import { applyUserLocale, applyGuestLocale } from "../../utils/locale";
-import { useTheme } from "../../context/ThemeContext";
 import {
   isSsoPopup,
   isSsoPopupMessage,
@@ -123,7 +122,6 @@ function mfaHintKey(methods: MfaMethod[], mode: MfaStepMode): string {
 
 export default function LoginPage() {
   const { t } = useTranslation();
-  const { isDark } = useTheme();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [username, setUsername] = useState("");
@@ -546,21 +544,39 @@ export default function LoginPage() {
   };
 
   const logo = (
-    <img
-      src={
-        isDark
-          ? publicUrl("logo_horizontal_white.png")
-          : publicUrl("logo_horizontal_dark.png")
-      }
-      alt="云湾网安AI管家"
+    <div
       style={{
-        height: 48,
-        width: "auto",
-        maxWidth: 260,
-        objectFit: "contain",
-        display: "block",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 10,
       }}
-    />
+    >
+      <img
+        src={publicUrl("logo_seal.png")}
+        alt="掌舵 · 私董智库"
+        style={{
+          width: 40,
+          height: 40,
+          flexShrink: 0,
+          objectFit: "contain",
+          display: "block",
+        }}
+      />
+      <span
+        style={{
+          fontFamily:
+            '"Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif',
+          fontSize: 22,
+          fontWeight: 700,
+          letterSpacing: "0.05em",
+          color: "var(--fn-text-primary)",
+          whiteSpace: "nowrap",
+        }}
+      >
+        掌舵 · 私董智库
+      </span>
+    </div>
   );
 
   if (mfaChallenge) {

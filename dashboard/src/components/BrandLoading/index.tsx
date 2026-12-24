@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 
-import { useTheme } from "../../context/ThemeContext";
 import { publicUrl } from "../../utils/publicUrl";
 import OctopSpinner from "../OctopSpinner";
 import styles from "./BrandLoading.module.less";
@@ -13,17 +12,12 @@ interface BrandLoadingProps {
 }
 
 /**
- * Full-page wait: the horizontal lockup above the shared arc and a status
+ * Full-page wait: the prototype seal lockup above the shared arc and a status
  * line. Same composition as the shell splash and the first-paint boot
  * screen in index.html.
  */
 export default function BrandLoading({ label, viewport }: BrandLoadingProps) {
   const { t } = useTranslation();
-  const { mode } = useTheme();
-  const logoSrc =
-    mode === "dark"
-      ? publicUrl("logo_horizontal_white.png")
-      : publicUrl("logo_horizontal_dark.png");
 
   return (
     <div
@@ -32,7 +26,16 @@ export default function BrandLoading({ label, viewport }: BrandLoadingProps) {
       aria-live="polite"
     >
       <div className={styles.stack}>
-        <img className={styles.logo} src={logoSrc} alt="云湾网安AI管家" height={72} />
+        <div className={styles.brandLockup}>
+          <img
+            className={styles.logo}
+            src={publicUrl("logo_seal.png")}
+            alt="掌舵 · 私董智库"
+            width={56}
+            height={56}
+          />
+          <div className={styles.brandTitle}>掌舵 · 私董智库</div>
+        </div>
         <p className={styles.status}>
           <OctopSpinner />
           <span>{label ?? t("common.loading")}</span>

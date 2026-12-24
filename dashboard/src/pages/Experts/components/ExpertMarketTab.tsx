@@ -22,6 +22,7 @@ import {
   type MarketExpert,
 } from "../../../api/modules/expertMarket";
 import type { PublishedExpert } from "../../../api/modules/publishedExperts";
+import type { MobilePublishedExpert } from "../../../api/modules/mobileV2";
 import { PublishedExpertCard } from "./PublishedExpertCard";
 import { OctopEmptyMascot } from "../../../components/EmptyState";
 import { CardSkeleton } from "../../../components/Skeleton";
@@ -36,6 +37,12 @@ import {
 } from "../../../utils/markdown";
 import { ExpertIcon, iconForName } from "./iconForName";
 import { MARKET_SCENE_FEATURED, visibleMarketExperts } from "./marketFeatured";
+import {
+  PUBLISHED_SCENE_ALL,
+  filterPublishedExperts,
+  orderedPublishedSceneKeys,
+  publishedSceneLabel,
+} from "./publishedSceneFilter";
 import { interactiveDivProps } from "@/utils/a11y";
 import styles from "../index.module.less";
 
@@ -43,7 +50,7 @@ interface ExpertMarketTabProps {
   lang: "zh" | "en";
   installedExpertIds: Set<string>;
   onRequestCreate: (expert: MarketExpert) => void;
-  publishedExperts: PublishedExpert[];
+  publishedExperts: MobilePublishedExpert[];
   publishedLoading: boolean;
   onInstallPublished: (expert: PublishedExpert) => void;
   onPublishedChanged: () => void;
@@ -99,6 +106,7 @@ export default function ExpertMarketTab({
   const [source, setSource] = useState<
     typeof SOURCE_REMOTE | typeof SOURCE_PUBLISHED
   >(SOURCE_REMOTE);
+  const [publishedScene, setPublishedScene] = useState(PUBLISHED_SCENE_ALL);
   const [keyword, setKeyword] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -239,20 +247,55 @@ export default function ExpertMarketTab({
   const catalogFailed = loadFailed && !catalogReady;
   const initialLoading = loading && !catalogReady;
   const marketAwaiting = catalogReady && listQuery !== queryText;
-  const visiblePublished = useMemo(() => {
-    const query = queryText.toLowerCase();
-    if (!query) return publishedExperts;
-    return publishedExperts.filter((expert) =>
-      [expert.name, expert.description, expert.creator_username].some((part) =>
-        (part ?? "").toLowerCase().includes(query),
-      ),
-    );
-  }, [publishedExperts, queryText]);
   const publishedOnly = source === SOURCE_PUBLISHED;
-  const publishedCards =
-    visiblePublished.length > 0 ? (
+  const publishedSceneKeys = useMemo(
+    () => orderedPublishedSceneKeys(publishedExperts),
+    [publishedExperts],
+  );
+  useEffect(() => {
+    if (
+      publishedScene !== PUBLISHED_SCENE_ALL &&
+      publishedSceneKeys.length > 0 &&
+      !publishedSceneKeys.includes(publishedScene)
+    ) {
+      setPublishedScene(PUBLISHED_SCENE_ALL);
+    }
+  }, [publishedScene, publishedSceneKeys]);
+
+  const publishedSceneOptions = useMemo(
+    () => [
+      {
+        value: PUBLISHED_SCENE_ALL,
+        label: publishedSceneLabel(PUBLISHED_SCENE_ALL, t),
+      },
+      ...publishedSceneKeys.map((scene) => ({
+        value: scene,
+        label: publishedSceneLabel(scene, t),
+      })),
+    ],
+    [publishedSceneKeys, t],
+  );
+  const filteredPublished = useMemo(
+    () => filterPublishedExperts(publishedExperts, publishedScene, queryText),
+    [publishedExperts, publishedScene, queryText],
+  );
+
+  const publishedBody =
+    publishedLoading && publishedExperts.length === 0 ? (
+      <div className={styles.marketStage}>
+        <Spin />
+      </div>
+    ) : filteredPublished.length === 0 ? (
+      <div className={styles.emptyState}>
+        <div className={styles.emptyHint}>
+          {queryText || publishedScene
+            ? t("experts.filterEmpty")
+            : t("experts.published.emptyHint")}
+        </div>
+      </div>
+    ) : (
       <div className={styles.cardGrid}>
-        {visiblePublished.map((expert) => (
+        {filteredPublished.map((expert) => (
           <PublishedExpertCard
             key={expert.id}
             expert={expert}
@@ -261,7 +304,7 @@ export default function ExpertMarketTab({
           />
         ))}
       </div>
-    ) : null;
+    );
   const showSceneTabs =
     source === SOURCE_REMOTE &&
     !catalogFailed &&
@@ -337,6 +380,14 @@ export default function ExpertMarketTab({
           prevLabel={t("experts.marketScenePrev")}
           nextLabel={t("experts.marketSceneNext")}
         />
+      ) : publishedOnly && publishedSceneOptions.length > 1 ? (
+        <PillScroller
+          options={publishedSceneOptions}
+          active={publishedScene}
+          onSelect={setPublishedScene}
+          prevLabel={t("experts.marketScenePrev")}
+          nextLabel={t("experts.marketSceneNext")}
+        />
       ) : null}
 
       {initialLoading ? (
@@ -344,17 +395,7 @@ export default function ExpertMarketTab({
           <Spin />
         </div>
       ) : publishedOnly ? (
-        publishedCards ?? (
-          <div className={styles.emptyState}>
-            <div className={styles.emptyHint}>
-              {publishedLoading
-                ? null
-                : queryText
-                ? t("experts.filterEmpty")
-                : t("experts.published.emptyHint")}
-            </div>
-          </div>
-        )
+        publishedBody
       ) : catalogFailed ? (
         <>
           <div className={styles.marketStage}>

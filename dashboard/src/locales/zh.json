@@ -1,6 +1,6 @@
 {
   "app": {
-    "pageTitle": "云湾网安AI管家 - 懂你、帮你、陪你成长的智能伙伴"
+    "pageTitle": "掌舵 · 私董智库"
   },
   "layout": {
     "collapsePanel": "收起面板",
@@ -1228,6 +1228,7 @@
     "marketScenePrev": "向左滚动",
     "marketSceneNext": "向右滚动",
     "sceneAll": "全部",
+    "sceneUnassigned": "未分组",
     "sceneFeatured": "精选",
     "featuredHint": "接入专家市场之前，随 云湾网安AI管家 一起提供的专家模板",
     "scenes": {

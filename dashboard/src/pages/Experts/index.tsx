@@ -40,10 +40,11 @@ import TabLabel from "../../components/TabLabel";
 import StreamSetupGuide from "../../components/StreamSetupGuide/StreamSetupGuide";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { request } from "../../api/request";
+import { type PublishedExpert } from "../../api/modules/publishedExperts";
 import {
-  publishedExpertsApi,
-  type PublishedExpert,
-} from "../../api/modules/publishedExperts";
+  mobileV2Api,
+  type MobilePublishedExpert,
+} from "../../api/modules/mobileV2";
 import { useAgent } from "../../context/AgentContext";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useCardTableView } from "../../hooks/useCardTableView";
@@ -88,8 +89,8 @@ function loadViewMode(): ViewMode {
   return stored === "table" ? "table" : "card";
 }
 
-async function fetchPublishedExperts(): Promise<PublishedExpert[]> {
-  return publishedExpertsApi.list();
+async function fetchPublishedExperts(): Promise<MobilePublishedExpert[]> {
+  return mobileV2Api.listPublished();
 }
 
 function textMatchesQuery(
@@ -172,9 +173,9 @@ export default function ExpertsPage() {
     localStorage.setItem(VIEW_STORAGE_KEY, mode);
   };
 
-  const [publishedExperts, setPublishedExperts] = useState<PublishedExpert[]>(
-    [],
-  );
+  const [publishedExperts, setPublishedExperts] = useState<
+    MobilePublishedExpert[]
+  >([]);
   const [publishedExpertLoading, setPublishedExpertLoading] = useState(false);
 
   const publishedByAgentId = useMemo(() => {

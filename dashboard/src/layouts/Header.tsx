@@ -3,7 +3,6 @@ import { Menu as MenuIcon } from "lucide-react";
 import PwaInstallPrompt from "../components/PwaInstallPrompt";
 import AppVersionBadge from "../components/AppVersionBadge";
 import CurrentVersionBadge from "../components/CurrentVersionBadge";
-import { useTheme } from "../context/ThemeContext";
 import { typeSize } from "../utils/mobileTypeScale";
 import { publicUrl } from "../utils/publicUrl";
 
@@ -21,11 +20,6 @@ interface HeaderProps {
  * Desktop GitHub / theme controls moved into the account popover.
  */
 export default function Header({ onToggle, isMobile }: HeaderProps) {
-  const { isDark } = useTheme();
-  const mobileLogoSrc = isDark
-    ? publicUrl("logo_horizontal_white.png")
-    : publicUrl("logo_horizontal_dark.png");
-
   if (!isMobile) return null;
 
   // iOS PWA (`apple-mobile-web-app-status-bar-style: black-translucent`) draws
@@ -79,17 +73,28 @@ export default function Header({ onToggle, isMobile }: HeaderProps) {
           </button>
         )}
         <img
-          src={mobileLogoSrc}
-          alt="云湾网安AI管家"
+          src={publicUrl("logo_seal.png")}
+          alt="掌舵 · 私董智库"
           style={{
-            height: 36,
-            width: "auto",
-            maxWidth: 160,
-            objectFit: "contain",
+            width: 30,
+            height: 30,
             flexShrink: 0,
             display: "block",
           }}
         />
+        <span
+          style={{
+            fontFamily:
+              '"Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif',
+            fontSize: 16,
+            fontWeight: 700,
+            letterSpacing: "0.04em",
+            whiteSpace: "nowrap",
+            color: "var(--fn-text-primary)",
+          }}
+        >
+          掌舵 · 私董智库
+        </span>
         <div
           style={{
             display: "flex",

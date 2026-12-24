@@ -1,6 +1,6 @@
 {
   "app": {
-    "pageTitle": "云湾网安AI管家 - An intelligent partner that understands you, helps you, and grows with you"
+    "pageTitle": "掌舵 · 私董智库"
   },
   "layout": {
     "collapsePanel": "Collapse panel",
@@ -1228,6 +1228,7 @@
     "marketScenePrev": "Scroll left",
     "marketSceneNext": "Scroll right",
     "sceneAll": "All",
+    "sceneUnassigned": "Unassigned",
     "sceneFeatured": "Featured",
     "featuredHint": "Expert templates that shipped with 云湾网安AI管家 before the expert market",
     "scenes": {

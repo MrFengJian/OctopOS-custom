@@ -52,11 +52,12 @@ describe("index.html boot theme", () => {
     );
   });
 
-  it("paints the horizontal lockup for both themes, not the framed favicon", () => {
-    expect(INDEX_HTML).toContain('src="%BASE_URL%logo_horizontal_dark.png"');
-    expect(INDEX_HTML).toContain('src="%BASE_URL%logo_horizontal_white.png"');
-    expect(INDEX_HTML).not.toContain('src="%BASE_URL%favico.svg"');
-    expect(INDEX_HTML).not.toContain("logo_vertical_white.svg");
+  it("paints the prototype seal lockup and brand title on boot", () => {
+    expect(INDEX_HTML).toContain('src="%BASE_URL%logo_seal.png"');
+    expect(INDEX_HTML).toContain("掌舵 · 私董智库");
+    expect(INDEX_HTML).toContain("<title>掌舵 · 私董智库</title>");
+    expect(INDEX_HTML).not.toContain("logo_horizontal_dark.png");
+    expect(INDEX_HTML).not.toContain("logo_horizontal_white.png");
   });
 
   it("shows the shared arc beside the status line", () => {

@@ -52,6 +52,8 @@ import json
 import os
 import re
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -841,9 +843,58 @@ def build_plan(
 # ---------------------------------------------------------------------------
 
 
+def is_agent_busy_response(resp: httpx.Response) -> bool:
+    """True only for HTTP 409 with ``error.code == 'AGENT_BUSY'``.
+
+    Under HA (``OCTOP_HA=1``) avatar upload, publish, refresh and workspace writes
+    acquire the per-agent workspace lease with ``wait_seconds=0`` and immediately
+    return 409 AGENT_BUSY while deferred bootstrap or another turn holds the lease.
+    Name/id conflicts use different error codes and are never retried.
+    """
+    if resp.status_code != 409:
+        return False
+    try:
+        data = resp.json()
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    err = data.get("error")
+    return isinstance(err, dict) and err.get("code") == "AGENT_BUSY"
+
+
 class SeedClient:
-    def __init__(self, base_url: str, timeout: float = 60.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        timeout: float = 60.0,
+        *,
+        busy_timeout: float = 90.0,
+    ) -> None:
         self.http = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout)
+        self.busy_timeout = max(0.0, float(busy_timeout))
+
+    def _with_busy_retry(self, send: Callable[[], httpx.Response], label: str) -> httpx.Response:
+        deadline = time.monotonic() + self.busy_timeout
+        delay = 0.5
+        announced = False
+        while True:
+            resp = send()
+            if not is_agent_busy_response(resp):
+                return resp
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return resp
+            if not announced:
+                print(
+                    f"  [busy] {label}: agent workspace lease busy (AGENT_BUSY), "
+                    f"waiting up to {self.busy_timeout:.0f}s...",
+                    flush=True,
+                )
+                announced = True
+            sleep_for = min(delay, remaining)
+            time.sleep(sleep_for)
+            delay = min(2.0, delay * 1.5)
 
     def close(self) -> None:
         self.http.close()
@@ -885,36 +936,42 @@ class SeedClient:
         return data if isinstance(data, dict) else None
 
     def post_json(self, path: str, body: dict[str, Any], label: str) -> dict[str, Any]:
-        resp = self.http.post(path, json=body)
+        resp = self._with_busy_retry(lambda: self.http.post(path, json=body), label)
         self._check(resp, label)
         return resp.json()
 
     def patch_json(self, path: str, body: dict[str, Any], label: str) -> dict[str, Any]:
-        resp = self.http.patch(path, json=body)
+        resp = self._with_busy_retry(lambda: self.http.patch(path, json=body), label)
         self._check(resp, label)
         return resp.json()
 
     def delete(self, path: str, label: str) -> None:
-        resp = self.http.delete(path)
+        resp = self._with_busy_retry(lambda: self.http.delete(path), label)
         if resp.status_code == 404:
             return
         self._check(resp, label)
 
     def upload_avatar(self, agent_id: str, avatar: tuple[bytes, str, str]) -> None:
         blob, mime, filename = avatar
-        resp = self.http.post(
-            f"/api/agents/{agent_id}/avatar",
-            files={"file": (filename, blob, mime)},
+        resp = self._with_busy_retry(
+            lambda: self.http.post(
+                f"/api/agents/{agent_id}/avatar",
+                files={"file": (filename, blob, mime)},
+            ),
+            f"upload avatar for {agent_id}",
         )
         self._check(resp, f"upload avatar for {agent_id}")
 
     def try_write_workspace_file(self, agent_id: str, name: str, content: str) -> bool:
         """Best-effort update of SOUL.md/AGENTS.md for already-running agents."""
         try:
-            resp = self.http.put(
-                f"/api/agents/{agent_id}/workspace/file",
-                params={"path": f"/{name}"},
-                json={"content": content},
+            resp = self._with_busy_retry(
+                lambda: self.http.put(
+                    f"/api/agents/{agent_id}/workspace/file",
+                    params={"path": f"/{name}"},
+                    json={"content": content},
+                ),
+                f"write workspace {name} for {agent_id}",
             )
             return resp.status_code < 400
         except httpx.HTTPError:
@@ -1265,6 +1322,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-verify", action="store_true", help="Skip post-seed verification checks"
     )
     parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument(
+        "--busy-timeout",
+        type=float,
+        default=90.0,
+        help="Max seconds to wait and retry when an agent workspace lease returns 409 AGENT_BUSY",
+    )
     return parser.parse_args(argv)
 
 
@@ -1337,7 +1400,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
 
-    client = SeedClient(args.base_url, timeout=args.timeout)
+    client = SeedClient(args.base_url, timeout=args.timeout, busy_timeout=args.busy_timeout)
     try:
         me = client.login(args.username, password)
         print(f"[auth] logged in as {me.get('username')} (admin) at {args.base_url}")
