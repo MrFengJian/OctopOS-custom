@@ -562,6 +562,11 @@ class AgentCreateSpec:
     config: dict[str, Any] = field(default_factory=dict)
     kind: str = "expert"
     member_ids: list[str] = field(default_factory=list)
+    role_type: str | None = None
+    scene: str | None = None
+    person: str | None = None
+    title: str | None = None
+    tags: list[str] | None = None
 
 
 def _sanitize_bound_mcp_tools(agent: Any) -> None:
@@ -1345,6 +1350,11 @@ class AgentManager:
                 knowledge_base_ids=knowledge_ids_json,
                 mcp_servers=mcp_servers_json,
                 kind=kind,
+                role_type=spec.role_type,
+                scene=spec.scene,
+                person=spec.person,
+                title=spec.title,
+                tags=dump_id_list(spec.tags) if spec.tags is not None else None,
             )
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None

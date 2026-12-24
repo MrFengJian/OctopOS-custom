@@ -12,7 +12,7 @@ from tests.support.postgresql import postgres_test_schema, requires_postgresql
 pytestmark = [requires_postgresql, pytest.mark.postgresql]
 
 
-def test_old_replica_stays_ready_and_can_write_after_schema_65_migration(
+def test_old_replica_stays_ready_and_can_write_after_schema_66_migration(
     tmp_path: Path,
 ) -> None:
     from octop.infra.db import octopos_migrations
@@ -29,7 +29,7 @@ def test_old_replica_stays_ready_and_can_write_after_schema_65_migration(
     old_migrations = tmp_path / "octopos_migrations_v64"
     old_migrations.mkdir()
     for path in sorted(octopos_migrations.MIGRATIONS_DIR.iterdir()):
-        if path.name.startswith("065_"):
+        if path.name.startswith(("065_", "066_")):
             continue
         shutil.copy2(path, old_migrations / path.name)
 
@@ -60,11 +60,11 @@ def test_old_replica_stays_ready_and_can_write_after_schema_65_migration(
                 session_key=sk,
             )
 
-            # New replica starts, acquires the migration lock and upgrades to v65
+            # New replica starts, acquires the migration lock and upgrades to v66
             # while the old replica keeps serving traffic.
             run_migrations(new_pool)
-            assert effective_current_version(new_pool) == 65
-            assert effective_current_version(old_pool) == 65
+            assert effective_current_version(new_pool) == 66
+            assert effective_current_version(old_pool) == 66
             # Old build expects v64; readiness uses current >= expected.
             assert effective_current_version(old_pool) >= 64
 

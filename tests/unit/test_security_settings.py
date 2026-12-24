@@ -221,6 +221,46 @@ def test_mandatory_rules_deny_history_and_protected_paths(monkeypatch) -> None:
     )
 
 
+def test_mandatory_rules_normalize_windows_protected_roots(monkeypatch) -> None:
+    # Windows-style drive paths must be turned into leading-"/" patterns so
+    # deepagents FilesystemPermission accepts them on Windows hosts.
+    monkeypatch.setenv("OCTOP_PROTECTED_PATHS", r"F:\work\secret-platform;C:/other/protected")
+    repo = MagicMock()
+    repo.get.return_value = None
+    store = SecuritySettingsStore(settings_repo=repo)
+    permissions = store.harness_policy().resolve_permissions()
+    assert permissions is not None
+    for perm in permissions:
+        for path in perm.paths:
+            assert path.startswith("/"), path
+
+    for denied in ("/work/secret-platform/octop/app.py", "/other/protected/x.py"):
+        assert (
+            filesystem_guard_block_reason(
+                permissions,
+                tool_name="read_file",
+                params={"file_path": denied},
+            )
+            is not None
+        )
+        assert (
+            filesystem_guard_block_reason(
+                permissions,
+                tool_name="write_file",
+                params={"file_path": denied},
+            )
+            is not None
+        )
+    assert (
+        filesystem_guard_block_reason(
+            permissions,
+            tool_name="read_file",
+            params={"file_path": "/notes/todo.md"},
+        )
+        is None
+    )
+
+
 def test_admin_allow_rule_cannot_reopen_protected_paths(monkeypatch) -> None:
     monkeypatch.setenv("OCTOP_PROTECTED_PATHS", "/opt/platform-src")
     repo = MagicMock()

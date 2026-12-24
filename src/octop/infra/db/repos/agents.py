@@ -79,6 +79,11 @@ class AgentRow:
     autonomy_enabled: int = 0
     external_sharing_policy: str = "{}"
     desired_state: str | None = None
+    role_type: str | None = None
+    scene: str | None = None
+    person: str | None = None
+    title: str | None = None
+    tags: str | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> AgentRow:
@@ -133,6 +138,11 @@ class AgentRow:
             autonomy_enabled=autonomy_enabled,
             external_sharing_policy=_opt_str(r, "external_sharing_policy") or "{}",
             desired_state=desired_state,
+            role_type=_opt_str(r, "role_type"),
+            scene=_opt_str(r, "scene"),
+            person=_opt_str(r, "person"),
+            title=_opt_str(r, "title"),
+            tags=_opt_str(r, "tags"),
         )
 
 
@@ -155,9 +165,34 @@ class AgentInstanceStateRow:
         )
 
 
+_MOBILE_PROFILE_COLUMN_NAMES = ("role_type", "scene", "person", "title", "tags")
+
+
 class AgentRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
+        self._has_mobile_profile_columns: bool = False
+
+    def _mobile_columns_ready(self) -> bool:
+        """True once migration 066 has added the mobile profile columns.
+
+        Only positive results are cached so an old replica that keeps running
+        across a rolling migration picks up the columns on its next write.
+        """
+        if self._has_mobile_profile_columns:
+            return True
+        with self._db.connect() as conn:
+            if self._db.dialect == "postgresql":
+                rows = conn.execute(
+                    "SELECT column_name AS name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = ?",
+                    ("agents",),
+                ).fetchall()
+            else:
+                rows = conn.execute("PRAGMA table_info(agents)").fetchall()
+        names = {str(r["name"]) for r in rows}
+        self._has_mobile_profile_columns = all(c in names for c in _MOBILE_PROFILE_COLUMN_NAMES)
+        return self._has_mobile_profile_columns
 
     def create(
         self,
@@ -181,41 +216,67 @@ class AgentRepo:
         knowledge_base_ids: str | None = None,
         mcp_servers: str | None = None,
         kind: str = "expert",
+        role_type: str | None = None,
+        scene: str | None = None,
+        person: str | None = None,
+        title: str | None = None,
+        tags: str | None = None,
     ) -> str:
         ts = now_ts()
         agent_kind = kind if kind in {"expert", "team", "managed"} else "expert"
+        columns = [
+            "agent_id",
+            "user_id",
+            "name",
+            "description",
+            "persona_mbti",
+            "default_model",
+            "system_prompt",
+            "enabled",
+            "config_json",
+            "icon",
+            "template_name",
+            "color",
+            "icon_name",
+            "icon_url",
+            "skill_package_ids",
+            "published_expert_id",
+            "welcome_message",
+            "knowledge_base_ids",
+            "mcp_servers",
+            "kind",
+        ]
+        values: list[object] = [
+            agent_id,
+            user_id,
+            name,
+            description,
+            persona_mbti,
+            default_model,
+            system_prompt,
+            1,
+            config_json,
+            icon,
+            template_name,
+            color,
+            icon_name,
+            icon_url,
+            skill_package_ids,
+            published_expert_id,
+            welcome_message,
+            knowledge_base_ids,
+            mcp_servers,
+            agent_kind,
+        ]
+        if self._mobile_columns_ready():
+            columns.extend(["role_type", "scene", "person", "title", "tags"])
+            values.extend([role_type, scene, person, title, tags])
+        columns.extend(["created_at", "updated_at"])
+        values.extend([ts, ts])
+        placeholders = ", ".join("?" for _ in values)
+        sql = f"INSERT INTO agents({', '.join(columns)}) VALUES ({placeholders})"
         with self._db.transaction() as conn:
-            conn.execute(
-                "INSERT INTO agents(agent_id, user_id, name, description, "
-                "persona_mbti, default_model, system_prompt, enabled, config_json, icon, "
-                "template_name, color, icon_name, icon_url, skill_package_ids, "
-                "published_expert_id, welcome_message, knowledge_base_ids, mcp_servers, "
-                "kind, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    agent_id,
-                    user_id,
-                    name,
-                    description,
-                    persona_mbti,
-                    default_model,
-                    system_prompt,
-                    config_json,
-                    icon,
-                    template_name,
-                    color,
-                    icon_name,
-                    icon_url,
-                    skill_package_ids,
-                    published_expert_id,
-                    welcome_message,
-                    knowledge_base_ids,
-                    mcp_servers,
-                    agent_kind,
-                    ts,
-                    ts,
-                ),
-            )
+            conn.execute(sql, tuple(values))
         return agent_id
 
     def get(self, agent_id: str) -> AgentRow | None:
@@ -402,6 +463,11 @@ class AgentRepo:
         welcome_message: str | None | object = UNSET,
         knowledge_base_ids: str | None | object = UNSET,
         mcp_servers: str | None | object = UNSET,
+        role_type: str | None | object = UNSET,
+        scene: str | None | object = UNSET,
+        person: str | None | object = UNSET,
+        title: str | None | object = UNSET,
+        tags: str | None | object = UNSET,
     ) -> None:
         fields, params = optional_updates(
             [
@@ -421,6 +487,11 @@ class AgentRepo:
                 ("welcome_message", welcome_message),
                 ("knowledge_base_ids", knowledge_base_ids),
                 ("mcp_servers", mcp_servers),
+                ("role_type", role_type),
+                ("scene", scene),
+                ("person", person),
+                ("title", title),
+                ("tags", tags),
             ]
         )
         if not fields:

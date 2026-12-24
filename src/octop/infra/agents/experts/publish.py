@@ -75,6 +75,42 @@ class PublishedExpertSnapshotMeta:
     quick_prompts: tuple[dict[str, Any], ...] = ()
     task_examples: dict[str, list[str]] | None = None
     icon_url: str | None = None
+    role_type: str | None = None
+    scene: str | None = None
+    person: str | None = None
+    title: str | None = None
+    tags: list[str] | None = None
+
+
+def clean_profile_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def clean_profile_tags(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            text = item.strip()
+            if text and text not in out:
+                out.append(text)
+    return out
+
+
+def snapshot_profile_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Mobile roster/market profile keys stored alongside catalog manifest keys."""
+    role_type = clean_profile_text(manifest.get("role_type"))
+    return {
+        "role_type": role_type if role_type in ("expert", "assistant") else "expert",
+        "scene": clean_profile_text(manifest.get("scene")),
+        "person": clean_profile_text(manifest.get("person")),
+        "title": clean_profile_text(manifest.get("title")),
+        "tags": clean_profile_tags(manifest.get("tags")),
+    }
 
 
 def assert_can_mutate_published(row: PublishedExpertRow, user: User) -> None:
@@ -229,6 +265,16 @@ def _manifest_from_metadata(
         data["quick_prompts"] = list(metadata.quick_prompts)
     if metadata.task_examples is not None:
         data["task_examples"] = metadata.task_examples
+    if metadata.role_type in ("expert", "assistant"):
+        data["role_type"] = metadata.role_type
+    if clean_profile_text(metadata.scene):
+        data["scene"] = clean_profile_text(metadata.scene)
+    if clean_profile_text(metadata.person):
+        data["person"] = clean_profile_text(metadata.person)
+    if clean_profile_text(metadata.title):
+        data["title"] = clean_profile_text(metadata.title)
+    if metadata.tags and clean_profile_tags(metadata.tags):
+        data["tags"] = clean_profile_tags(metadata.tags)
     return json.dumps(data, ensure_ascii=False).encode("utf-8")
 
 

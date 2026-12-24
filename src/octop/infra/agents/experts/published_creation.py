@@ -32,8 +32,11 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.experts.publish import (
     PublishedExpertSnapshotMeta,
     assert_can_mutate_published,
+    clean_profile_tags,
+    clean_profile_text,
     export_agent_workspace_to_dir,
     resolve_published_expert_slug,
+    snapshot_profile_from_manifest,
 )
 from octop.infra.agents.experts.snapshot_store import (
     delete_snapshot,
@@ -42,6 +45,7 @@ from octop.infra.agents.experts.snapshot_store import (
     read_snapshot_manifest,
 )
 from octop.infra.agents.manager import AgentCreateSpec
+from octop.infra.agents.settings.profile import parse_id_list_json
 from octop.infra.db.repos.published_experts import PublishedExpertRow
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.history.trajectory.settings import apply_enable_trajectory
@@ -75,6 +79,12 @@ class PublishedExpertInstallOptions:
     composer_copies: tuple[tuple[str, Any], ...] = ()
     composer_report: Any = None
     quick_prompts: list[dict[str, Any]] | None = None
+    inherit_manifest_profile: bool = False
+    role_type: str | None = None
+    scene: str | None = None
+    person: str | None = None
+    title: str | None = None
+    tags: list[str] | None = None
 
 
 def _snapshot_dir(services: Any, expert_id: str) -> Path:
@@ -201,6 +211,11 @@ def _snapshot_meta(
     quick_prompts: tuple[dict[str, Any], ...] = (),
     task_examples: dict[str, list[str]] | None = None,
     icon_url: str | None = None,
+    role_type: str | None = None,
+    scene: str | None = None,
+    person: str | None = None,
+    title: str | None = None,
+    tags: list[str] | None = None,
 ) -> PublishedExpertSnapshotMeta:
     return PublishedExpertSnapshotMeta(
         name=name,
@@ -214,6 +229,11 @@ def _snapshot_meta(
         welcome_message_en=welcome_message_en,
         quick_prompts=quick_prompts,
         task_examples=task_examples,
+        role_type=clean_profile_text(role_type),
+        scene=clean_profile_text(scene),
+        person=clean_profile_text(person),
+        title=clean_profile_text(title),
+        tags=clean_profile_tags(tags) if tags is not None else None,
     )
 
 
@@ -247,6 +267,11 @@ async def publish_agent_expert(
     welcome_message_en: str = "",
     quick_prompts: tuple[dict[str, Any], ...] = (),
     task_examples: dict[str, list[str]] | None = None,
+    role_type: str | None = None,
+    scene: str | None = None,
+    person: str | None = None,
+    title: str | None = None,
+    tags: list[str] | None = None,
 ) -> PublishedExpertRow:
     """Snapshot an owned agent workspace into a globally installable expert template."""
     repo = services.published_expert_repo
@@ -278,6 +303,11 @@ async def publish_agent_expert(
         welcome_message_en=welcome_message_en,
         quick_prompts=resolved_quick_prompts,
         task_examples=resolved_task_examples,
+        role_type=role_type if role_type is not None else getattr(source, "role_type", None),
+        scene=scene if scene is not None else getattr(source, "scene", None),
+        person=person if person is not None else getattr(source, "person", None),
+        title=title if title is not None else getattr(source, "title", None),
+        tags=(tags if tags is not None else parse_id_list_json(getattr(source, "tags", None))),
     )
     try:
         await _write_published_snapshot(
@@ -326,6 +356,11 @@ async def refresh_published_expert(
     welcome_message_en: str | None = None,
     quick_prompts: tuple[dict[str, Any], ...] | None = None,
     task_examples: dict[str, list[str]] | None = None,
+    role_type: str | None = None,
+    scene: str | None = None,
+    person: str | None = None,
+    title: str | None = None,
+    tags: list[str] | None = None,
 ) -> PublishedExpertRow:
     """Replace a published snapshot using its still-owned source agent workspace."""
     row = require_published_expert(services, expert_id)
@@ -371,6 +406,46 @@ async def refresh_published_expert(
             quick_prompts=resolved_quick_prompts,
             task_examples=resolved_task_examples,
             icon_url=source_icon_url,
+            role_type=(
+                role_type
+                if role_type is not None
+                else (
+                    clean_profile_text(existing_manifest.get("role_type"))
+                    or clean_profile_text(getattr(source, "role_type", None))
+                )
+            ),
+            scene=(
+                scene
+                if scene is not None
+                else (
+                    clean_profile_text(existing_manifest.get("scene"))
+                    or clean_profile_text(getattr(source, "scene", None))
+                )
+            ),
+            person=(
+                person
+                if person is not None
+                else (
+                    clean_profile_text(existing_manifest.get("person"))
+                    or clean_profile_text(getattr(source, "person", None))
+                )
+            ),
+            title=(
+                title
+                if title is not None
+                else (
+                    clean_profile_text(existing_manifest.get("title"))
+                    or clean_profile_text(getattr(source, "title", None))
+                )
+            ),
+            tags=(
+                tags
+                if tags is not None
+                else (
+                    clean_profile_tags(existing_manifest.get("tags"))
+                    or parse_id_list_json(getattr(source, "tags", None))
+                )
+            ),
         ),
         row.slug,
     )
@@ -467,6 +542,11 @@ async def install_published_expert(
             if options.quick_prompts is not None:
                 await apply_workspace_quick_prompts(workspace, options.quick_prompts)
 
+        manifest_profile = (
+            snapshot_profile_from_manifest(_manifest_for(services, row.id))
+            if options.inherit_manifest_profile
+            else None
+        )
         created = await registry.create(
             AgentCreateSpec(
                 name=options.name,
@@ -485,6 +565,31 @@ async def install_published_expert(
                 mcp_servers=options.mcp_servers,
                 published_expert_id=row.id,
                 welcome_message=options.welcome_message,
+                role_type=(
+                    options.role_type
+                    if options.role_type is not None
+                    else (manifest_profile["role_type"] if manifest_profile else None)
+                ),
+                scene=(
+                    options.scene
+                    if options.scene is not None
+                    else (manifest_profile["scene"] if manifest_profile else None)
+                ),
+                person=(
+                    options.person
+                    if options.person is not None
+                    else (manifest_profile["person"] if manifest_profile else None)
+                ),
+                title=(
+                    options.title
+                    if options.title is not None
+                    else (manifest_profile["title"] if manifest_profile else None)
+                ),
+                tags=(
+                    options.tags
+                    if options.tags is not None
+                    else (manifest_profile["tags"] if manifest_profile else None)
+                ),
             ),
             defer_bootstrap=True,
             workspace_initializer=seed_snapshot,

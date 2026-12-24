@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 from octop_harness.security.models import SecurityPolicy
@@ -43,6 +44,21 @@ MANDATORY_CONVERSATION_HISTORY_DENY: dict[str, object] = {
 }
 
 
+def _protected_root_pattern(root: str) -> str | None:
+    """Format a host protected root as a leading-``/`` permission glob.
+
+    ``deepagents`` requires every permission pattern to start with ``/`` and
+    matches against virtual / drive-stripped POSIX paths (``FilesystemBackend._real_path``
+    strips the drive anchor on Windows). Raw Windows paths like ``F:\\work\\...``
+    would otherwise fail validation with ``Permission path must start with '/'``.
+    Returns ``None`` for the filesystem root itself so it can never produce ``/**``.
+    """
+    norm = re.sub(r"^[A-Za-z]:", "", root.replace("\\", "/")).strip("/")
+    if not norm:
+        return None
+    return f"/{norm}/**"
+
+
 def _mandatory_rules() -> list[dict[str, object]]:
     """Mandatory filesystem rules, in first-match order.
 
@@ -54,12 +70,16 @@ def _mandatory_rules() -> list[dict[str, object]]:
         dict(MANDATORY_APP_DIR_DENY),
         dict(MANDATORY_CONVERSATION_HISTORY_DENY),
     ]
-    roots = protected_roots()
-    if roots:
+    patterns = [
+        pattern
+        for root in protected_roots()
+        if (pattern := _protected_root_pattern(root)) is not None
+    ]
+    if patterns:
         rules.append(
             {
                 "operations": ["read", "write"],
-                "paths": [f"{root}/**" for root in roots],
+                "paths": patterns,
                 "mode": "deny",
             }
         )

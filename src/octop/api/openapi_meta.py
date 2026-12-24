@@ -214,6 +214,10 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "description": "Remote Phone stream and adb control (mobile permission).",
     },
     {
+        "name": "mobile-v2",
+        "description": "Mobile v2 roster, assistant, published market and recruit endpoints.",
+    },
+    {
         "name": "desktop",
         "description": "Remote OS desktop stream and input injection (admin only).",
     },

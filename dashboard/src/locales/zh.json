@@ -1094,6 +1094,26 @@
       "installTitle": "安装「{{name}}」",
       "drawerHint": "仅打包专家配置 Markdown（SOUL / IDENTITY 等）、Skills 与子专家定义；对话记忆、上传文件、内置 Skills 等运行时数据不会包含。"
     },
+    "mobileProfile": {
+      "roleType": "移动端列表类型",
+      "roleTypeHint": "招募/创建后归入移动端的「专家」或「助手」列表；助手不要求自主运行。",
+      "roleExpert": "专家",
+      "roleAssistant": "智能助手",
+      "scene": "市场分类",
+      "sceneHint": "对应移动端专家市场的四个分类筛选，可留空。",
+      "scenePlaceholder": "选择市场分类（可选）",
+      "sceneFinance": "战略财务",
+      "scenePr": "品牌公关",
+      "sceneSales": "销售增长",
+      "sceneAi": "智能助手",
+      "person": "人物称谓",
+      "personHint": "卡片展示的角色人物称谓，如「沈教授」「林女士」；留空则不展示。",
+      "personPlaceholder": "例如：沈教授",
+      "title": "人物头衔",
+      "titlePlaceholder": "例如：首席战略顾问",
+      "tags": "能力标签",
+      "tagsPlaceholder": "输入标签后回车（展示在卡片标签行）"
+    },
     "noExperts": "暂无可用专家",
     "selectExpertHint": "请从左侧选择一个专家以查看详情",
     "creating": "创建中…",
@@ -2297,8 +2317,7 @@
     "noAgentsNoModelHint": "需要管理员先配置一个模型。",
     "noAgentsContactAdmin": "联系管理员",
     "noAgentsModelLabel": "将使用：",
-    "noAgentsViewAll": "查看全部模板"
-,
+    "noAgentsViewAll": "查看全部模板",
     "weather": {
       "sunny": "晴朗",
       "rainy": "雨天",

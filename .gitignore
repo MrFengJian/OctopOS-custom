@@ -129,3 +129,5 @@ design
 # Local MFA E2E scratch (recovery codes, screenshots with secrets)
 .tmp-mfa/
 .tmp-mfa-e2e/
+
+.local-run/

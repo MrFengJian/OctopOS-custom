@@ -38,6 +38,11 @@ import { apiErrorMessage, isNotFoundApiError } from "../../../utils/apiError";
 import { isAgentChatReady } from "../../../utils/agentError";
 import { useAgentFormResources } from "../../../hooks/useAgentFormResources";
 import { octopAgentsApi } from "../../../api/modules/octopAgents";
+import {
+  mobileV2Api,
+  type MobileRoleType,
+} from "../../../api/modules/mobileV2";
+import MobileProfileFormItems from "./MobileProfileFormItems";
 import { useAgent, type OctopAgent } from "../../../context/AgentContext";
 import {
   CONVERSATION_MODES,
@@ -136,6 +141,11 @@ interface AgentDetail extends AgentRuntimeApiFields {
   mcp_servers?: string[];
   skill_package_ids?: string[];
   config?: Record<string, unknown>;
+  role_type?: MobileRoleType;
+  scene?: string | null;
+  person?: string | null;
+  title?: string | null;
+  tags?: string[];
 }
 
 interface SkillSummary {
@@ -183,6 +193,11 @@ interface EditFormValues extends AgentRuntimeFormValues {
   runner?: string;
   permission_mode?: boolean;
   session_mode?: string;
+  role_type?: MobileRoleType;
+  scene?: string;
+  person?: string;
+  title?: string;
+  tags?: string[];
 }
 
 interface EditAgentDrawerProps {
@@ -359,7 +374,7 @@ function EditAgentDrawerBody({
 
     const load = async () => {
       try {
-        const ag = await request<AgentDetail>(`/agents/${agent.agent_id}`);
+        const ag = await mobileV2Api.getAgent<AgentDetail>(agent.agent_id);
         if (cancelled) return;
 
         const cfg = ag.config ?? {};
@@ -382,6 +397,11 @@ function EditAgentDrawerBody({
         form.setFieldsValue({
           name: ag.name,
           description: ag.description ?? "",
+          role_type: ag.role_type ?? "expert",
+          scene: ag.scene ?? undefined,
+          person: ag.person ?? "",
+          title: ag.title ?? "",
+          tags: Array.isArray(ag.tags) ? ag.tags : [],
           welcome_message:
             typeof ag.welcome_message === "string" ? ag.welcome_message : "",
           default_model: defaultModelToForm(ag.default_model),
@@ -644,33 +664,35 @@ function EditAgentDrawerBody({
       }
 
       const stored = form.getFieldsValue(true) as EditFormValues;
-      await request(`/agents/${agent.agent_id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          name: values.name,
-          description: values.description || null,
-          is_shared: expertVisibility !== "owner",
-          visibility: expertVisibility,
-          group_ids: expertVisibility === "groups" ? expertGroupIds : [],
-          ...(agent.kind === "managed"
-            ? {
-                knowledge_base_ids: stored.knowledge_base_ids ?? [],
-                mcp_servers: stored.mcp_servers ?? [],
-                skill_package_ids: stored.skill_package_ids ?? [],
-              }
-            : {
-                default_model: defaultModelFromForm(values.default_model),
-                knowledge_base_ids: stored.knowledge_base_ids ?? [],
-                mcp_servers: stored.mcp_servers ?? [],
-                ...(skillPackagesSupported
-                  ? { skill_package_ids: stored.skill_package_ids ?? [] }
-                  : {}),
-                ...buildAgentRuntimeRequest(values, { clearMissing: true }),
-              }),
-          color: nextColor,
-          config: nextConfig,
-          welcome_message: stored.welcome_message ?? "",
-        }),
+      await mobileV2Api.patchAgent(agent.agent_id, {
+        name: values.name,
+        description: values.description || null,
+        is_shared: expertVisibility !== "owner",
+        visibility: expertVisibility,
+        group_ids: expertVisibility === "groups" ? expertGroupIds : [],
+        ...(agent.kind === "managed"
+          ? {
+              knowledge_base_ids: stored.knowledge_base_ids ?? [],
+              mcp_servers: stored.mcp_servers ?? [],
+              skill_package_ids: stored.skill_package_ids ?? [],
+            }
+          : {
+              default_model: defaultModelFromForm(values.default_model),
+              knowledge_base_ids: stored.knowledge_base_ids ?? [],
+              mcp_servers: stored.mcp_servers ?? [],
+              ...(skillPackagesSupported
+                ? { skill_package_ids: stored.skill_package_ids ?? [] }
+                : {}),
+              ...buildAgentRuntimeRequest(values, { clearMissing: true }),
+            }),
+        color: nextColor,
+        config: nextConfig,
+        welcome_message: stored.welcome_message ?? "",
+        role_type: values.role_type ?? "expert",
+        scene: values.scene?.trim() ?? "",
+        person: values.person?.trim() ?? "",
+        title: values.title?.trim() ?? "",
+        tags: values.tags ?? [],
       });
 
       if (!remote && agent.kind !== "managed" && !skillPackagesSupported) {
@@ -1037,6 +1059,7 @@ function EditAgentDrawerBody({
               >
                 <Input.TextArea autoSize={{ minRows: 2 }} />
               </ExpertTextAssistField>
+              <MobileProfileFormItems />
               {agent.kind === "managed" ? null : (
                 <>
                   <Form.Item

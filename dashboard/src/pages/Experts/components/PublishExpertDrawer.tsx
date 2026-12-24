@@ -7,8 +7,15 @@ import { agentChatApi } from "../../../api/modules/agentChat";
 import {
   publishedExpertsApi,
   type PublishedExpert,
-  type PublishExpertBody,
 } from "../../../api/modules/publishedExperts";
+import {
+  mobileV2Api,
+  type MobileProfileFields,
+  type MobilePublishExpertBody,
+  type MobileRoleType,
+} from "../../../api/modules/mobileV2";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import MobileProfileFormItems from "./MobileProfileFormItems";
 import type { OctopAgent } from "../../../context/AgentContext";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { pickLocale } from "../../../utils/localizedText";
@@ -28,6 +35,11 @@ interface PublishFormValues {
   description?: string;
   welcome_zh?: string;
   welcome_en?: string;
+  role_type?: MobileRoleType;
+  scene?: string;
+  person?: string;
+  title?: string;
+  tags?: string[];
 }
 
 export default function PublishExpertDrawer({
@@ -39,6 +51,8 @@ export default function PublishExpertDrawer({
   onSuccess,
 }: PublishExpertDrawerProps) {
   const { t } = useTranslation();
+  const currentUser = useCurrentUser();
+  const isAdmin = currentUser?.role === "admin";
   const [form] = Form.useForm<PublishFormValues>();
   const [submitting, setSubmitting] = useState(false);
   const [prefillLoading, setPrefillLoading] = useState(false);
@@ -56,42 +70,57 @@ export default function PublishExpertDrawer({
           ? published.description
           : agent.description || "";
 
-      try {
-        const welcome = await agentChatApi.welcome(agent.agent_id);
-        if (cancelled) return;
-        form.setFieldsValue({
-          name: baseName,
-          description: baseDescription,
-          welcome_zh: pickLocale(welcome.welcome_message, "zh"),
-          welcome_en: pickLocale(welcome.welcome_message, "en"),
-        });
-      } catch {
-        if (cancelled) return;
-        form.setFieldsValue({
-          name: baseName,
-          description: baseDescription,
-          welcome_zh: "",
-          welcome_en: "",
-        });
-      } finally {
-        if (!cancelled) setPrefillLoading(false);
-      }
+      const [welcomeRes, profileRes] = await Promise.allSettled([
+        agentChatApi.welcome(agent.agent_id),
+        isAdmin
+          ? mode === "refresh" && published
+            ? mobileV2Api.getPublished(published.id)
+            : mobileV2Api.getAgent<MobileProfileFields>(agent.agent_id)
+          : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+      const welcome =
+        welcomeRes.status === "fulfilled" ? welcomeRes.value : null;
+      const prof = profileRes.status === "fulfilled" ? profileRes.value : null;
+      form.setFieldsValue({
+        name: baseName,
+        description: baseDescription,
+        welcome_zh: welcome ? pickLocale(welcome.welcome_message, "zh") : "",
+        welcome_en: welcome ? pickLocale(welcome.welcome_message, "en") : "",
+        role_type: prof?.role_type ?? "expert",
+        scene: prof?.scene ?? undefined,
+        person: prof?.person ?? "",
+        title: prof?.title ?? "",
+        tags: prof?.tags ?? [],
+      });
+      setPrefillLoading(false);
     };
 
     void loadDefaults();
     return () => {
       cancelled = true;
     };
-  }, [open, mode, agent, published, form]);
+  }, [open, mode, agent, published, form, isAdmin]);
 
-  const buildBody = (values: PublishFormValues): PublishExpertBody => ({
-    name: values.name.trim(),
-    description: values.description?.trim() || "",
-    welcome_message: {
-      zh: values.welcome_zh?.trim() || "",
-      en: values.welcome_en?.trim() || "",
-    },
-  });
+  const buildBody = (values: PublishFormValues): MobilePublishExpertBody => {
+    const base: MobilePublishExpertBody = {
+      name: values.name.trim(),
+      description: values.description?.trim() || "",
+      welcome_message: {
+        zh: values.welcome_zh?.trim() || "",
+        en: values.welcome_en?.trim() || "",
+      },
+    };
+    if (!isAdmin) return base;
+    return {
+      ...base,
+      role_type: values.role_type ?? "expert",
+      scene: values.scene?.trim() || "",
+      person: values.person?.trim() || "",
+      title: values.title?.trim() || "",
+      tags: values.tags ?? [],
+    };
+  };
 
   const handleSubmit = async () => {
     let values: PublishFormValues;
@@ -105,10 +134,18 @@ export default function PublishExpertDrawer({
     try {
       const body = buildBody(values);
       if (mode === "refresh" && published) {
-        await publishedExpertsApi.refresh(published.id, body);
+        if (isAdmin) {
+          await mobileV2Api.refreshPublished(published.id, body);
+        } else {
+          await publishedExpertsApi.refresh(published.id, body);
+        }
         message.success(t("experts.published.updateSuccess"));
       } else {
-        await publishedExpertsApi.publish(agent.agent_id, body);
+        if (isAdmin) {
+          await mobileV2Api.publishExpert(agent.agent_id, body);
+        } else {
+          await publishedExpertsApi.publish(agent.agent_id, body);
+        }
         message.success(t("experts.published.publishSuccessHint"));
       }
       onSuccess();
@@ -203,6 +240,7 @@ export default function PublishExpertDrawer({
               placeholder={t("experts.table.description")}
             />
           </Form.Item>
+          {isAdmin ? <MobileProfileFormItems /> : null}
           <Form.Item
             name="welcome_zh"
             label={t("experts.published.fieldWelcomeZh")}

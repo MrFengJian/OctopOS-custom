@@ -1094,6 +1094,26 @@
       "installTitle": "Install \"{{name}}\"",
       "drawerHint": "Only expert config markdown (SOUL, IDENTITY, …), skills, and sub-agent definitions are included. Runtime data such as memory DB, uploads, and built-in skills is excluded."
     },
+    "mobileProfile": {
+      "roleType": "Mobile list type",
+      "roleTypeHint": "Places the instance in the mobile Experts or Assistants list; assistants do not run autonomously.",
+      "roleExpert": "Expert",
+      "roleAssistant": "Assistant",
+      "scene": "Market category",
+      "sceneHint": "Category chip in the mobile expert market; optional.",
+      "scenePlaceholder": "Select market category (optional)",
+      "sceneFinance": "Strategy & Finance",
+      "scenePr": "Brand & PR",
+      "sceneSales": "Sales Growth",
+      "sceneAi": "Smart Assistants",
+      "person": "Persona name",
+      "personHint": "Displayed persona label such as Prof. Shen; optional.",
+      "personPlaceholder": "e.g. Prof. Shen",
+      "title": "Persona title",
+      "titlePlaceholder": "e.g. Chief Strategy Advisor",
+      "tags": "Tags",
+      "tagsPlaceholder": "Press Enter to add a tag"
+    },
     "noExperts": "No experts available",
     "selectExpertHint": "Pick an expert on the left to view details",
     "creating": "Creating…",
@@ -2297,8 +2317,7 @@
     "noAgentsNoModelHint": "Your admin needs to configure a model first.",
     "noAgentsContactAdmin": "Contact your admin",
     "noAgentsModelLabel": "Using:",
-    "noAgentsViewAll": "View all templates"
-,
+    "noAgentsViewAll": "View all templates",
     "weather": {
       "sunny": "Sunny",
       "rainy": "Rainy",

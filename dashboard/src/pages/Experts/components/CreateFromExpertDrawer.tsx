@@ -10,10 +10,13 @@ import {
   expertMarketApi,
   type MarketExpert,
 } from "../../../api/modules/expertMarket";
+import type { PublishedExpert } from "../../../api/modules/publishedExperts";
 import {
-  publishedExpertsApi,
-  type PublishedExpert,
-} from "../../../api/modules/publishedExperts";
+  mobileV2Api,
+  type MobileProfileFields,
+  type MobileRoleType,
+} from "../../../api/modules/mobileV2";
+import MobileProfileFormItems from "./MobileProfileFormItems";
 import { skillPackagesApi } from "../../../api/modules/skillPackages";
 import type { SkillPackage } from "../../../api/types/skillPackage";
 import { AgentAdvancedConfigFields } from "../../../components/AgentAdvancedConfigFields";
@@ -124,6 +127,11 @@ interface ExpertDetail {
   file_contents?: FileContent[];
   welcome_message?: { zh?: string; en?: string };
   quick_prompts?: QuickPrompt[];
+  role_type?: MobileRoleType;
+  scene?: string | null;
+  person?: string | null;
+  title?: string | null;
+  tags?: string[];
 }
 
 export type CreateFromTemplateSource =
@@ -264,6 +272,11 @@ export default function CreateFromExpertDrawer({
       knowledge_base_ids?: string[];
       mcp_servers?: string[];
       enable_trajectory?: boolean;
+      role_type?: MobileRoleType;
+      scene?: string;
+      person?: string;
+      title?: string;
+      tags?: string[];
     } & AgentRuntimeFormValues
   >();
   const [submitting, setSubmitting] = useState(false);
@@ -368,6 +381,11 @@ export default function CreateFromExpertDrawer({
       knowledge_base_ids: [],
       mcp_servers: [],
       enable_trajectory: true,
+      role_type: "expert",
+      scene: undefined,
+      person: "",
+      title: "",
+      tags: [],
       ...emptyAgentRuntimeFormValues(),
     });
 
@@ -382,10 +400,10 @@ export default function CreateFromExpertDrawer({
     const templateDetail =
       source.kind === "market"
         ? Promise.resolve<ExpertDetail>({})
+        : source.kind === "published"
+        ? mobileV2Api.getPublished<ExpertDetail>(source.expert.id)
         : request<ExpertDetail>(
-            source.kind === "builtin"
-              ? `/experts/${encodeURIComponent(source.expert.id)}`
-              : `/experts/published/${encodeURIComponent(source.expert.id)}`,
+            `/experts/${encodeURIComponent(source.expert.id)}`,
           );
 
     void Promise.allSettled([
@@ -408,6 +426,13 @@ export default function CreateFromExpertDrawer({
         setDetailPrompts(normalizeQuickPrompts(data.quick_prompts));
       const welcomeText = pickLocale(data.welcome_message, lang);
       if (welcomeText) form.setFieldsValue({ welcome_message: welcomeText });
+      form.setFieldsValue({
+        role_type: data.role_type ?? "expert",
+        scene: data.scene ?? undefined,
+        person: data.person ?? "",
+        title: data.title ?? "",
+        tags: Array.isArray(data.tags) ? data.tags : [],
+      });
       if (detail.status === "rejected") {
         message.warning(t("experts.loadDetailFailed"));
       }
@@ -557,6 +582,14 @@ export default function CreateFromExpertDrawer({
           : {}),
       };
 
+      const mobileProfile: MobileProfileFields = {
+        role_type: values.role_type ?? "expert",
+        scene: values.scene?.trim() || undefined,
+        person: values.person?.trim() || undefined,
+        title: values.title?.trim() || undefined,
+        tags: values.tags ?? [],
+      };
+
       let body: {
         agent_id: string;
         name: string;
@@ -564,15 +597,15 @@ export default function CreateFromExpertDrawer({
         copy_skill_errors?: string[];
       };
       if (source.kind === "builtin") {
-        body = await request<{ agent_id: string; name: string }>(
-          `/agents/from-expert/${encodeURIComponent(source.expert.id)}`,
-          {
-            method: "POST",
-            body: JSON.stringify(payload),
-          },
-        );
+        body = await mobileV2Api.createFromExpert(source.expert.id, {
+          ...payload,
+          ...mobileProfile,
+        });
       } else if (source.kind === "published") {
-        body = await publishedExpertsApi.install(source.expert.id, payload);
+        body = await mobileV2Api.installPublished(source.expert.id, {
+          ...payload,
+          ...mobileProfile,
+        });
       } else {
         const created = await expertMarketApi.install(
           source.expert.slug,
@@ -584,6 +617,19 @@ export default function CreateFromExpertDrawer({
           hub_skill_errors: created.hub_skill_errors,
           copy_skill_errors: created.copy_skill_errors,
         };
+        if (
+          mobileProfile.role_type === "assistant" ||
+          mobileProfile.scene ||
+          mobileProfile.person ||
+          mobileProfile.title ||
+          (mobileProfile.tags && mobileProfile.tags.length > 0)
+        ) {
+          try {
+            await mobileV2Api.patchAgent(created.agent_id, mobileProfile);
+          } catch {
+            // Best-effort mobile profile tagging for remote market installs.
+          }
+        }
         const enrichment = created.market?.welcome_enrichment;
         if (enrichment === "pending") {
           message.success(
@@ -892,6 +938,7 @@ export default function CreateFromExpertDrawer({
           >
             <Input.TextArea autoSize={{ minRows: 2 }} />
           </ExpertTextAssistField>
+          <MobileProfileFormItems />
           <AgentBackendFields
             backends={backends}
             backendsLoading={backendsLoading}

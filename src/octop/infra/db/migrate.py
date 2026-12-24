@@ -161,6 +161,17 @@ def _ensure_agent_profile_columns(db: DatabasePool) -> None:
     _collapse_legacy_agent_welcome_columns(db)
 
 
+_AGENT_MOBILE_PROFILE_COLUMNS = ("role_type", "scene", "person", "title", "tags")
+
+
+def _ensure_agent_mobile_profile_schema(db: DatabasePool) -> None:
+    """Add v66 mobile roster/market profile columns to ``agents`` (TEXT, nullable)."""
+    if not _table_exists(db, "agents"):
+        return
+    for column in _AGENT_MOBILE_PROFILE_COLUMNS:
+        _ensure_column(db, "agents", column, "TEXT")
+
+
 def _rename_legacy_cron_schedule_column(db: DatabasePool) -> None:
     """Rename pre-squash ``cron_jobs.trigger`` to ``schedule_spec``.
 
@@ -4674,6 +4685,7 @@ def _repair_legacy_schema(db: DatabasePool) -> None:
     if _table_exists(db, "agents"):
         _ensure_column(db, "agents", "is_shared", "INTEGER NOT NULL DEFAULT 0")
         _ensure_agent_profile_columns(db)
+        _ensure_agent_mobile_profile_schema(db)
         _backfill_agent_profile_from_config(db)
     _ensure_skill_packages_schema(db)
     _ensure_published_experts_schema(db)
@@ -5171,6 +5183,7 @@ _OCTOPOS_MIGRATION_HANDLERS: dict[int, Any] = {
     63: _ensure_replica_commands_schema,
     64: _ensure_connector_cli_state_schema,
     65: _ensure_usage_rollups_schema,
+    66: _ensure_agent_mobile_profile_schema,
 }
 
 
