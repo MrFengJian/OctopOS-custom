@@ -1,149 +1,100 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
-import { Button, Drawer, Input, Result, Spin, Tag, Tooltip } from "antd";
+import { Button, Drawer, Input, Modal, Result, Select, Spin, Tag } from "antd";
 import { message } from "@/utils/antdMessage";
-
-import {
-  Bookmark,
-  CheckCircle,
-  Download,
-  Layers,
-  RefreshCw,
-  Search,
-  Zap,
-} from "lucide-react";
-import type { TFunction } from "i18next";
+import { Download, Layers, Plus, RefreshCw, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import cx from "classnames";
+
 import PillScroller from "../../../components/PillScroller";
 import {
-  expertMarketApi,
-  type ExpertMarketQuickPrompt,
+  marketExpertsApi,
   type MarketExpert,
-} from "../../../api/modules/expertMarket";
-import type { PublishedExpert } from "../../../api/modules/publishedExperts";
-import type { MobilePublishedExpert } from "../../../api/modules/mobileV2";
-import { PublishedExpertCard } from "./PublishedExpertCard";
-import { OctopEmptyMascot } from "../../../components/EmptyState";
-import { CardSkeleton } from "../../../components/Skeleton";
-import Markdown from "../../../components/Markdown/LazyMarkdown";
+  type MarketExpertDetail,
+  type MarketExpertSort,
+  type MarketQuickPrompt,
+} from "../../../api/modules/marketExperts";
+import type { OctopAgent } from "../../../context/AgentContext";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { apiErrorMessage } from "../../../utils/apiError";
 import { isCatalogNetworkError } from "../../../utils/networkError";
 import { pickLocale } from "../../../utils/localizedText";
 import { pastelIconBackground } from "../../../utils/pastelIconBackground";
+import { OctopEmptyMascot } from "../../../components/EmptyState";
+import { CardSkeleton } from "../../../components/Skeleton";
+import Markdown from "../../../components/Markdown/LazyMarkdown";
+import { MarketExpertCard } from "./MarketExpertCard";
+import MarketExpertDrawer from "./MarketExpertDrawer";
+import { iconForName } from "./iconForName";
 import {
-  parseWorkflowFrontmatterMeta,
-  splitMarkdownFrontmatter,
-} from "../../../utils/markdown";
-import { ExpertIcon, iconForName } from "./iconForName";
-import { MARKET_SCENE_FEATURED, visibleMarketExperts } from "./marketFeatured";
-import {
-  PUBLISHED_SCENE_ALL,
-  filterPublishedExperts,
-  orderedPublishedSceneKeys,
-  publishedSceneLabel,
-} from "./publishedSceneFilter";
-import { interactiveDivProps } from "@/utils/a11y";
+  MARKET_SCENE_ALL,
+  filterMarketExperts,
+  marketSceneLabel,
+  orderedMarketSceneKeys,
+} from "./marketSceneFilter";
 import styles from "../index.module.less";
 
 interface ExpertMarketTabProps {
   lang: "zh" | "en";
   installedExpertIds: Set<string>;
+  agents: OctopAgent[];
   onRequestCreate: (expert: MarketExpert) => void;
-  publishedExperts: MobilePublishedExpert[];
-  publishedLoading: boolean;
-  onInstallPublished: (expert: PublishedExpert) => void;
-  onPublishedChanged: () => void;
 }
 
-const SCENE_ALL = "";
-const SOURCE_REMOTE = "remote";
-const SOURCE_PUBLISHED = "published";
-
-function descOf(expert: MarketExpert, lang: "zh" | "en"): string {
-  return pickLocale(expert.description, lang) || "";
-}
-
-function labelOf(expert: MarketExpert, lang: "zh" | "en"): string {
-  return pickLocale(expert.label, lang) || expert.slug;
-}
-
-function sceneLabel(scene: string, t: TFunction): string {
-  if (!scene) return t("experts.sceneAll", "全部");
-  return t(`experts.scenes.${scene}`, { defaultValue: scene });
-}
+const SORT_OPTIONS: MarketExpertSort[] = ["default", "latest", "hot"];
 
 function promptText(
-  prompt: ExpertMarketQuickPrompt,
+  prompt: MarketQuickPrompt,
   lang: "zh" | "en",
   field: "title" | "description",
 ): string {
-  return pickLocale(prompt[field], lang) || "";
-}
-
-function taskExampleTexts(expert: MarketExpert, lang: "zh" | "en"): string[] {
-  const raw = expert.task_examples;
-  if (!raw) return [];
-  const primary = lang === "zh" ? raw.zh : raw.en;
-  const fallback = lang === "zh" ? raw.en : raw.zh;
-  const picked = primary?.length ? primary : fallback;
-  return (picked ?? []).map((item) => item.trim()).filter(Boolean);
+  return pickLocale(prompt[field], lang);
 }
 
 export default function ExpertMarketTab({
   lang,
   installedExpertIds,
+  agents,
   onRequestCreate,
-  publishedExperts,
-  publishedLoading,
-  onInstallPublished,
-  onPublishedChanged,
 }: ExpertMarketTabProps) {
   const { t } = useTranslation();
+  const currentUser = useCurrentUser();
+  const isAdmin = currentUser?.role === "admin";
+
   const [items, setItems] = useState<MarketExpert[]>([]);
-  const [scenes, setScenes] = useState<string[]>([]);
-  const [activeScene, setActiveScene] = useState(MARKET_SCENE_FEATURED);
-  const [source, setSource] = useState<
-    typeof SOURCE_REMOTE | typeof SOURCE_PUBLISHED
-  >(SOURCE_REMOTE);
-  const [publishedScene, setPublishedScene] = useState(PUBLISHED_SCENE_ALL);
+  const [sort, setSort] = useState<MarketExpertSort>("default");
+  const [activeScene, setActiveScene] = useState(MARKET_SCENE_ALL);
   const [keyword, setKeyword] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [networkFailure, setNetworkFailure] = useState(false);
-  const [listQuery, setListQuery] = useState<string | null>(null);
-  const listQueryRef = useRef<string | null>(null);
-  const reqGen = useRef(0);
+  const [catalogReady, setCatalogReady] = useState(false);
   const [selected, setSelected] = useState<MarketExpert | null>(null);
+  const [detail, setDetail] = useState<MarketExpertDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [drawerState, setDrawerState] = useState<
+    { mode: "create" } | { mode: "edit"; expert: MarketExpert } | null
+  >(null);
+  const reqGen = useRef(0);
 
-  const fetchMarket = useCallback(
-    async (query: string, gen: number, force = false) => {
-      if (gen !== reqGen.current) return;
-      const trimmed = query.trim();
+  const loadMarket = useCallback(
+    async (nextSort: MarketExpertSort, force = false) => {
+      const gen = ++reqGen.current;
       if (force) setRefreshing(true);
-      else if (listQueryRef.current === null) setLoading(true);
+      else if (!catalogReady) setLoading(true);
       try {
-        const resp = await expertMarketApi.list(trimmed);
+        const rows = await marketExpertsApi.list({ sort: nextSort });
         if (gen !== reqGen.current) return;
-        setItems(resp?.items ?? []);
-        if (Array.isArray(resp?.scenes) && resp.scenes.length > 0) {
-          setScenes(resp.scenes);
-        }
-        listQueryRef.current = trimmed;
-        setListQuery(trimmed);
+        setItems(rows);
         setLoadFailed(false);
         setNetworkFailure(false);
+        setCatalogReady(true);
       } catch (err) {
         if (gen !== reqGen.current) return;
         const network = isCatalogNetworkError(err, "NETWORK_ERROR");
         setNetworkFailure(network);
-        if (listQueryRef.current === null) {
-          setLoadFailed(true);
-        } else {
-          listQueryRef.current = trimmed;
-          setListQuery(trimmed);
+        if (!catalogReady) setLoadFailed(true);
+        else {
           message.error(
             network
               ? t("apiErrors.NETWORK_ERROR")
@@ -157,30 +108,54 @@ export default function ExpertMarketTab({
         }
       }
     },
-    [t],
+    [catalogReady, t],
   );
 
   useEffect(() => {
-    const gen = ++reqGen.current;
-    const query = keyword;
-    const timer = setTimeout(() => {
-      void fetchMarket(query, gen);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [keyword, fetchMarket]);
+    void loadMarket(sort);
+    // Every sort change refetches; loadMarket identity changes with catalogReady
+    // which we intentionally don't want to retrigger, so depend on sort only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sort]);
 
   const reloadMarket = useCallback(() => {
-    const gen = ++reqGen.current;
-    void fetchMarket(keyword, gen, true);
-  }, [fetchMarket, keyword]);
+    void loadMarket(sort, true);
+  }, [loadMarket, sort]);
+
+  const sceneKeys = useMemo(() => orderedMarketSceneKeys(items), [items]);
+  useEffect(() => {
+    if (
+      activeScene !== MARKET_SCENE_ALL &&
+      sceneKeys.length > 0 &&
+      !sceneKeys.includes(activeScene)
+    ) {
+      setActiveScene(MARKET_SCENE_ALL);
+    }
+  }, [activeScene, sceneKeys]);
+
+  const sceneOptions = useMemo(
+    () => [
+      { value: MARKET_SCENE_ALL, label: marketSceneLabel(MARKET_SCENE_ALL, t) },
+      ...sceneKeys.map((scene) => ({
+        value: scene,
+        label: marketSceneLabel(scene, t),
+      })),
+    ],
+    [sceneKeys, t],
+  );
+  const visibleItems = useMemo(
+    () => filterMarketExperts(items, activeScene, keyword),
+    [activeScene, items, keyword],
+  );
 
   const openDetail = useCallback(
     async (expert: MarketExpert) => {
       setSelected(expert);
+      setDetail(null);
       setDetailLoading(true);
       try {
-        const detail = await expertMarketApi.get(expert.slug);
-        setSelected(detail);
+        const data = await marketExpertsApi.get(expert.id);
+        setDetail(data);
       } catch (err) {
         message.error(
           apiErrorMessage(err, t("experts.marketDetailLoadFailed"), t),
@@ -192,156 +167,49 @@ export default function ExpertMarketTab({
     [t],
   );
 
-  const openCreate = useCallback(
+  const handleDelete = useCallback(
     (expert: MarketExpert) => {
-      setSelected(null);
-      onRequestCreate(expert);
+      Modal.confirm({
+        title: t("experts.marketAdmin.deleteConfirmTitle", {
+          name: expert.name,
+        }),
+        content: t("experts.marketAdmin.deleteConfirm"),
+        okText: t("experts.marketAdmin.delete"),
+        okButtonProps: { danger: true },
+        cancelText: t("common.cancel"),
+        onOk: async () => {
+          try {
+            await marketExpertsApi.remove(expert.id);
+            message.success(t("experts.marketAdmin.deleteSuccess"));
+            if (selected?.id === expert.id) setSelected(null);
+            await loadMarket(sort, true);
+          } catch (err) {
+            message.error(
+              apiErrorMessage(err, t("experts.marketAdmin.deleteFailed"), t),
+            );
+          }
+        },
+      });
     },
-    [onRequestCreate],
+    [loadMarket, selected?.id, sort, t],
   );
 
-  const selectedTaskExamples = selected ? taskExampleTexts(selected, lang) : [];
-
-  const visibleItems = useMemo(() => {
-    const queryText = keyword.trim();
-    const searching = Boolean(queryText) && listQuery === queryText;
-    return visibleMarketExperts(items, activeScene, searching);
-  }, [activeScene, items, keyword, listQuery]);
-
-  const sceneOptions = useMemo(
-    () => [
-      {
-        value: MARKET_SCENE_FEATURED,
-        label: t("experts.sceneFeatured", "精选"),
-      },
-      { value: SCENE_ALL, label: sceneLabel(SCENE_ALL, t) },
-      ...scenes.map((scene) => ({
-        value: scene,
-        label: sceneLabel(scene, t),
-      })),
-    ],
-    [scenes, t],
+  const hasFilters =
+    Boolean(keyword.trim()) || activeScene !== MARKET_SCENE_ALL;
+  const detailData = detail ?? selected;
+  const detailTaskFiles = useMemo(
+    () => Object.entries(detail?.file_contents ?? {}),
+    [detail],
   );
-
-  const workflowDoc = useMemo(() => {
-    const raw =
-      selected?.content?.[lang] ||
-      selected?.content?.zh ||
-      selected?.content?.en ||
-      "";
-    if (!raw.trim()) {
-      return {
-        body: "",
-        meta: parseWorkflowFrontmatterMeta(null),
-      };
-    }
-    const split = splitMarkdownFrontmatter(raw);
-    return {
-      body: split.body,
-      meta: parseWorkflowFrontmatterMeta(split.raw),
-    };
-  }, [lang, selected]);
-
-  const queryText = keyword.trim();
-  const catalogReady = listQuery !== null;
-  const catalogFailed = loadFailed && !catalogReady;
-  const initialLoading = loading && !catalogReady;
-  const marketAwaiting = catalogReady && listQuery !== queryText;
-  const publishedOnly = source === SOURCE_PUBLISHED;
-  const publishedSceneKeys = useMemo(
-    () => orderedPublishedSceneKeys(publishedExperts),
-    [publishedExperts],
-  );
-  useEffect(() => {
-    if (
-      publishedScene !== PUBLISHED_SCENE_ALL &&
-      publishedSceneKeys.length > 0 &&
-      !publishedSceneKeys.includes(publishedScene)
-    ) {
-      setPublishedScene(PUBLISHED_SCENE_ALL);
-    }
-  }, [publishedScene, publishedSceneKeys]);
-
-  const publishedSceneOptions = useMemo(
-    () => [
-      {
-        value: PUBLISHED_SCENE_ALL,
-        label: publishedSceneLabel(PUBLISHED_SCENE_ALL, t),
-      },
-      ...publishedSceneKeys.map((scene) => ({
-        value: scene,
-        label: publishedSceneLabel(scene, t),
-      })),
-    ],
-    [publishedSceneKeys, t],
-  );
-  const filteredPublished = useMemo(
-    () => filterPublishedExperts(publishedExperts, publishedScene, queryText),
-    [publishedExperts, publishedScene, queryText],
-  );
-
-  const publishedBody =
-    publishedLoading && publishedExperts.length === 0 ? (
-      <div className={styles.marketStage}>
-        <Spin />
-      </div>
-    ) : filteredPublished.length === 0 ? (
-      <div className={styles.emptyState}>
-        <div className={styles.emptyHint}>
-          {queryText || publishedScene
-            ? t("experts.filterEmpty")
-            : t("experts.published.emptyHint")}
-        </div>
-      </div>
-    ) : (
-      <div className={styles.cardGrid}>
-        {filteredPublished.map((expert) => (
-          <PublishedExpertCard
-            key={expert.id}
-            expert={expert}
-            onInstall={onInstallPublished}
-            onDeleted={onPublishedChanged}
-          />
-        ))}
-      </div>
-    );
-  const showSceneTabs =
-    source === SOURCE_REMOTE &&
-    !catalogFailed &&
-    catalogReady &&
-    !marketAwaiting &&
-    !queryText &&
-    sceneOptions.length > 1;
 
   return (
     <div className={styles.marketContainer}>
-      {!initialLoading && (
+      {!(loading && !catalogReady) && (
         <div className={cx(styles.gridToolbar, styles.marketSourceRow)}>
-          <div className={styles.marketSourceTabs} role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={source === SOURCE_REMOTE}
-              className={cx(
-                styles.marketSourceTab,
-                source === SOURCE_REMOTE && styles.marketSourceTabActive,
-              )}
-              onClick={() => setSource(SOURCE_REMOTE)}
-            >
-              {t("experts.marketSourceRemote")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={source === SOURCE_PUBLISHED}
-              className={cx(
-                styles.marketSourceTab,
-                source === SOURCE_PUBLISHED && styles.marketSourceTabActive,
-              )}
-              onClick={() => setSource(SOURCE_PUBLISHED)}
-            >
-              {t("experts.published.scene")}
-            </button>
+          <div className={styles.gridToolbarLeft}>
+            <span className={styles.gridCount}>
+              {t("experts.marketTotal", { count: items.length })}
+            </span>
           </div>
           <div
             className={cx(styles.gridToolbarRight, styles.marketToolbarRight)}
@@ -354,25 +222,43 @@ export default function ExpertMarketTab({
               placeholder={t("experts.marketSearchPlaceholder")}
               onChange={(e) => setKeyword(e.target.value)}
             />
+            <Select<MarketExpertSort>
+              size="middle"
+              value={sort}
+              aria-label={t("experts.marketSortLabel")}
+              options={SORT_OPTIONS.map((value) => ({
+                value,
+                label: t(`experts.marketSort.${value}`),
+              }))}
+              onChange={setSort}
+            />
             <button
               className={styles.toolbarIconBtn}
               disabled={refreshing}
-              onClick={() => {
-                onPublishedChanged();
-                reloadMarket();
-              }}
+              onClick={reloadMarket}
               type="button"
+              aria-label={t("common.refresh")}
             >
               <RefreshCw
                 size={14}
                 className={refreshing ? styles.spinning : undefined}
               />
             </button>
+            {isAdmin ? (
+              <button
+                className={styles.toolbarBtnPrimary}
+                type="button"
+                onClick={() => setDrawerState({ mode: "create" })}
+              >
+                <Plus size={14} />
+                {t("experts.marketAdmin.create")}
+              </button>
+            ) : null}
           </div>
         </div>
       )}
 
-      {showSceneTabs ? (
+      {sceneOptions.length > 1 && catalogReady && !loadFailed ? (
         <PillScroller
           options={sceneOptions}
           active={activeScene}
@@ -380,52 +266,37 @@ export default function ExpertMarketTab({
           prevLabel={t("experts.marketScenePrev")}
           nextLabel={t("experts.marketSceneNext")}
         />
-      ) : publishedOnly && publishedSceneOptions.length > 1 ? (
-        <PillScroller
-          options={publishedSceneOptions}
-          active={publishedScene}
-          onSelect={setPublishedScene}
-          prevLabel={t("experts.marketScenePrev")}
-          nextLabel={t("experts.marketSceneNext")}
-        />
       ) : null}
 
-      {initialLoading ? (
+      {loading && !catalogReady ? (
         <div className={styles.marketStage}>
           <Spin />
         </div>
-      ) : publishedOnly ? (
-        publishedBody
-      ) : catalogFailed ? (
-        <>
-          <div className={styles.marketStage}>
-            <Result
-              className={styles.marketLoadResult}
-              icon={<OctopEmptyMascot size={120} />}
-              title={t("experts.marketLoadFailed")}
-              subTitle={
-                networkFailure
-                  ? t("apiErrors.NETWORK_ERROR")
-                  : t("experts.marketUnavailable")
-              }
-              extra={
-                <Button
-                  type="primary"
-                  loading={refreshing}
-                  onClick={() => {
-                    onPublishedChanged();
-                    reloadMarket();
-                  }}
-                >
-                  {t("common.retry")}
-                </Button>
-              }
-            />
-          </div>
-        </>
+      ) : loadFailed && !catalogReady ? (
+        <div className={styles.marketStage}>
+          <Result
+            className={styles.marketLoadResult}
+            icon={<OctopEmptyMascot size={120} />}
+            title={t("experts.marketLoadFailed")}
+            subTitle={
+              networkFailure
+                ? t("apiErrors.NETWORK_ERROR")
+                : t("experts.marketUnavailable")
+            }
+            extra={
+              <Button
+                type="primary"
+                loading={refreshing}
+                onClick={reloadMarket}
+              >
+                {t("common.retry")}
+              </Button>
+            }
+          />
+        </div>
       ) : (
         <>
-          {marketAwaiting ? (
+          {refreshing && items.length === 0 ? (
             <div className={styles.loadingSkeleton}>
               <CardSkeleton
                 count={6}
@@ -441,112 +312,32 @@ export default function ExpertMarketTab({
             <div className={styles.emptyState}>
               <Layers size={48} style={{ color: "var(--fn-text-tertiary)" }} />
               <div className={styles.emptyTitle}>
-                {t("experts.emptyMarket")}
+                {hasFilters
+                  ? t("experts.filterEmpty")
+                  : t("experts.emptyMarket")}
               </div>
               <div className={styles.emptyHint}>
-                {t("experts.emptyMarketHint")}
+                {hasFilters
+                  ? t("experts.emptyMarketHint")
+                  : t("experts.marketAdmin.emptyMarketHint")}
               </div>
             </div>
           ) : (
             <div className={styles.cardGrid}>
-              {visibleItems.map((expert) => {
-                const installed = installedExpertIds.has(expert.id);
-                const label = labelOf(expert, lang);
-                const desc = descOf(expert, lang);
-                const accent = expert.color || "#6366f1";
-                const featured = expert.featured === true;
-                return (
-                  <div
-                    key={expert.id}
-                    className={styles.expertTemplateCard}
-                    {...interactiveDivProps(() => void openDetail(expert))}
-                    style={
-                      {
-                        "--expert-accent": accent,
-                      } as CSSProperties
-                    }
-                  >
-                    {featured ? (
-                      <Tooltip title={t("experts.featuredHint")}>
-                        <span
-                          className={styles.marketFeaturedMark}
-                          aria-label={t("experts.sceneFeatured", "精选")}
-                        >
-                          <Bookmark
-                            size={16}
-                            fill="currentColor"
-                            strokeWidth={1.75}
-                            aria-hidden
-                          />
-                        </span>
-                      </Tooltip>
-                    ) : null}
-                    <div
-                      className={cx(
-                        styles.agentCard2Header,
-                        styles.agentCard2HeaderCentered,
-                        featured && styles.marketCardHeaderFeatured,
-                      )}
-                    >
-                      <div
-                        className={styles.agentCard2Icon}
-                        style={{ color: accent }}
-                      >
-                        <ExpertIcon
-                          iconUrl={expert.icon_url}
-                          iconName={expert.icon_name || "zap"}
-                          size={expert.icon_url ? 44 : 26}
-                          className={
-                            expert.icon_url
-                              ? styles.agentCard2IconFill
-                              : undefined
-                          }
-                        />
-                      </div>
-                      <div className={styles.agentCard2TitleBlock}>
-                        <div className={styles.agentCard2NameRow}>
-                          <div className={styles.agentCard2Name}>{label}</div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className={styles.agentCard2Desc}>
-                      {desc || t("experts.noMarketDescription")}
-                    </div>
-                    <div className={styles.agentCard2Footer}>
-                      <div className={styles.agentCard2Chips}>
-                        <span className={styles.marketMeta}>
-                          <Zap size={13} />
-                          {t("experts.marketSkillCount", {
-                            count:
-                              expert.skill_count ??
-                              expert.skill_slugs?.length ??
-                              0,
-                          })}
-                        </span>
-                        {installed ? (
-                          <div className={styles.expertInstalledLabel}>
-                            <CheckCircle size={12} />
-                            {t("experts.installedBadge")}
-                          </div>
-                        ) : null}
-                      </div>
-                      <Button
-                        size="small"
-                        type="primary"
-                        className={styles.marketCreateBtn}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openCreate(expert);
-                        }}
-                      >
-                        {installed
-                          ? t("experts.createAgainFromMarket")
-                          : t("experts.createFromMarket")}
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
+              {visibleItems.map((expert) => (
+                <MarketExpertCard
+                  key={expert.id}
+                  expert={expert}
+                  installed={installedExpertIds.has(expert.id)}
+                  isAdmin={isAdmin}
+                  onOpen={(item) => void openDetail(item)}
+                  onRecruit={onRequestCreate}
+                  onEdit={(item) =>
+                    setDrawerState({ mode: "edit", expert: item })
+                  }
+                  onDelete={handleDelete}
+                />
+              ))}
             </div>
           )}
         </>
@@ -557,61 +348,98 @@ export default function ExpertMarketTab({
         width={560}
         styles={{ wrapper: { maxWidth: "100vw" } }}
         destroyOnHidden
-        onClose={() => setSelected(null)}
-        title={selected ? labelOf(selected, lang) : ""}
+        onClose={() => {
+          setSelected(null);
+          setDetail(null);
+        }}
+        title={selected?.name ?? ""}
         footer={
-          selected ? (
+          detailData ? (
             <Button
               type="primary"
               size="large"
               block
               icon={<Download size={14} />}
-              onClick={() => openCreate(selected)}
+              onClick={() => onRequestCreate(detailData)}
             >
-              {installedExpertIds.has(selected.id)
+              {installedExpertIds.has(detailData.id)
                 ? t("experts.createAgainFromMarket")
                 : t("experts.createFromMarket")}
             </Button>
           ) : null
         }
       >
-        {selected && (
+        {detailData && (
           <div className={styles.marketDrawerBody}>
-            <p className={styles.marketDrawerDesc}>
-              {descOf(selected, lang) || t("experts.noMarketDescription")}
-            </p>
+            <WelcomeAndDescription
+              welcome={pickLocale(detailData.welcome_message, lang)}
+              description={detailData.description}
+            />
+            {detailData.person || detailData.title ? (
+              <div className={styles.marketMetaRow}>
+                {[detailData.person, detailData.title]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
+            ) : null}
+            {detailData.tags && detailData.tags.length > 0 ? (
+              <div className={styles.marketTagRow}>
+                {detailData.tags.map((tag) => (
+                  <Tag key={tag} bordered={false}>
+                    {tag}
+                  </Tag>
+                ))}
+              </div>
+            ) : null}
+            <div className={styles.marketDrawerStats}>
+              <span className={styles.marketMeta}>
+                <Layers size={13} />
+                {t("experts.marketSkillCount", {
+                  count: detailData.skill_count ?? 0,
+                })}
+              </span>
+              <span className={styles.marketMeta}>
+                {t("experts.marketInstallCount", {
+                  count: detailData.install_count ?? 0,
+                })}
+              </span>
+            </div>
+
             <div>
               <div className={styles.marketSectionTitle}>
                 {t("experts.marketQuickPrompts")}
               </div>
               {detailLoading ? (
                 <Spin size="small" />
-              ) : selected.quick_prompts &&
-                selected.quick_prompts.length > 0 ? (
+              ) : detailData.quick_prompts &&
+                detailData.quick_prompts.length > 0 ? (
                 <div className={styles.marketQuickPromptList}>
-                  {selected.quick_prompts.map((card, idx) => (
-                    <div
-                      key={`${promptText(card, lang, "title")}-${idx}`}
-                      className={styles.marketQuickPromptCard}
-                    >
+                  {detailData.quick_prompts.map((card, idx) => {
+                    const title = promptText(card, lang, "title");
+                    return (
                       <div
-                        className={styles.marketQuickPromptIcon}
-                        style={{
-                          background: pastelIconBackground(card.color, idx),
-                        }}
+                        key={`${title}-${idx}`}
+                        className={styles.marketQuickPromptCard}
                       >
-                        {iconForName(card.icon_name || "zap", 16)}
-                      </div>
-                      <div>
-                        <div className={styles.marketQuickPromptTitle}>
-                          {promptText(card, lang, "title")}
+                        <div
+                          className={styles.marketQuickPromptIcon}
+                          style={{
+                            background: pastelIconBackground(card.color, idx),
+                          }}
+                        >
+                          {iconForName(card.icon_name || "zap", 16)}
                         </div>
-                        <div className={styles.marketQuickPromptDesc}>
-                          {promptText(card, lang, "description")}
+                        <div>
+                          <div className={styles.marketQuickPromptTitle}>
+                            {title}
+                          </div>
+                          <div className={styles.marketQuickPromptDesc}>
+                            {promptText(card, lang, "description")}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className={styles.marketWorkflowPreview}>
@@ -619,109 +447,69 @@ export default function ExpertMarketTab({
                 </div>
               )}
             </div>
-            <div>
-              <div className={styles.marketSectionTitle}>
-                {t("experts.marketTaskExamples")}
-              </div>
-              {detailLoading ? (
-                <Spin size="small" />
-              ) : selectedTaskExamples.length > 0 ? (
-                <div className={styles.marketTaskExampleList}>
-                  {selectedTaskExamples.map((text, idx) => (
-                    <div
-                      key={`${text}-${idx}`}
-                      className={styles.marketTaskExampleItem}
-                      title={text}
-                    >
-                      {text}
-                    </div>
-                  ))}
+
+            {detailLoading ? null : detailTaskFiles.length > 0 ? (
+              <div>
+                <div className={styles.marketSectionTitle}>
+                  {t("experts.marketAdmin.promptFilesSection")}
                 </div>
-              ) : (
-                <div className={styles.marketWorkflowEmpty}>
-                  {t("experts.marketTaskExamplesEmpty")}
-                </div>
-              )}
-            </div>
-            <div>
-              <div className={styles.marketSectionTitle}>
-                {t("experts.marketWorkflowPrompt")}
-              </div>
-              {detailLoading ? (
-                <div className={styles.marketWorkflowPreview}>
-                  <Spin size="small" />
-                </div>
-              ) : workflowDoc.body ||
-                workflowDoc.meta.version ||
-                workflowDoc.meta.children.length > 0 ? (
-                <div className={styles.marketWorkflowPanel}>
-                  {(workflowDoc.meta.displayName ||
-                    workflowDoc.meta.version ||
-                    workflowDoc.meta.packageType ||
-                    workflowDoc.meta.children.length > 0) && (
-                    <div className={styles.marketWorkflowMeta}>
-                      <div className={styles.marketWorkflowMetaTitle}>
-                        {t("experts.marketWorkflowMeta")}
-                      </div>
-                      <div className={styles.marketTagRow}>
-                        {workflowDoc.meta.displayName && (
-                          <Tag bordered={false}>
-                            {workflowDoc.meta.displayName}
-                          </Tag>
-                        )}
-                        {workflowDoc.meta.version && (
-                          <Tag bordered={false}>
-                            {t("experts.marketWorkflowVersion", {
-                              version: workflowDoc.meta.version,
-                            })}
-                          </Tag>
-                        )}
-                        {workflowDoc.meta.packageType && (
-                          <Tag bordered={false}>
-                            {workflowDoc.meta.packageType}
-                          </Tag>
-                        )}
-                      </div>
-                      {workflowDoc.meta.children.length > 0 && (
-                        <div className={styles.marketWorkflowChildren}>
-                          <div className={styles.marketWorkflowChildrenLabel}>
-                            {t("experts.marketWorkflowChildren")}
-                          </div>
-                          <div className={styles.marketSkillList}>
-                            {workflowDoc.meta.children.map((slug) => (
-                              <Tag key={slug}>{slug}</Tag>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {workflowDoc.body ? (
+                {detailTaskFiles.map(([name, content]) => (
+                  <div key={name} className={styles.marketWorkflowPanel}>
+                    <div className={styles.marketWorkflowMetaTitle}>{name}</div>
                     <div className={styles.marketWorkflowPreview}>
                       <Markdown
-                        content={workflowDoc.body}
+                        content={content}
                         className={styles.marketWorkflowMarkdown}
                       />
                     </div>
-                  ) : (
-                    <div className={styles.marketWorkflowPreview}>
-                      <span className={styles.marketWorkflowEmpty}>
-                        {t("experts.marketWorkflowEmpty")}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className={styles.marketWorkflowPreview}>
-                  <span className={styles.marketWorkflowEmpty}>
-                    {t("experts.marketWorkflowEmpty")}
-                  </span>
-                </div>
-              )}
-            </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
         )}
       </Drawer>
+
+      <MarketExpertDrawer
+        open={!!drawerState}
+        mode={drawerState?.mode ?? "create"}
+        expert={drawerState?.mode === "edit" ? drawerState.expert : null}
+        agents={agents}
+        onClose={() => setDrawerState(null)}
+        onSaved={(saved) => {
+          if (drawerState?.mode === "edit") {
+            setItems((prev) =>
+              prev.map((item) => (item.id === saved.id ? saved : item)),
+            );
+          }
+          void loadMarket(sort, true);
+        }}
+      />
     </div>
+  );
+}
+
+function WelcomeAndDescription({
+  welcome,
+  description,
+}: {
+  welcome: string;
+  description: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <p className={styles.marketDrawerDesc}>
+        {description || t("experts.noMarketDescription")}
+      </p>
+      {welcome ? (
+        <div className={styles.marketWorkflowPanel}>
+          <div className={styles.marketWorkflowMetaTitle}>
+            {t("experts.welcomeMessageTitle")}
+          </div>
+          <div className={styles.marketWorkflowPreview}>{welcome}</div>
+        </div>
+      ) : null}
+    </>
   );
 }

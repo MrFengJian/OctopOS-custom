@@ -6,25 +6,30 @@ embedded directly in this file. Running the script does NOT read ``Mock-index.ht
 and works from any working directory.
 
 What it does (as an admin user over HTTP):
-1. Decodes the 10 embedded portraits in memory and uploads them via
-   ``POST /api/agents/{id}/avatar`` so instances, market snapshots and later
-   recruits use the prototype portraits. Optionally also writes them to disk
-   when ``--avatar-dir`` is given.
-2. Generates default descriptions, system prompts (DB ``system_prompt`` plus workspace
-   ``SOUL.md`` / ``AGENTS.md`` seeded through composer ``file_overrides``), welcome
-   messages and quick prompts from the prototype's claim/desc/caps/tags, and fills the
-   five mobile v2 profile fields (``role_type``/``scene``/``person``/``title``/``tags``).
-3. Creates the 9 standing roster roles (4 experts + 5 assistants) with stable
-   ``agent_id`` values (``mob-role-<id>``). By default they use ``visibility="all"``
-   so they are visible as a standing roster for all users, just like the prototype.
-4. Publishes the 5 market items to the server-published expert market with stable
-   slugs (``mob-market-<id>``). Market items typed ``assistant`` in the prototype
-   (``opinion`` 舆情监测助手, ``board`` 董事会秘书) keep ``role_type="assistant"`` and
-   ``scene="ai"`` so they sit under the market's 智能助手 chip and land in the
-   user's 助手 tab after recruiting.
-   By default the temporary source agents used for publishing are deleted afterwards
-   so the admin roster stays clean (published snapshots and avatars live in the
-   market store and are unaffected).
+1. Decodes the 10 embedded portraits in memory and uploads them to the market
+   snapshot via ``POST /api/v2/market/experts/{id}/avatar`` so market cards and
+   every recruited instance use the prototype portraits. Optionally also writes
+   them to disk when ``--avatar-dir`` is given.
+2. Generates default descriptions, system prompts (workspace ``SOUL.md`` /
+   ``AGENTS.md`` prompt files), welcome messages and quick prompts from the
+   prototype's claim/desc/caps/tags, and fills the five mobile v2 profile fields
+   (``role_type``/``scene``/``person``/``title``/``tags``).
+3. Creates ALL 14 prototype entries through the admin-curated expert market API
+   (``POST/PATCH /api/v2/market/experts`` + ``POST .../{id}/avatar``), never through
+   the legacy agent-template / user-share flow:
+   - the 9 standing roles (4 experts + 5 assistants) with stable slugs
+     ``mob-role-<id>``; they are then "recruited" by the admin through the same
+     install endpoint mobile users call (``POST /api/v2/market/experts/{id}/install``)
+     with stable ``agent_id`` values (``mob-role-<id>``) and ``visibility="all"``
+     by default, so they remain a standing roster for every user;
+   - the 5 market entries with stable slugs ``mob-market-<id>``.
+   Prompt files (``SOUL.md`` / ``AGENTS.md``), welcome messages, quick prompts and
+   portraits live in the market snapshot; every install inherits them, so no
+   temporary source agents are ever created.
+   Items typed ``assistant`` in the prototype (audio/image/video/music/ppt roles and
+   market items ``opinion`` 舆情监测助手 / ``board`` 董事会秘书) keep
+   ``role_type="assistant"`` and ``scene="ai"`` so they sit under the market's
+   智能助手 chip and land in the user's 助手 tab.
 
 Examples (run from anywhere, using the OctopOS project .venv):
 
@@ -752,13 +757,14 @@ def build_item_plan(
         + (f"\n## 专业边界与免责\n{boundary}\n" if boundary else "")
     )
 
-    agent_slug = f"mob-role-{item_id}" if origin == "roster" else f"mob-src-{item_id}"
+    agent_slug = f"mob-role-{item_id}" if origin == "roster" else None
+    market_slug = f"mob-role-{item_id}" if origin == "roster" else f"mob-market-{item_id}"
     return {
         "origin": origin,
         "prototype_id": item_id,
         "img_key": str(item["img"]).strip(),
         "agent_id": agent_slug,
-        "published_slug": f"mob-market-{item_id}" if origin == "market" else None,
+        "market_slug": market_slug,
         "name": name,
         "role_type": role_type,
         "scene": scene,
@@ -951,31 +957,20 @@ class SeedClient:
             return
         self._check(resp, label)
 
-    def upload_avatar(self, agent_id: str, avatar: tuple[bytes, str, str]) -> None:
+    def upload_market_avatar(
+        self, market_expert_id: str, avatar: tuple[bytes, str, str]
+    ) -> dict[str, Any]:
         blob, mime, filename = avatar
+        label = f"upload avatar for market expert {market_expert_id}"
         resp = self._with_busy_retry(
             lambda: self.http.post(
-                f"/api/agents/{agent_id}/avatar",
+                f"/api/v2/market/experts/{market_expert_id}/avatar",
                 files={"file": (filename, blob, mime)},
             ),
-            f"upload avatar for {agent_id}",
+            label,
         )
-        self._check(resp, f"upload avatar for {agent_id}")
-
-    def try_write_workspace_file(self, agent_id: str, name: str, content: str) -> bool:
-        """Best-effort update of SOUL.md/AGENTS.md for already-running agents."""
-        try:
-            resp = self._with_busy_retry(
-                lambda: self.http.put(
-                    f"/api/agents/{agent_id}/workspace/file",
-                    params={"path": f"/{name}"},
-                    json={"content": content},
-                ),
-                f"write workspace {name} for {agent_id}",
-            )
-            return resp.status_code < 400
-        except httpx.HTTPError:
-            return False
+        self._check(resp, label)
+        return resp.json()
 
     def fetch_bytes(self, url: str) -> bytes:
         resp = self.http.get(url)
@@ -993,102 +988,87 @@ def _profile_fields(plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _apply_agent_details(
+def _installed_agent_matches(
     client: SeedClient,
-    agent_id: str,
+    row: dict[str, Any],
     plan: dict[str, Any],
     *,
+    market_id: str,
     avatar: tuple[bytes, str, str],
-    visibility: str,
-    name_override: str | None = None,
-) -> None:
-    patch_body: dict[str, Any] = {
-        "name": name_override or plan["name"],
-        "description": plan["description"],
-        "system_prompt": plan["system_prompt"],
-        "welcome_message": plan["welcome_zh"],
-        **_profile_fields(plan),
-        "visibility": visibility,
-    }
-    updated = client.patch_json(f"/api/v2/agents/{agent_id}", patch_body, f"PATCH agent {agent_id}")
-    client.upload_avatar(agent_id, avatar)
-    # Only try live workspace file writes when a runtime workspace is running
-    # (non-running agents already received SOUL.md/AGENTS.md via file_overrides).
-    if (
-        updated.get("state") or updated.get("last_state")
-    ) == "running" and client.try_write_workspace_file(agent_id, "SOUL.md", plan["soul_md"]):
-        client.try_write_workspace_file(agent_id, "AGENTS.md", plan["agents_md"])
+    shared: bool,
+) -> bool:
+    """Whether an already-installed standing agent still matches market + seed data."""
+    if str(row.get("market_expert_id") or "") != market_id:
+        return False
+    if bool(row.get("is_shared")) != shared:
+        return False
+    for key in ("role_type", "scene", "person", "title", "tags"):
+        expected = plan[key]
+        actual = row.get(key)
+        if key == "tags":
+            if list(actual or []) != list(expected or []):
+                return False
+        elif key in ("scene", "person"):
+            if (actual or None) != (expected or None):
+                return False
+        elif (actual or "") != (expected or ""):
+            return False
+    icon_url = row.get("icon_url")
+    if not icon_url:
+        return False
+    try:
+        got = client.fetch_bytes(str(icon_url))
+    except RuntimeError:
+        return False
+    return hashlib.sha256(got).digest() == hashlib.sha256(avatar[0]).digest()
 
 
-def ensure_roster_role(
+def ensure_roster_installed(
     client: SeedClient,
     plan: dict[str, Any],
+    market_row: dict[str, Any],
     *,
     avatar: tuple[bytes, str, str],
     shared: bool,
     reset: bool,
 ) -> tuple[str, str]:
-    """Create or update a standing role. Returns (agent_id, action)."""
+    """Install a seeded market role as a standing agent through the market install API.
+
+    The 9 prototype standing roles are ordinary market experts (slug ``mob-role-<id>``);
+    the admin installs them once with stable ``agent_id`` values so the mobile roster
+    works out of the box. Returns ``(agent_id, action)`` with action one of
+    ``installed`` / ``reinstalled`` / ``existing``.
+    """
     desired_agent_id = str(plan["agent_id"])
-    visibility = "all" if shared else "owner"
+    market_id = str(market_row["id"])
     existing = client.get_optional(f"/api/v2/agents/{desired_agent_id}")
-    if reset and existing is not None:
-        client.delete(f"/api/agents/{desired_agent_id}", f"DELETE agent {desired_agent_id}")
-        existing = None
-
     if existing is not None:
-        _apply_agent_details(client, desired_agent_id, plan, avatar=avatar, visibility=visibility)
-        return desired_id_or(existing, desired_agent_id), "updated"
-
-    real_id = _create_roster_via_from_expert(client, plan, desired_agent_id, avatar, visibility)
-    return real_id, "created"
-
-
-def desired_id_or(row: dict[str, Any], fallback: str) -> str:
-    return str(row.get("agent_id") or fallback)
-
-
-def _create_roster_via_from_expert(
-    client: SeedClient,
-    plan: dict[str, Any],
-    agent_id: str,
-    avatar: tuple[bytes, str, str],
-    visibility: str,
-    *,
-    name_override: str | None = None,
-) -> str:
+        keep = not reset and _installed_agent_matches(
+            client,
+            existing,
+            plan,
+            market_id=market_id,
+            avatar=avatar,
+            shared=shared,
+        )
+        if keep:
+            return desired_agent_id, "existing"
+        # Legacy instances created outside the market (or stale snapshots) are replaced.
+        client.delete(f"/api/agents/{desired_agent_id}", f"DELETE agent {desired_agent_id}")
+        action = "reinstalled"
+    else:
+        action = "installed"
     body: dict[str, Any] = {
-        "name": name_override or plan["name"],
-        "agent_id": agent_id,
-        "description": plan["description"],
-        "welcome_message": plan["welcome_zh"],
-        "quick_prompts": plan["quick_prompts"],
-        "file_overrides": [
-            {"name": "SOUL.md", "content": plan["soul_md"]},
-            {"name": "AGENTS.md", "content": plan["agents_md"]},
-        ],
-        "visibility": visibility,
-        **_profile_fields(plan),
+        "agent_id": desired_agent_id,
+        "name": plan["name"],
+        "visibility": "all" if shared else "owner",
     }
     created = client.post_json(
-        "/api/v2/agents/from-expert/default",
+        f"/api/v2/market/experts/{market_id}/install",
         body,
-        f"create agent {agent_id} from default",
+        f"install market expert {market_id} as {desired_agent_id}",
     )
-    real_id = str(created.get("agent_id") or created.get("id") or agent_id)
-    # Also persist DB system_prompt / audience and upload avatar.
-    _apply_agent_details(
-        client, real_id, plan, avatar=avatar, visibility=visibility, name_override=name_override
-    )
-    return real_id
-
-
-def unpublish_if_exists(client: SeedClient, pub_row: dict[str, Any] | None) -> None:
-    if pub_row is not None:
-        client.delete(
-            f"/api/experts/published/{pub_row['id']}",
-            f"unpublish {pub_row['id']}",
-        )
+    return str(created.get("agent_id") or desired_agent_id), action
 
 
 def ensure_market_item(
@@ -1096,157 +1076,123 @@ def ensure_market_item(
     plan: dict[str, Any],
     *,
     avatar: tuple[bytes, str, str],
-    keep_source_agents: bool,
     reset: bool,
 ) -> dict[str, Any]:
-    slug = str(plan["published_slug"])
-    published_list = client.get_ok("/api/v2/experts/published", "list published experts")
-    existing_pub = next((r for r in published_list if r.get("slug") == slug), None)
+    """Create or update one admin-curated market expert (idempotent by slug)."""
+    slug = str(plan["market_slug"])
+    listed = client.get_ok("/api/v2/market/experts", "list market experts")
+    existing = next((r for r in listed if r.get("slug") == slug), None)
 
-    if reset and existing_pub is not None:
-        unpublish_if_exists(client, existing_pub)
-        existing_pub = None
-
-    src_agent_id = str(plan["agent_id"])
-    # Give the temporary source agent its own non-conflicting instance name so it never
-    # collides with recruited instances named after the market template.
-    src_name = f"{plan['name']}(模板源)"
-    if existing_pub is not None and keep_source_agents:
-        old_src_id = str(existing_pub.get("source_agent_id") or "")
-        if old_src_id and client.get_optional(f"/api/v2/agents/{old_src_id}") is not None:
-            # Update the still-owned source agent and refresh in place (keeps published id).
-            _apply_agent_details(
-                client,
-                old_src_id,
-                plan,
-                avatar=avatar,
-                visibility="owner",
-                name_override=src_name,
-            )
-            updated = client.post_json(
-                f"/api/v2/experts/published/{existing_pub['id']}/refresh",
-                _publish_payload(plan, include_slug=False),
-                f"refresh published {slug}",
-            )
-            return updated
-
-    if existing_pub is not None:
-        # Source agent was cleaned up previously (or reset requested): re-publish fresh snapshot.
-        unpublish_if_exists(client, existing_pub)
-
-    # Ensure source agent slot is clean so file_overrides (SOUL.md/AGENTS.md) are freshly seeded.
-    leftover_src = client.get_optional(f"/api/v2/agents/{src_agent_id}")
-    if leftover_src is not None:
-        client.delete(f"/api/agents/{src_agent_id}", f"delete leftover source {src_agent_id}")
-
-    real_src_id = _create_roster_via_from_expert(
-        client, plan, src_agent_id, avatar, "owner", name_override=src_name
-    )
-    try:
-        pub_row = client.post_json(
-            f"/api/v2/agents/{real_src_id}/publish-expert",
-            _publish_payload(plan, include_slug=True),
-            f"publish {slug}",
+    if reset and existing is not None:
+        client.delete(
+            f"/api/v2/market/experts/{existing['id']}",
+            f"delete market expert {existing['id']}",
         )
-    except Exception:
-        if not keep_source_agents:
-            client.delete(f"/api/agents/{real_src_id}", f"rollback source {real_src_id}")
-        raise
-    if not keep_source_agents:
-        client.delete(f"/api/agents/{real_src_id}", f"cleanup source {real_src_id}")
-    return pub_row
+        existing = None
+
+    if existing is not None:
+        row = client.patch_json(
+            f"/api/v2/market/experts/{existing['id']}",
+            _market_payload(plan),
+            f"update market expert {slug}",
+        )
+    else:
+        row = client.post_json(
+            "/api/v2/market/experts",
+            {**_market_payload(plan), "slug": slug},
+            f"create market expert {slug}",
+        )
+    # Upload/replace the portrait after the row exists; the response carries icon_url.
+    return client.upload_market_avatar(str(row["id"]), avatar)
 
 
-def _publish_payload(plan: dict[str, Any], *, include_slug: bool) -> dict[str, Any]:
-    body: dict[str, Any] = {
+def _market_payload(plan: dict[str, Any]) -> dict[str, Any]:
+    return {
         "name": plan["name"],
         "description": plan["description"],
         "welcome_message": {"zh": plan["welcome_zh"], "en": plan["welcome_en"]},
         "quick_prompts": plan["quick_prompts"],
+        "files": [
+            {"path": "SOUL.md", "content": plan["soul_md"]},
+            {"path": "AGENTS.md", "content": plan["agents_md"]},
+        ],
         **_profile_fields(plan),
     }
-    if include_slug:
-        body["slug"] = plan["published_slug"]
-    return body
 
 
 def ensure_market_recruit(
     client: SeedClient,
-    pub_row: dict[str, Any],
+    market_row: dict[str, Any],
     plan: dict[str, Any],
 ) -> tuple[str, bool]:
-    """Recruit a market item into the current (admin) user's roster once. Idempotent."""
-    pub_id = str(pub_row["id"])
+    """Recruit a market expert into the current (admin) user's roster once. Idempotent."""
+    market_id = str(market_row["id"])
     roster = client.get_ok("/api/v2/agents", "list roster")
     existing = next(
         (
             a
             for a in roster
-            if a.get("published_expert_id") == pub_id
-            or (a.get("published_expert_id") and a.get("name") == plan["name"])
+            if a.get("market_expert_id") == market_id
+            or (a.get("market_expert_id") and a.get("name") == plan["name"])
         ),
         None,
     )
     if existing is not None:
         return str(existing["agent_id"]), False
-    # Omit name on purpose: v2 install defaults to the template name, auto-suffixes
-    # duplicates (e.g. when the kept source agent owns the same name) and inherits
-    # all five mobile profile fields from the snapshot manifest.
+    # Omit name on purpose: install defaults to the market name, auto-suffixes
+    # duplicates and inherits the five mobile profile fields from the snapshot.
     created = client.post_json(
-        f"/api/v2/experts/published/{pub_id}/install",
+        f"/api/v2/market/experts/{market_id}/install",
         {},
-        f"install published {plan['name']}",
+        f"install market expert {plan['name']}",
     )
     return str(created.get("agent_id") or created.get("id")), True
 
 
 def verify_results(
     client: SeedClient,
-    roster_results: list[tuple[dict[str, Any], str]],
-    market_results: list[tuple[dict[str, Any], dict[str, Any]]],
+    seed_plans: list[dict[str, Any]],
+    installed_agents: list[tuple[dict[str, Any], str]],
     avatars: dict[str, tuple[bytes, str, str]],
 ) -> list[str]:
     notes: list[str] = []
-    for plan, agent_id in roster_results:
-        row = client.get_ok(f"/api/v2/agents/{agent_id}", f"get roster {agent_id}")
+    market = client.get_ok("/api/v2/market/experts", "list market experts for verify")
+    by_slug = {r.get("slug"): r for r in market}
+    market_id_by_slug: dict[str, str] = {}
+    for plan in seed_plans:
+        summary = by_slug.get(plan["market_slug"])
+        assert summary is not None, f"market slug {plan['market_slug']} missing from market list"
+        market_id_by_slug[str(plan["market_slug"])] = str(summary["id"])
+        detail = client.get_ok(f"/api/v2/market/experts/{summary['id']}", "market expert detail")
         for k, expected in _profile_fields(plan).items():
             if k == "person":
-                # Backend normalizes empty string to None; both are falsy and equal for display.
-                assert (row.get(k) or "") == (expected or ""), (
-                    f"{plan['name']} field {k}: {row.get(k)!r} != {expected!r}"
+                assert (detail.get(k) or "") == (expected or ""), (
+                    f"{plan['name']} market {k} mismatch: {detail.get(k)!r}"
                 )
-            else:
-                assert row.get(k) == expected, (
-                    f"{plan['name']} field {k}: {row.get(k)!r} != {expected!r}"
-                )
-        icon_url = row.get("icon_url")
-        assert icon_url, f"{plan['name']} missing icon_url"
-        got = client.fetch_bytes(icon_url)
-        expected_sha = hashlib.sha256(avatars[plan["img_key"]][0]).digest()
-        assert hashlib.sha256(got).digest() == expected_sha, f"{plan['name']} avatar bytes mismatch"
-    notes.append(f"verified {len(roster_results)} roster agents (profile + avatar bytes)")
-
-    published = client.get_ok("/api/v2/experts/published", "list published for verify")
-    by_slug = {r.get("slug"): r for r in published}
-    for plan, _pub_row in market_results:
-        summary = by_slug.get(plan["published_slug"])
-        assert summary is not None, (
-            f"published slug {plan['published_slug']} missing from market list"
-        )
-        detail = client.get_ok(f"/api/v2/experts/published/{summary['id']}", "published detail")
-        for k, expected in _profile_fields(plan).items():
-            if k == "person":
-                assert (detail.get(k) or "") == (expected or "")
             else:
                 assert detail.get(k) == expected, (
                     f"{plan['name']} market {k} mismatch: {detail.get(k)!r}"
                 )
-        assert detail.get("welcome_message"), f"{plan['name']} market welcome_message missing"
+        welcome = detail.get("welcome_message") or {}
+        assert welcome.get("zh") == plan["welcome_zh"], (
+            f"{plan['name']} market welcome_message mismatch"
+        )
+        assert welcome.get("en") == plan["welcome_en"], (
+            f"{plan['name']} market welcome_message.en mismatch"
+        )
         assert len(detail.get("quick_prompts") or []) == 6, (
             f"{plan['name']} quick_prompts count != 6"
         )
+        contents = detail.get("file_contents") or {}
+        assert contents.get("SOUL.md") == plan["soul_md"], f"{plan['name']} market SOUL.md mismatch"
+        assert contents.get("AGENTS.md") == plan["agents_md"], (
+            f"{plan['name']} market AGENTS.md mismatch"
+        )
+        assert isinstance(detail.get("install_count"), int), (
+            f"{plan['name']} market install_count missing"
+        )
         icon_url = summary.get("icon_url")
-        assert icon_url and "/experts/published/" in icon_url, (
+        assert icon_url == f"/api/v2/market/experts/{summary['id']}/avatar", (
             f"{plan['name']} bad market icon_url: {icon_url}"
         )
         got = client.fetch_bytes(icon_url)
@@ -1254,15 +1200,52 @@ def verify_results(
         assert hashlib.sha256(got).digest() == expected_sha, (
             f"{plan['name']} market avatar mismatch"
         )
-        # Scene filter check: item must appear under its own scene filter.
-        filtered = client.get_ok(
-            "/api/v2/experts/published", "scene filter check", scene=plan["scene"]
+        # Scene filter check: item must appear under its own scene filter when set.
+        if plan["scene"] is not None:
+            filtered = client.get_ok(
+                "/api/v2/market/experts", "scene filter check", scene=plan["scene"]
+            )
+            assert summary["id"] in {r.get("id") for r in filtered}, (
+                f"{plan['name']} missing in scene filter"
+            )
+        # Default sort must keep the item reachable from the market listing.
+        listed_default = client.get_ok(
+            "/api/v2/market/experts", "default sort check", sort="default"
         )
-        assert summary["id"] in {r.get("id") for r in filtered}, (
-            f"{plan['name']} missing in scene filter"
+        assert summary["id"] in {r.get("id") for r in listed_default}, (
+            f"{plan['name']} missing in default sort"
         )
     notes.append(
-        f"verified {len(market_results)} published market templates (scene filter, prompts, avatar bytes)"
+        f"verified {len(seed_plans)} market experts (files, prompts, scene filter, avatar bytes)"
+    )
+
+    for plan, agent_id in installed_agents:
+        row = client.get_ok(f"/api/v2/agents/{agent_id}", f"get roster {agent_id}")
+        for k, expected in _profile_fields(plan).items():
+            if k in ("scene", "person"):
+                assert (row.get(k) or None) == (expected or None), (
+                    f"{plan['name']} field {k}: {row.get(k)!r} != {expected!r}"
+                )
+            elif k == "tags":
+                assert list(row.get(k) or []) == list(expected), (
+                    f"{plan['name']} field tags: {row.get(k)!r} != {expected!r}"
+                )
+            else:
+                assert row.get(k) == expected, (
+                    f"{plan['name']} field {k}: {row.get(k)!r} != {expected!r}"
+                )
+        assert row.get("market_expert_id") == market_id_by_slug[plan["market_slug"]], (
+            f"{plan['name']} not linked to market {plan['market_slug']}"
+        )
+        icon_url = row.get("icon_url")
+        assert icon_url, f"{plan['name']} missing icon_url"
+        got = client.fetch_bytes(str(icon_url))
+        expected_sha = hashlib.sha256(avatars[plan["img_key"]][0]).digest()
+        assert hashlib.sha256(got).digest() == expected_sha, (
+            f"{plan['name']} installed avatar bytes mismatch"
+        )
+    notes.append(
+        f"verified {len(installed_agents)} standing agents (profile + market link + avatar bytes)"
     )
     return notes
 
@@ -1295,17 +1278,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-shared",
         action="store_true",
-        help="Keep the 9 standing roles private to admin instead of shared to all users",
-    )
-    parser.add_argument(
-        "--keep-source-agents",
-        action="store_true",
-        help="Keep market template source agents so future runs can refresh in place",
+        help="Keep the 9 installed standing roles private to admin instead of shared to all users",
     )
     parser.add_argument(
         "--recruit-market",
         action="store_true",
-        help="Also recruit each published market item into the admin's roster once",
+        help="Also recruit each market expert into the admin's roster once",
     )
     parser.add_argument(
         "--reset",
@@ -1406,44 +1384,60 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[auth] logged in as {me.get('username')} (admin) at {args.base_url}")
 
         roster_results: list[tuple[dict[str, Any], str]] = []
+        market_results: list[tuple[dict[str, Any], dict[str, Any]]] = []
         if roster_plans:
             shared = not args.no_shared
             for p in roster_plans:
-                agent_id, action = ensure_roster_role(
+                market_row = ensure_market_item(
                     client,
                     p,
+                    avatar=all_avatars[p["img_key"]],
+                    reset=args.reset,
+                )
+                market_results.append((p, market_row))
+                agent_id, action = ensure_roster_installed(
+                    client,
+                    p,
+                    market_row,
                     avatar=all_avatars[p["img_key"]],
                     shared=shared,
                     reset=args.reset,
                 )
                 roster_results.append((p, agent_id))
-                print(f"[roster] {action}: {p['name']} ({agent_id}) role_type={p['role_type']}")
+                print(
+                    f"[roster] {action}: {p['name']} ({agent_id}) market={market_row['id']} "
+                    f"slug={market_row.get('slug')} role_type={p['role_type']}"
+                )
 
-        market_results: list[tuple[dict[str, Any], dict[str, Any]]] = []
         recruit_notes: list[str] = []
         if market_plans:
             for p in market_plans:
-                pub_row = ensure_market_item(
+                market_row = ensure_market_item(
                     client,
                     p,
                     avatar=all_avatars[p["img_key"]],
-                    keep_source_agents=args.keep_source_agents,
                     reset=args.reset,
                 )
-                market_results.append((p, pub_row))
+                market_results.append((p, market_row))
                 print(
-                    f"[market] published: {p['name']} id={pub_row['id']} "
-                    f"slug={pub_row.get('slug')} role_type={p['role_type']} scene={p['scene']}"
+                    f"[market] upserted: {p['name']} id={market_row['id']} "
+                    f"slug={market_row.get('slug')} role_type={p['role_type']} scene={p['scene']}"
                 )
                 if args.recruit_market:
-                    inst_id, newly = ensure_market_recruit(client, pub_row, p)
+                    inst_id, newly = ensure_market_recruit(client, market_row, p)
                     recruit_notes.append(f"{p['name']}({'new' if newly else 'existing'})")
                     print(
                         f"  -> recruit for admin: {inst_id} ({'new' if newly else 'already present'})"
                     )
+        _ = recruit_notes
 
         if not args.no_verify:
-            for note in verify_results(client, roster_results, market_results, all_avatars):
+            for note in verify_results(
+                client,
+                [p for p, _ in market_results],
+                roster_results,
+                all_avatars,
+            ):
                 print(f"[verify] OK: {note}")
 
         summary = {

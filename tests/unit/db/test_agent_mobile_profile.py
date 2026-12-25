@@ -23,7 +23,7 @@ def test_fresh_schema_has_mobile_columns_and_replay_is_idempotent(tmp_path: Path
     db = SqlitePool(tmp_path / "octop.db")
     run_migrations(db)
     assert _columns(db) >= _MOBILE_COLS
-    assert effective_current_version(db) == 66
+    assert effective_current_version(db) == 67
 
     # Re-running 066 against columns that already exist must not fail.
     with db.connect() as conn:
@@ -32,7 +32,7 @@ def test_fresh_schema_has_mobile_columns_and_replay_is_idempotent(tmp_path: Path
             (NAMESPACE,),
         )
     run_migrations(db)
-    assert effective_current_version(db) == 66
+    assert effective_current_version(db) == 67
     assert _columns(db) >= _MOBILE_COLS
 
 

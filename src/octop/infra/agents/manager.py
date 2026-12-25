@@ -567,6 +567,7 @@ class AgentCreateSpec:
     person: str | None = None
     title: str | None = None
     tags: list[str] | None = None
+    market_expert_id: str | None = None
 
 
 def _sanitize_bound_mcp_tools(agent: Any) -> None:
@@ -1355,6 +1356,7 @@ class AgentManager:
                 person=spec.person,
                 title=spec.title,
                 tags=dump_id_list(spec.tags) if spec.tags is not None else None,
+                market_expert_id=spec.market_expert_id,
             )
             row = self._repos.agent_repo.get(agent_id)
             assert row is not None
@@ -6561,7 +6563,11 @@ class AgentManager:
 
         system_prompt = row.system_prompt
         memory: tuple[str, ...] | None = None
-        if not team_host and not bootstrap_marker_exists(ws):
+        # Market experts are curated personas installed with their own SOUL.md:
+        # they never go through BOOTSTRAP.md onboarding, even if an older install
+        # predates the completion marker being seeded into the workspace.
+        market_persona = bool(getattr(row, "market_expert_id", None))
+        if not team_host and not market_persona and not bootstrap_marker_exists(ws):
             system_prompt = None
             memory = ()
         elif light_app_tools_enabled:
@@ -6716,7 +6722,7 @@ class AgentManager:
             mcp_server_configs=mcp_server_configs,
             tools=merged_tools or None,
             middleware=agent_middleware or None,
-            bootstrap_enabled=not team_host,
+            bootstrap_enabled=not team_host and not market_persona,
             acp_runners=acp_config.runners,
             acp_delegate_enabled=bool(acp_raw.get("tool_enabled", False)),
             skills_disabled=frozenset(skills_disabled_set(cfg) | plugin_skills_disabled),

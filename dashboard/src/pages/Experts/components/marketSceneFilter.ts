@@ -1,33 +1,33 @@
 import type { TFunction } from "i18next";
 import { MOBILE_SCENE_OPTIONS } from "../../../api/modules/mobileV2";
 
-/** Sentinel scene key for published templates without a scene set. */
-export const PUBLISHED_SCENE_UNASSIGNED = "__unassigned__";
-export const PUBLISHED_SCENE_ALL = "";
+/** Sentinel scene key for market experts without a scene set. */
+export const MARKET_SCENE_UNASSIGNED = "__unassigned__";
+export const MARKET_SCENE_ALL = "";
 
-export interface PublishedSceneItem {
+export interface MarketSceneItem {
   scene?: string | null;
 }
 
 /** Normalized lowercase scene key, or the unassigned bucket for empty scenes. */
-export function publishedItemSceneKey(item: PublishedSceneItem): string {
+export function marketItemSceneKey(item: MarketSceneItem): string {
   const raw = (item.scene ?? "").trim().toLowerCase();
-  return raw || PUBLISHED_SCENE_UNASSIGNED;
+  return raw || MARKET_SCENE_UNASSIGNED;
 }
 
 /**
- * Scene keys present in the published list: mobile's four canonical scenes
+ * Scene keys present in the market list: mobile's four canonical scenes
  * first (in canonical order), then any extra scenes alphabetically, and
- * finally the unassigned bucket when at least one template has no scene.
+ * finally the unassigned bucket when at least one expert has no scene.
  */
-export function orderedPublishedSceneKeys(
-  items: readonly PublishedSceneItem[],
+export function orderedMarketSceneKeys(
+  items: readonly MarketSceneItem[],
 ): string[] {
   const present = new Set<string>();
   let hasUnassigned = false;
   for (const item of items) {
-    const key = publishedItemSceneKey(item);
-    if (key === PUBLISHED_SCENE_UNASSIGNED) {
+    const key = marketItemSceneKey(item);
+    if (key === MARKET_SCENE_UNASSIGNED) {
       hasUnassigned = true;
     } else {
       present.add(key);
@@ -41,15 +41,15 @@ export function orderedPublishedSceneKeys(
   return [
     ...known,
     ...extra,
-    ...(hasUnassigned ? [PUBLISHED_SCENE_UNASSIGNED] : []),
+    ...(hasUnassigned ? [MARKET_SCENE_UNASSIGNED] : []),
   ];
 }
 
-export function publishedSceneLabel(sceneKey: string, t: TFunction): string {
-  if (!sceneKey || sceneKey === PUBLISHED_SCENE_ALL) {
+export function marketSceneLabel(sceneKey: string, t: TFunction): string {
+  if (!sceneKey || sceneKey === MARKET_SCENE_ALL) {
     return t("experts.sceneAll", "全部");
   }
-  if (sceneKey === PUBLISHED_SCENE_UNASSIGNED) {
+  if (sceneKey === MARKET_SCENE_UNASSIGNED) {
     return t("experts.sceneUnassigned", "未分组");
   }
   const mobile = MOBILE_SCENE_OPTIONS.find(
@@ -61,8 +61,8 @@ export function publishedSceneLabel(sceneKey: string, t: TFunction): string {
   return t(`experts.scenes.${sceneKey}`, { defaultValue: sceneKey });
 }
 
-export function filterPublishedExperts<
-  T extends PublishedSceneItem & {
+export function filterMarketExperts<
+  T extends MarketSceneItem & {
     name?: string | null;
     description?: string | null;
     creator_username?: string | null;
@@ -70,7 +70,7 @@ export function filterPublishedExperts<
 >(items: readonly T[], activeScene: string, query: string): T[] {
   const needle = query.trim().toLowerCase();
   return items.filter((item) => {
-    if (activeScene && publishedItemSceneKey(item) !== activeScene) {
+    if (activeScene && marketItemSceneKey(item) !== activeScene) {
       return false;
     }
     if (!needle) return true;

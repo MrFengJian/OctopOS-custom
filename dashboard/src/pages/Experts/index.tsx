@@ -6,10 +6,9 @@
  *
  * API (all via request() which already prefixes /api):
  *   GET  /experts/default                 → blank expert seed
- *   GET  /experts/published               → templates published on this instance
- *   GET  /experts/hub                     → octop.cloud market cards (+ scenes)
- *   GET  /experts/hub/{slug}              → market detail + quick prompts
- *   POST /experts/hub/{slug}/install      → create agent from market
+ *   GET  /experts/published               → templates shared by users (v1)
+ *   GET  /v2/market/experts               → admin-curated mobile market cards
+ *   POST /v2/market/experts/{id}/install  → recruit an agent from the market
  *   GET  /agents                          → via AgentContext
  *   POST /agents/from-expert/{id}         → create agent (via CreateFromExpertDrawer)
  *   POST /agents/{id}/start|stop          → lifecycle (via AgentCard)
@@ -40,11 +39,11 @@ import TabLabel from "../../components/TabLabel";
 import StreamSetupGuide from "../../components/StreamSetupGuide/StreamSetupGuide";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { request } from "../../api/request";
-import { type PublishedExpert } from "../../api/modules/publishedExperts";
 import {
-  mobileV2Api,
-  type MobilePublishedExpert,
-} from "../../api/modules/mobileV2";
+  publishedExpertsApi,
+  type PublishedExpert,
+} from "../../api/modules/publishedExperts";
+import { mobileV2Api } from "../../api/modules/mobileV2";
 import { useAgent } from "../../context/AgentContext";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useCardTableView } from "../../hooks/useCardTableView";
@@ -89,8 +88,8 @@ function loadViewMode(): ViewMode {
   return stored === "table" ? "table" : "card";
 }
 
-async function fetchPublishedExperts(): Promise<MobilePublishedExpert[]> {
-  return mobileV2Api.listPublished();
+async function fetchPublishedExperts(): Promise<PublishedExpert[]> {
+  return publishedExpertsApi.list();
 }
 
 function textMatchesQuery(
@@ -101,22 +100,8 @@ function textMatchesQuery(
   return parts.some((part) => (part ?? "").toLowerCase().includes(query));
 }
 
-function installedExpertIdsFromAgents(
-  agents: Pick<OctopAgent, "template_name" | "config">[],
-): Set<string> {
-  const ids = new Set<string>();
-  for (const agent of agents) {
-    const fromTemplate = agent.template_name?.trim();
-    if (fromTemplate) {
-      ids.add(fromTemplate);
-      continue;
-    }
-    const legacy = agent.config?.expert_id;
-    if (typeof legacy === "string" && legacy.trim()) {
-      ids.add(legacy.trim());
-    }
-  }
-  return ids;
+interface MarketAgentRow {
+  market_expert_id?: string | null;
 }
 
 export default function ExpertsPage() {
@@ -173,10 +158,9 @@ export default function ExpertsPage() {
     localStorage.setItem(VIEW_STORAGE_KEY, mode);
   };
 
-  const [publishedExperts, setPublishedExperts] = useState<
-    MobilePublishedExpert[]
-  >([]);
-  const [publishedExpertLoading, setPublishedExpertLoading] = useState(false);
+  const [publishedExperts, setPublishedExperts] = useState<PublishedExpert[]>(
+    [],
+  );
 
   const publishedByAgentId = useMemo(() => {
     const map: Record<string, PublishedExpert> = {};
@@ -200,7 +184,6 @@ export default function ExpertsPage() {
 
   useEffect(() => {
     let cancelled = false;
-    setPublishedExpertLoading(true);
     fetchPublishedExperts()
       .then((publishedData) => {
         if (!cancelled) {
@@ -212,11 +195,6 @@ export default function ExpertsPage() {
         message.error(
           err instanceof Error ? err.message : t("experts.loadFailed"),
         );
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setPublishedExpertLoading(false);
-        }
       });
     return () => {
       cancelled = true;
@@ -402,11 +380,30 @@ export default function ExpertsPage() {
     setActiveTab("market");
   }, []);
 
-  // ── "Installed" badge lookup (template_name column; legacy config.expert_id) ──
-  const agentExpertIds = useMemo(
-    () => installedExpertIdsFromAgents(ownedAgents),
-    [ownedAgents],
-  );
+  // ── Market "installed" badge lookup (agents.market_expert_id via v2) ──
+  const [installedMarketExpertIds, setInstalledMarketExpertIds] = useState<
+    Set<string>
+  >(new Set());
+  useEffect(() => {
+    let cancelled = false;
+    mobileV2Api
+      .listAgents<MarketAgentRow[]>()
+      .then((rows) => {
+        if (cancelled) return;
+        const ids = new Set<string>();
+        for (const row of rows) {
+          const marketId = row.market_expert_id?.trim();
+          if (marketId) ids.add(marketId);
+        }
+        setInstalledMarketExpertIds(ids);
+      })
+      .catch(() => {
+        /* Installed badges are best-effort; keep the current set. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agents]);
 
   const refreshButton = useMemo(
     () => (
@@ -785,27 +782,14 @@ export default function ExpertsPage() {
     () => (
       <ExpertMarketTab
         lang={lang}
-        installedExpertIds={agentExpertIds}
-        publishedExperts={publishedExperts}
-        publishedLoading={publishedExpertLoading}
-        onInstallPublished={(expert) =>
-          setCreateSource({ kind: "published", expert })
-        }
-        onPublishedChanged={() => {
-          void refreshPublishedExperts();
-        }}
+        installedExpertIds={installedMarketExpertIds}
+        agents={ownedAgents}
         onRequestCreate={(expert) =>
           setCreateSource({ kind: "market", expert })
         }
       />
     ),
-    [
-      agentExpertIds,
-      lang,
-      publishedExpertLoading,
-      publishedExperts,
-      refreshPublishedExperts,
-    ],
+    [installedMarketExpertIds, lang, ownedAgents],
   );
 
   return (

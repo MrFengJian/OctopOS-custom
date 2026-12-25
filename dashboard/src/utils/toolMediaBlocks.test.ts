@@ -101,6 +101,12 @@ describe("needsAuthBlobFetch", () => {
     expect(needsAuthBlobFetch("/api/experts/published/pexp_1/avatar?v=9")).toBe(
       true,
     );
+    expect(needsAuthBlobFetch("/api/v2/market/experts/mkt-01ABC/avatar")).toBe(
+      true,
+    );
+    expect(
+      needsAuthBlobFetch("/api/v2/market/experts/mkt-01ABC/avatar?v=9"),
+    ).toBe(true);
     expect(needsAuthBlobFetch("https://cdn.example.com/icon.png")).toBe(false);
     expect(needsAuthBlobFetch("/api/plugins/weather/ui/icon.svg")).toBe(true);
     expect(needsAuthBlobFetch("/api/plugins/market/weather/ui/icon.svg")).toBe(

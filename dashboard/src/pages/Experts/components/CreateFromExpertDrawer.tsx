@@ -7,10 +7,9 @@ import { message } from "@/utils/antdMessage";
 import { request } from "../../../api/request";
 import { octopAgentsApi } from "../../../api/modules/octopAgents";
 import {
-  expertMarketApi,
+  marketExpertsApi,
   type MarketExpert,
-} from "../../../api/modules/expertMarket";
-import type { PublishedExpert } from "../../../api/modules/publishedExperts";
+} from "../../../api/modules/marketExperts";
 import {
   mobileV2Api,
   type MobileProfileFields,
@@ -124,7 +123,7 @@ import styles from "../index.module.less";
 type FileContent = NamedFileContent;
 
 interface ExpertDetail {
-  file_contents?: FileContent[];
+  file_contents?: FileContent[] | Record<string, string>;
   welcome_message?: { zh?: string; en?: string };
   quick_prompts?: QuickPrompt[];
   role_type?: MobileRoleType;
@@ -136,7 +135,6 @@ interface ExpertDetail {
 
 export type CreateFromTemplateSource =
   | { kind: "builtin"; expert: ExpertSummary }
-  | { kind: "published"; expert: PublishedExpert }
   | { kind: "market"; expert: MarketExpert };
 
 interface CreateFromExpertDrawerProps {
@@ -154,10 +152,7 @@ function sourceTitle(
   if (source.kind === "builtin") {
     return pickLocale(source.expert.label, lang) || source.expert.id;
   }
-  if (source.kind === "published") {
-    return source.expert.name;
-  }
-  return pickLocale(source.expert.label, lang) || source.expert.slug;
+  return source.expert.name;
 }
 
 function sourceDefaults(
@@ -177,19 +172,11 @@ function sourceDefaults(
       welcome_message: pickLocale(source.expert.welcome_message, lang),
     };
   }
-  if (source.kind === "published") {
-    return {
-      name: source.expert.name,
-      description: source.expert.description,
-      color: source.expert.color ?? null,
-      welcome_message: pickLocale(source.expert.welcome_message, lang),
-    };
-  }
   return {
-    name: pickLocale(source.expert.label, lang) || source.expert.slug,
-    description: pickLocale(source.expert.description, lang),
+    name: source.expert.name,
+    description: source.expert.description,
     color: source.expert.color ?? null,
-    welcome_message: "",
+    welcome_message: pickLocale(source.expert.welcome_message, lang),
   };
 }
 
@@ -226,12 +213,6 @@ function sourceIcon(source: CreateFromTemplateSource | null): {
     return {
       iconUrl: source.expert.icon_url ?? null,
       iconName: source.expert.icon_name ?? null,
-    };
-  }
-  if (source.kind === "published") {
-    return {
-      iconUrl: source.expert.icon_url ?? null,
-      iconName: source.expert.icon_name,
     };
   }
   return {
@@ -337,8 +318,7 @@ export default function CreateFromExpertDrawer({
   const sourceKey = useMemo(() => {
     if (!source) return "";
     if (source.kind === "builtin") return `builtin:${source.expert.id}`;
-    if (source.kind === "published") return `published:${source.expert.id}`;
-    return `market:${source.expert.slug}`;
+    return `market:${source.expert.id}`;
   }, [source]);
   const listPrompts = useMemo(
     () => (source ? sourceQuickPrompts(source) : []),
@@ -399,9 +379,13 @@ export default function CreateFromExpertDrawer({
     setDetailLoading(true);
     const templateDetail =
       source.kind === "market"
-        ? Promise.resolve<ExpertDetail>({})
-        : source.kind === "published"
-        ? mobileV2Api.getPublished<ExpertDetail>(source.expert.id)
+        ? marketExpertsApi
+            .get(source.expert.id)
+            .then<ExpertDetail>((detail) => ({
+              ...detail,
+              file_contents: detail.file_contents ?? {},
+              quick_prompts: normalizeQuickPrompts(detail.quick_prompts),
+            }))
         : request<ExpertDetail>(
             `/experts/${encodeURIComponent(source.expert.id)}`,
           );
@@ -418,7 +402,13 @@ export default function CreateFromExpertDrawer({
           file,
         ]),
       );
-      for (const file of data.file_contents ?? []) files.set(file.name, file);
+      const detailFiles: FileContent[] = Array.isArray(data.file_contents)
+        ? data.file_contents
+        : Object.entries(data.file_contents ?? {}).map(([name, content]) => ({
+            name,
+            content,
+          }));
+      for (const file of detailFiles) files.set(file.name, file);
       const initialFiles = ensurePromptFiles([...files.values()]);
       setFileContents(initialFiles);
       setOriginalFileContents(initialFiles);
@@ -601,50 +591,19 @@ export default function CreateFromExpertDrawer({
           ...payload,
           ...mobileProfile,
         });
-      } else if (source.kind === "published") {
-        body = await mobileV2Api.installPublished(source.expert.id, {
+      } else {
+        const created = await marketExpertsApi.install(source.expert.id, {
           ...payload,
           ...mobileProfile,
         });
-      } else {
-        const created = await expertMarketApi.install(
-          source.expert.slug,
-          payload,
-        );
         body = {
           agent_id: created.agent_id,
           name: created.name,
           hub_skill_errors: created.hub_skill_errors,
           copy_skill_errors: created.copy_skill_errors,
         };
-        if (
-          mobileProfile.role_type === "assistant" ||
-          mobileProfile.scene ||
-          mobileProfile.person ||
-          mobileProfile.title ||
-          (mobileProfile.tags && mobileProfile.tags.length > 0)
-        ) {
-          try {
-            await mobileV2Api.patchAgent(created.agent_id, mobileProfile);
-          } catch {
-            // Best-effort mobile profile tagging for remote market installs.
-          }
-        }
-        const enrichment = created.market?.welcome_enrichment;
-        if (enrichment === "pending") {
-          message.success(
-            t("experts.marketCreateSuccessEnriching", { name: body.name }),
-          );
-        } else {
-          message.success(
-            t("experts.marketCreateSuccess", { name: body.name }),
-          );
-        }
       }
-
-      if (source.kind !== "market") {
-        message.success(t("experts.agentCreated", { name: body.name }));
-      }
+      message.success(t("experts.agentCreated", { name: body.name }));
       warnComposerPartial(body, t);
       if (avatarFile) {
         try {

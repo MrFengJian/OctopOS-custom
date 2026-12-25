@@ -7,7 +7,7 @@ from typing import Any
 from octop.api.app import build_app
 from tests.support.auth import bootstrap_admin, create_user
 
-_PROFILE_KEYS = {"role_type", "scene", "person", "title", "tags"}
+_PROFILE_KEYS = {"role_type", "scene", "person", "title", "tags", "market_expert_id"}
 
 
 def _assert_v1_superset(v1_item: dict[str, Any], v2_item: dict[str, Any]) -> None:
@@ -23,10 +23,10 @@ async def test_mobile_v2_requires_jwt(app_client: tuple[Any, Any, Any]) -> None:
     await bootstrap_admin(client, home)
     # After setup, /api/v2 is protected by JWT like every other /api route.
     assert (await client.get("/api/v2/agents")).status_code == 401
-    assert (await client.get("/api/v2/experts/published")).status_code == 401
+    assert (await client.get("/api/v2/market/experts")).status_code == 401
 
 
-async def test_mobile_v2_publish_market_recruit_and_v1_regression(
+async def test_mobile_v2_market_recruit_and_v1_regression(
     env: tuple[Any, Any, dict[str, str]],
 ) -> None:
     client, srv, admin_auth = env
@@ -36,16 +36,16 @@ async def test_mobile_v2_publish_market_recruit_and_v1_regression(
     assert agents_v1, "bootstrap main agent missing"
     source_id = agents_v1[0]["agent_id"]
 
-    # Non-admin cannot publish to v2 market; v1 publish route stays untouched.
+    # Only admins create market entries.
     denied = await client.post(
-        f"/api/v2/agents/{source_id}/publish-expert",
+        "/api/v2/market/experts",
         headers=peer_auth,
         json={"name": "peer-attempt"},
     )
     assert denied.status_code == 403
 
-    published = await client.post(
-        f"/api/v2/agents/{source_id}/publish-expert",
+    created = await client.post(
+        "/api/v2/market/experts",
         headers=admin_auth,
         json={
             "name": "策略大师",
@@ -58,8 +58,8 @@ async def test_mobile_v2_publish_market_recruit_and_v1_regression(
             "welcome_message": {"zh": "你好，我是策略大师", "en": "Hi, strategist here"},
         },
     )
-    assert published.status_code == 201, published.text
-    pub = published.json()
+    assert created.status_code == 201, created.text
+    pub = created.json()
     expert_id = pub["id"]
     assert pub["role_type"] == "expert"
     assert pub["scene"] == "finance"
@@ -67,19 +67,19 @@ async def test_mobile_v2_publish_market_recruit_and_v1_regression(
     assert pub["tags"] == ["宏观", "配置"]
 
     # Market list + scene filter + detail.
-    market = await client.get("/api/v2/experts/published", headers=peer_auth)
+    market = await client.get("/api/v2/market/experts", headers=peer_auth)
     assert market.status_code == 200
     cards = {c["id"]: c for c in market.json()}
     assert cards[expert_id]["person"] == "林远"
     assert cards[expert_id]["title"] == "首席策略师"
     assert "quick_prompts" in cards[expert_id] and "welcome_message" in cards[expert_id]
 
-    fin_only = await client.get("/api/v2/experts/published?scene=finance", headers=peer_auth)
+    fin_only = await client.get("/api/v2/market/experts?scene=finance", headers=peer_auth)
     assert expert_id in {c["id"] for c in fin_only.json()}
-    pr_only = await client.get("/api/v2/experts/published?scene=pr", headers=peer_auth)
+    pr_only = await client.get("/api/v2/market/experts?scene=pr", headers=peer_auth)
     assert expert_id not in {c["id"] for c in pr_only.json()}
 
-    detail = await client.get(f"/api/v2/experts/published/{expert_id}", headers=peer_auth)
+    detail = await client.get(f"/api/v2/market/experts/{expert_id}", headers=peer_auth)
     assert detail.status_code == 200
     assert detail.json()["scene"] == "finance"
     assert detail.json()["tags"] == ["宏观", "配置"]
@@ -87,7 +87,7 @@ async def test_mobile_v2_publish_market_recruit_and_v1_regression(
     # One-tap recruit without name; independent instance owned by peer.
     v1_list_before = (await client.get("/api/agents", headers=peer_auth)).json()
     recruited = await client.post(
-        f"/api/v2/experts/published/{expert_id}/install",
+        f"/api/v2/market/experts/{expert_id}/install",
         headers=peer_auth,
         json={},
     )
@@ -98,7 +98,7 @@ async def test_mobile_v2_publish_market_recruit_and_v1_regression(
     assert rec["scene"] == "finance"
     assert rec["person"] == "林远"
     assert rec["tags"] == ["宏观", "配置"]
-    assert rec["published_expert_id"] == expert_id
+    assert rec["market_expert_id"] == expert_id
     assert rec["agent_id"] != source_id
 
     v1_list_after = (await client.get("/api/agents", headers=peer_auth)).json()
@@ -108,10 +108,10 @@ async def test_mobile_v2_publish_market_recruit_and_v1_regression(
     v2_items = (await client.get("/api/v2/agents", headers=peer_auth)).json()
     v2_by_id = {r["agent_id"]: r for r in v2_items}
     recruited_v2 = v2_by_id[rec["agent_id"]]
-    assert recruited_v2["published_expert_id"] == expert_id  # mobile "已招募" join key
+    assert recruited_v2["market_expert_id"] == expert_id  # mobile "已安装" join key
     v1_by_id = {r["agent_id"]: r for r in v1_list_after}
     for aid, v2_row in v2_by_id.items():
-        assert not (_PROFILE_KEYS & set(v1_by_id[aid]))
+        assert not (_PROFILE_KEYS - {"market_expert_id"} & set(v1_by_id[aid]))
         _assert_v1_superset(v1_by_id[aid], v2_row)
 
     # Filter by role_type query.
@@ -122,14 +122,16 @@ async def test_mobile_v2_publish_market_recruit_and_v1_regression(
     app = build_app(srv)
     spec = app.openapi()
     assert "/api/v2/agents" in spec["paths"]
-    publish_op = spec["paths"]["/api/agents/{agent_id}/publish-expert"]["post"]
-    assert publish_op["tags"] == ["experts"]
-    v2_publish_op = spec["paths"]["/api/v2/agents/{agent_id}/publish-expert"]["post"]
-    assert v2_publish_op["tags"] == ["mobile-v2"]
-    assert v2_publish_op["summary"]
-    ref = v2_publish_op["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    list_op = spec["paths"]["/api/v2/market/experts"]["get"]
+    assert list_op["tags"] == ["mobile-v2"]
+    assert list_op["summary"]
+    create_op = spec["paths"]["/api/v2/market/experts"]["post"]
+    assert create_op["tags"] == ["mobile-v2"]
+    ref = create_op["requestBody"]["content"]["application/json"]["schema"]["$ref"]
     props = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]["properties"]
-    assert set(props) >= _PROFILE_KEYS
+    assert {"name", "slug", "scene", "person", "title", "tags", "source_agent_id"} <= set(props)
+    assert "/api/v2/experts/published" not in spec["paths"]
+    assert "/api/v2/agents/{agent_id}/publish-expert" not in spec["paths"]
 
 
 async def test_mobile_v2_patch_from_expert_and_v1_edit_preserves_columns(
@@ -203,7 +205,7 @@ async def test_mobile_v2_patch_from_expert_and_v1_edit_preserves_columns(
         json={"name": "舆情小助手改名", "config": v1_before["config"]},
     )
     assert v1_patch.status_code == 200
-    assert not (_PROFILE_KEYS & set(v1_patch.json()))
+    assert not (_PROFILE_KEYS - {"market_expert_id"} & set(v1_patch.json()))
 
     after = (await client.get(f"/api/v2/agents/{agent_id}", headers=admin_auth)).json()
     assert after["name"] == "舆情小助手改名"
@@ -222,13 +224,13 @@ async def test_mobile_v2_patch_from_expert_and_v1_edit_preserves_columns(
     assert cleared.json()["tags"] == []
 
 
-async def test_v1_publish_defaults_and_refresh_preserves_mobile_profile(
+async def test_v1_share_publish_install_and_refresh_untouched(
     env: tuple[Any, Any, dict[str, str]],
 ) -> None:
     client, _srv, admin_auth = env
     peer_auth = await create_user(client, admin_auth, username="m2_v1_owner")
 
-    # v1 publish by normal user still allowed and leaves manifest free of mobile keys.
+    # v1 publish by normal user still allowed and stays outside the v2 market table.
     created = await client.post(
         "/api/agents/from-expert/default",
         headers=peer_auth,
@@ -258,41 +260,24 @@ async def test_v1_publish_defaults_and_refresh_preserves_mobile_profile(
     fork_v2 = (await client.get(f"/api/v2/agents/{fork_id}", headers=peer_auth)).json()
     assert fork_v2["role_type"] == "expert"
     assert fork_v2["scene"] is None
+    assert fork_v2["market_expert_id"] is None
 
-    # Admin v2 refresh can set mobile profile on a template; later v1 refresh preserves it.
-    set_admin = await client.post(
-        f"/api/v2/agents/{source_id}/publish-expert",
-        headers=admin_auth,
-        json={"name": "should-not-exist"},
-    )
-    assert set_admin.status_code == 409  # source already published
-
-    # Owner refreshes via v1 — v1 snapshot_meta carries source row columns (None here).
+    # Owner refresh via v1 keeps working; removed v2 refresh route is gone.
     refresh_v1 = await client.post(
         f"/api/experts/published/{pub_id}/refresh",
         headers=peer_auth,
         json={"description": "updated by v1"},
     )
     assert refresh_v1.status_code == 200, refresh_v1.text
-
-    # Admin can refresh any template via v2? refresh checks assert_can_mutate_published
-    # inside infra (creator or admin), and require_agent_owner_row on source (admin bypass).
-    refresh_admin = await client.post(
+    refresh_v2 = await client.post(
         f"/api/v2/experts/published/{pub_id}/refresh",
         headers=admin_auth,
-        json={"role_type": "assistant", "scene": "sales", "tags": ["拓客"]},
+        json={"description": "nope"},
     )
-    assert refresh_admin.status_code == 200, refresh_admin.text
-    assert refresh_admin.json()["role_type"] == "assistant"
-    assert refresh_admin.json()["scene"] == "sales"
+    assert refresh_v2.status_code in (404, 405)
 
-    refresh_v1_again = await client.post(
-        f"/api/experts/published/{pub_id}/refresh",
-        headers=peer_auth,
-        json={"description": "v1 refresh keeps profile"},
-    )
-    assert refresh_v1_again.status_code == 200, refresh_v1_again.text
-    after_v1 = (await client.get(f"/api/v2/experts/published/{pub_id}", headers=admin_auth)).json()
-    assert after_v1["role_type"] == "assistant"
-    assert after_v1["scene"] == "sales"
-    assert after_v1["tags"] == ["拓客"]
+    # v1 share listing and v2 market listing stay isolated.
+    v1_list = (await client.get("/api/experts/published", headers=admin_auth)).json()
+    assert pub_id in {item["id"] for item in v1_list}
+    market = (await client.get("/api/v2/market/experts", headers=peer_auth)).json()
+    assert pub_id not in {item["id"] for item in market}

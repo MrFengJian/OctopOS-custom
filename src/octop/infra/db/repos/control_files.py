@@ -15,6 +15,10 @@ from octop.infra.db.pool import DatabasePool
 def _as_bytes(value: Any) -> bytes:
     if isinstance(value, memoryview):
         return value.tobytes()
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    if isinstance(value, bytearray):
+        return bytes(value)
     return bytes(value)
 
 
@@ -34,6 +38,7 @@ class ControlFileRepo:
 
     PLUGIN = "plugin"
     PUBLISHED_EXPERT = "published_expert"
+    MARKET_EXPERT = "market_expert"
 
     def __init__(self, db: DatabasePool) -> None:
         self._db = db

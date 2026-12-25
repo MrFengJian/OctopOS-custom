@@ -12,7 +12,7 @@ from tests.support.postgresql import postgres_test_schema, requires_postgresql
 pytestmark = [requires_postgresql, pytest.mark.postgresql]
 
 
-def test_old_replica_stays_ready_and_can_write_after_schema_66_migration(
+def test_old_replica_stays_ready_and_can_write_after_schema_67_migration(
     tmp_path: Path,
 ) -> None:
     from octop.infra.db import octopos_migrations
@@ -26,10 +26,10 @@ def test_old_replica_stays_ready_and_can_write_after_schema_66_migration(
     from octop.infra.gateway.threads import ThreadRegistry
     from octop.infra.utils.ulid import new_ulid
 
-    old_migrations = tmp_path / "octopos_migrations_v64"
+    old_migrations = tmp_path / "octopos_migrations_v66"
     old_migrations.mkdir()
     for path in sorted(octopos_migrations.MIGRATIONS_DIR.iterdir()):
-        if path.name.startswith(("065_", "066_")):
+        if path.name.startswith("067_"):
             continue
         shutil.copy2(path, old_migrations / path.name)
 
@@ -38,13 +38,13 @@ def test_old_replica_stays_ready_and_can_write_after_schema_66_migration(
         new_pool = PostgresPool(url)
         original_dir = octopos_migrations.MIGRATIONS_DIR
         try:
-            # Start the old replica at the previous release schema (v64).
+            # Start the old replica at the previous release schema (v66).
             octopos_migrations.MIGRATIONS_DIR = old_migrations
             try:
                 run_migrations(old_pool)
             finally:
                 octopos_migrations.MIGRATIONS_DIR = original_dir
-            assert effective_current_version(old_pool) == 64
+            assert effective_current_version(old_pool) == 66
 
             users = UserRepo(old_pool)
             uid = users.create(username="rolling-user", password_hash="x", role="admin")
@@ -60,13 +60,13 @@ def test_old_replica_stays_ready_and_can_write_after_schema_66_migration(
                 session_key=sk,
             )
 
-            # New replica starts, acquires the migration lock and upgrades to v66
+            # New replica starts, acquires the migration lock and upgrades to v67
             # while the old replica keeps serving traffic.
             run_migrations(new_pool)
-            assert effective_current_version(new_pool) == 66
-            assert effective_current_version(old_pool) == 66
-            # Old build expects v64; readiness uses current >= expected.
-            assert effective_current_version(old_pool) >= 64
+            assert effective_current_version(new_pool) == 67
+            assert effective_current_version(old_pool) == 67
+            # Old build expects v66; readiness uses current >= expected.
+            assert effective_current_version(old_pool) >= 66
 
             # Old replica reads existing rows and writes new ones.
             assert users.get(uid) is not None

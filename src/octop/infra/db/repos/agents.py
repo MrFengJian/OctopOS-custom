@@ -84,6 +84,7 @@ class AgentRow:
     person: str | None = None
     title: str | None = None
     tags: str | None = None
+    market_expert_id: str | None = None
 
     @classmethod
     def from_row(cls, r: DbRow) -> AgentRow:
@@ -143,6 +144,7 @@ class AgentRow:
             person=_opt_str(r, "person"),
             title=_opt_str(r, "title"),
             tags=_opt_str(r, "tags"),
+            market_expert_id=_opt_str(r, "market_expert_id"),
         )
 
 
@@ -172,6 +174,25 @@ class AgentRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
         self._has_mobile_profile_columns: bool = False
+        self._has_market_expert_column: bool = False
+
+    def _market_expert_column_ready(self) -> bool:
+        """True once migration 067 has added ``agents.market_expert_id``."""
+        if self._has_market_expert_column:
+            return True
+        with self._db.connect() as conn:
+            if self._db.dialect == "postgresql":
+                rows = conn.execute(
+                    "SELECT column_name AS name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = ?",
+                    ("agents",),
+                ).fetchall()
+            else:
+                rows = conn.execute("PRAGMA table_info(agents)").fetchall()
+        self._has_market_expert_column = any(
+            str(r["name"]) == "market_expert_id" for r in rows
+        )
+        return self._has_market_expert_column
 
     def _mobile_columns_ready(self) -> bool:
         """True once migration 066 has added the mobile profile columns.
@@ -221,6 +242,7 @@ class AgentRepo:
         person: str | None = None,
         title: str | None = None,
         tags: str | None = None,
+        market_expert_id: str | None = None,
     ) -> str:
         ts = now_ts()
         agent_kind = kind if kind in {"expert", "team", "managed"} else "expert"
@@ -271,6 +293,9 @@ class AgentRepo:
         if self._mobile_columns_ready():
             columns.extend(["role_type", "scene", "person", "title", "tags"])
             values.extend([role_type, scene, person, title, tags])
+        if self._market_expert_column_ready():
+            columns.append("market_expert_id")
+            values.append(market_expert_id)
         columns.extend(["created_at", "updated_at"])
         values.extend([ts, ts])
         placeholders = ", ".join("?" for _ in values)
@@ -468,6 +493,7 @@ class AgentRepo:
         person: str | None | object = UNSET,
         title: str | None | object = UNSET,
         tags: str | None | object = UNSET,
+        market_expert_id: str | None | object = UNSET,
     ) -> None:
         fields, params = optional_updates(
             [
@@ -492,6 +518,7 @@ class AgentRepo:
                 ("person", person),
                 ("title", title),
                 ("tags", tags),
+                ("market_expert_id", market_expert_id),
             ]
         )
         if not fields:

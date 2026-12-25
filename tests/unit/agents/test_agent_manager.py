@@ -1315,6 +1315,26 @@ def test_build_harness_config_keeps_memory_after_bootstrap(
     assert cfg.memory is None
 
 
+def test_build_harness_config_treats_market_expert_as_ready_persona(
+    manager: AgentManager,
+) -> None:
+    from dataclasses import replace
+
+    agent_id = "AGT_MARKET"
+    ws = manager._paths.ensure_agent_workspace(agent_id)
+    row = replace(
+        _row(agent_id=agent_id),
+        system_prompt="stored persona prompt",
+        config_json=json.dumps({"backend": _fs_backend(ws)}),
+        market_expert_id="mkt-01PERSONA",
+    )
+    cfg = manager._build_harness_config(row)
+    # Curated market experts skip BOOTSTRAP.md onboarding even without the marker.
+    assert cfg.bootstrap_enabled is False
+    assert (cfg.system_prompt or "").startswith("stored persona prompt")
+    assert cfg.memory is None
+
+
 def test_build_harness_config_language_follows_owner_locale(manager: AgentManager) -> None:
     from dataclasses import replace
 

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { TFunction } from "i18next";
 import {
-  PUBLISHED_SCENE_ALL,
-  PUBLISHED_SCENE_UNASSIGNED,
-  filterPublishedExperts,
-  orderedPublishedSceneKeys,
-  publishedSceneLabel,
-} from "./publishedSceneFilter";
+  MARKET_SCENE_ALL,
+  MARKET_SCENE_UNASSIGNED,
+  filterMarketExperts,
+  marketSceneLabel,
+  orderedMarketSceneKeys,
+} from "./marketSceneFilter";
 
 const t = ((key: string, opts?: string | { defaultValue?: string }) => {
   if (typeof opts === "string") return opts;
@@ -60,57 +60,57 @@ const items = [
   },
 ];
 
-describe("orderedPublishedSceneKeys", () => {
+describe("orderedMarketSceneKeys", () => {
   it("orders mobile scenes first, extra scenes next, unassigned last", () => {
-    expect(orderedPublishedSceneKeys(items)).toEqual([
+    expect(orderedMarketSceneKeys(items)).toEqual([
       "finance",
       "sales",
       "ai",
       "marketing",
-      PUBLISHED_SCENE_UNASSIGNED,
+      MARKET_SCENE_UNASSIGNED,
     ]);
   });
 
   it("omits unassigned and returns empty list when nothing is present", () => {
-    expect(orderedPublishedSceneKeys([])).toEqual([]);
-    expect(
-      orderedPublishedSceneKeys([{ scene: "pr" }, { scene: " " }]),
-    ).toEqual(["pr", PUBLISHED_SCENE_UNASSIGNED]);
+    expect(orderedMarketSceneKeys([])).toEqual([]);
+    expect(orderedMarketSceneKeys([{ scene: "pr" }, { scene: " " }])).toEqual([
+      "pr",
+      MARKET_SCENE_UNASSIGNED,
+    ]);
   });
 });
 
-describe("publishedSceneLabel", () => {
+describe("marketSceneLabel", () => {
   it("resolves mobile, unassigned, known hub and raw scene labels", () => {
-    expect(publishedSceneLabel("finance", t)).toBe(
+    expect(marketSceneLabel("finance", t)).toBe(
       "experts.mobileProfile.sceneFinance",
     );
-    expect(publishedSceneLabel(PUBLISHED_SCENE_UNASSIGNED, t)).toBe("未分组");
-    expect(publishedSceneLabel("pr", t)).toBe("experts.mobileProfile.scenePr");
-    expect(publishedSceneLabel("marketing", t)).toBe("marketing");
-    expect(publishedSceneLabel(PUBLISHED_SCENE_ALL, t)).toBe("全部");
+    expect(marketSceneLabel(MARKET_SCENE_UNASSIGNED, t)).toBe("未分组");
+    expect(marketSceneLabel("pr", t)).toBe("experts.mobileProfile.scenePr");
+    expect(marketSceneLabel("marketing", t)).toBe("marketing");
+    expect(marketSceneLabel(MARKET_SCENE_ALL, t)).toBe("全部");
   });
 });
 
-describe("filterPublishedExperts", () => {
+describe("filterMarketExperts", () => {
   it("filters by canonical scene case-insensitively", () => {
-    expect(
-      filterPublishedExperts(items, "finance", "").map((i) => i.id),
-    ).toEqual(["f1", "f2"]);
+    expect(filterMarketExperts(items, "finance", "").map((i) => i.id)).toEqual([
+      "f1",
+      "f2",
+    ]);
   });
 
   it("filters unassigned items via the sentinel key", () => {
     expect(
-      filterPublishedExperts(items, PUBLISHED_SCENE_UNASSIGNED, "").map(
-        (i) => i.id,
-      ),
+      filterMarketExperts(items, MARKET_SCENE_UNASSIGNED, "").map((i) => i.id),
     ).toEqual(["none"]);
   });
 
   it("combines scene and keyword matching on name, description and creator", () => {
     expect(
-      filterPublishedExperts(items, "finance", "税务").map((i) => i.id),
+      filterMarketExperts(items, "finance", "税务").map((i) => i.id),
     ).toEqual(["f2"]);
-    expect(filterPublishedExperts(items, "", "BOB").map((i) => i.id)).toEqual([
+    expect(filterMarketExperts(items, "", "BOB").map((i) => i.id)).toEqual([
       "s1",
       "none",
     ]);

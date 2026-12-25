@@ -75,11 +75,8 @@ async def test_mobile_v2_end_to_end_on_postgresql(
                     assert srv.services is not None
                     assert srv.services.config.database.driver == "postgresql"
 
-                    source_agents = (await client.get("/api/agents", headers=admin_auth)).json()
-                    source_id = source_agents[0]["agent_id"]
-
                     pub = await client.post(
-                        f"/api/v2/agents/{source_id}/publish-expert",
+                        "/api/v2/market/experts",
                         headers=admin_auth,
                         json={
                             "name": "纪要助手",
@@ -94,8 +91,12 @@ async def test_mobile_v2_end_to_end_on_postgresql(
                     assert pub.status_code == 201, pub.text
                     expert_id = pub.json()["id"]
 
+                    listed = await client.get("/api/v2/market/experts", headers=peer_auth)
+                    assert listed.status_code == 200
+                    assert [item["id"] for item in listed.json()] == [expert_id]
+
                     rec = await client.post(
-                        f"/api/v2/experts/published/{expert_id}/install",
+                        f"/api/v2/market/experts/{expert_id}/install",
                         headers=peer_auth,
                         json={},
                     )
@@ -103,18 +104,28 @@ async def test_mobile_v2_end_to_end_on_postgresql(
                     assert rec.json()["role_type"] == "assistant"
                     assert rec.json()["scene"] == "ai"
                     assert rec.json()["tags"] == ["转写", "待办"]
+                    assert rec.json()["market_expert_id"] == expert_id
                     new_agent_id = rec.json()["agent_id"]
+
+                    detail = await client.get(
+                        f"/api/v2/market/experts/{expert_id}", headers=peer_auth
+                    )
+                    assert detail.status_code == 200
+                    assert detail.json()["install_count"] == 1
+                    assert detail.json()["last_installed_at"] is not None
 
                     assistants = (
                         await client.get("/api/v2/agents?role_type=assistant", headers=peer_auth)
                     ).json()
                     assert [a["agent_id"] for a in assistants] == [new_agent_id]
+                    assert assistants[0]["market_expert_id"] == expert_id
 
                     # v1 PATCH config replacement keeps the PG columns.
                     v1_agent = (
                         await client.get(f"/api/agents/{new_agent_id}", headers=peer_auth)
                     ).json()
                     assert "role_type" not in v1_agent
+                    assert "market_expert_id" not in v1_agent
                     patched_v1 = await client.patch(
                         f"/api/agents/{new_agent_id}",
                         headers=peer_auth,
@@ -126,5 +137,6 @@ async def test_mobile_v2_end_to_end_on_postgresql(
                     ).json()
                     assert v2_after["role_type"] == "assistant"
                     assert v2_after["tags"] == ["转写", "待办"]
+                    assert v2_after["market_expert_id"] == expert_id
             finally:
                 await srv.stop()

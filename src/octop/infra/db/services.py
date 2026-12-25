@@ -56,6 +56,7 @@ from octop.infra.db.repos.hitl import HitlPendingRepo as TeamHitlPendingRepo
 from octop.infra.db.repos.hitl_pending import HitlPendingRepo
 from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
+from octop.infra.db.repos.market_experts import MarketExpertRepo
 from octop.infra.db.repos.notifications import NotificationRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
 from octop.infra.db.repos.profile_avatars import ProfileAvatarRepo
@@ -126,6 +127,7 @@ class RepoBundle:
     connector_cli_state_repo: ConnectorCliStateRepo
     skill_package_repo: SkillPackageRepo
     published_expert_repo: PublishedExpertRepo
+    market_expert_repo: MarketExpertRepo
     knowledge_repo: KnowledgeRepo
     notification_repo: NotificationRepo
     light_app_repo: LightAppRepo
@@ -210,6 +212,7 @@ class RepoBundle:
             connector_cli_state_repo=ConnectorCliStateRepo(db),
             skill_package_repo=SkillPackageRepo(db),
             published_expert_repo=PublishedExpertRepo(db),
+            market_expert_repo=MarketExpertRepo(db),
             knowledge_repo=KnowledgeRepo(db),
             notification_repo=NotificationRepo(db),
             light_app_repo=LightAppRepo(db),
@@ -381,6 +384,10 @@ class SharedServices:
     @property
     def published_expert_repo(self) -> PublishedExpertRepo:
         return self.repos.published_expert_repo
+
+    @property
+    def market_expert_repo(self) -> MarketExpertRepo:
+        return self.repos.market_expert_repo
 
     @property
     def knowledge_repo(self) -> KnowledgeRepo:
