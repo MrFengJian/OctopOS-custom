@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Button, Drawer, Input, Modal, Result, Select, Spin, Tag } from "antd";
 import { message } from "@/utils/antdMessage";
 import { Download, Layers, Plus, RefreshCw, Search } from "lucide-react";
@@ -38,6 +39,11 @@ interface ExpertMarketTabProps {
   installedExpertIds: Set<string>;
   agents: OctopAgent[];
   onRequestCreate: (expert: MarketExpert) => void;
+  /**
+   * Sub-tab switcher rendered in the toolbar's leading slot (the
+   * "expert market / shared by users" pair of the original page).
+   */
+  sourceTabs?: ReactNode;
 }
 
 const SORT_OPTIONS: MarketExpertSort[] = ["default", "latest", "hot"];
@@ -55,6 +61,7 @@ export default function ExpertMarketTab({
   installedExpertIds,
   agents,
   onRequestCreate,
+  sourceTabs,
 }: ExpertMarketTabProps) {
   const { t } = useTranslation();
   const currentUser = useCurrentUser();
@@ -204,68 +211,75 @@ export default function ExpertMarketTab({
 
   return (
     <div className={styles.marketContainer}>
-      {!(loading && !catalogReady) && (
-        <div className={cx(styles.gridToolbar, styles.marketSourceRow)}>
-          <div className={styles.gridToolbarLeft}>
+      <div className={cx(styles.gridToolbar, styles.marketSourceRow)}>
+        <div className={styles.gridToolbarLeft}>
+          {sourceTabs ?? (
             <span className={styles.gridCount}>
               {t("experts.marketTotal", { count: items.length })}
             </span>
-          </div>
-          <div
-            className={cx(styles.gridToolbarRight, styles.marketToolbarRight)}
-          >
-            <Input
-              className={styles.marketSearch}
-              prefix={<Search size={14} />}
-              allowClear
-              value={keyword}
-              placeholder={t("experts.marketSearchPlaceholder")}
-              onChange={(e) => setKeyword(e.target.value)}
-            />
-            <Select<MarketExpertSort>
-              size="middle"
-              value={sort}
-              aria-label={t("experts.marketSortLabel")}
-              options={SORT_OPTIONS.map((value) => ({
-                value,
-                label: t(`experts.marketSort.${value}`),
-              }))}
-              onChange={setSort}
-            />
-            <button
-              className={styles.toolbarIconBtn}
-              disabled={refreshing}
-              onClick={reloadMarket}
-              type="button"
-              aria-label={t("common.refresh")}
-            >
-              <RefreshCw
-                size={14}
-                className={refreshing ? styles.spinning : undefined}
-              />
-            </button>
-            {isAdmin ? (
-              <button
-                className={styles.toolbarBtnPrimary}
-                type="button"
-                onClick={() => setDrawerState({ mode: "create" })}
-              >
-                <Plus size={14} />
-                {t("experts.marketAdmin.create")}
-              </button>
-            ) : null}
-          </div>
+          )}
         </div>
-      )}
+        <div className={cx(styles.gridToolbarRight, styles.marketToolbarRight)}>
+          <Input
+            className={styles.marketSearch}
+            prefix={<Search size={14} />}
+            allowClear
+            value={keyword}
+            placeholder={t("experts.marketSearchPlaceholder")}
+            onChange={(e) => setKeyword(e.target.value)}
+          />
+          <Select<MarketExpertSort>
+            size="middle"
+            value={sort}
+            aria-label={t("experts.marketSortLabel")}
+            options={SORT_OPTIONS.map((value) => ({
+              value,
+              label: t(`experts.marketSort.${value}`),
+            }))}
+            onChange={setSort}
+          />
+          <button
+            className={styles.toolbarIconBtn}
+            disabled={refreshing}
+            onClick={reloadMarket}
+            type="button"
+            aria-label={t("common.refresh")}
+          >
+            <RefreshCw
+              size={14}
+              className={refreshing ? styles.spinning : undefined}
+            />
+          </button>
+          {isAdmin ? (
+            <button
+              className={styles.toolbarBtnPrimary}
+              type="button"
+              onClick={() => setDrawerState({ mode: "create" })}
+            >
+              <Plus size={14} />
+              {t("experts.marketAdmin.create")}
+            </button>
+          ) : null}
+        </div>
+      </div>
 
       {sceneOptions.length > 1 && catalogReady && !loadFailed ? (
-        <PillScroller
-          options={sceneOptions}
-          active={activeScene}
-          onSelect={setActiveScene}
-          prevLabel={t("experts.marketScenePrev")}
-          nextLabel={t("experts.marketSceneNext")}
-        />
+        <div className={styles.marketSceneRow}>
+          {sourceTabs ? (
+            <span className={styles.gridCount}>
+              {t("experts.marketTotal", { count: items.length })}
+            </span>
+          ) : null}
+          <div className={styles.marketSceneRowPills}>
+            <PillScroller
+              options={sceneOptions}
+              active={activeScene}
+              onSelect={setActiveScene}
+              prevLabel={t("experts.marketScenePrev")}
+              nextLabel={t("experts.marketSceneNext")}
+            />
+          </div>
+        </div>
       ) : null}
 
       {loading && !catalogReady ? (

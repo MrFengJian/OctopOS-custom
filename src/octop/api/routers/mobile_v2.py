@@ -1,11 +1,16 @@
-"""Mobile v2 API — roster, assistant and admin-curated expert market.
+"""Mobile v2 API — roster, assistant, published market and admin-curated market.
 
 Additive surface mounted at ``/api/v2``. Agent responses reuse the v1 payload
 dict and add ``role_type`` / ``scene`` / ``person`` / ``title`` / ``tags`` on
-top, so v1 routes, schemas and storage semantics stay unchanged. The market
-surface is a separate admin-curated catalog (``market_experts``), isolated from
-user-published share templates and from the octop.cloud hub market. Chat and
-task surfaces intentionally remain on v1.
+top, so v1 routes, schemas and storage semantics stay unchanged. Two market
+paths coexist and both work end to end:
+
+* ``/experts/published*`` — templates shared by users on this instance
+  (``published_experts``); admins publish their own agent, everyone installs.
+* ``/market/experts*`` — the admin-curated catalog (``market_experts``), isolated
+  from user-published share templates and from the octop.cloud hub market.
+
+Chat and task surfaces intentionally remain on v1.
 """
 
 from __future__ import annotations
@@ -16,9 +21,10 @@ from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
-from octop.api.common.agent import apply_agent_audience
+from octop.api.common.agent import apply_agent_audience, require_agent_owner_row
 from octop.api.common.agent_runtime import persisted_agent_settings
 from octop.api.common.validators import assert_user_backend_root_dirs
+from octop.api.common.workspace import workspace_write_guard
 from octop.api.deps import current_user, get_server, require_admin
 from octop.api.routers import agents as v1_agents
 from octop.api.routers import experts as v1_experts
@@ -46,6 +52,19 @@ from octop.infra.agents.experts.publish import (
     clean_profile_text,
     snapshot_profile_from_manifest,
 )
+from octop.infra.agents.experts.published_creation import (
+    PublishedExpertInstallOptions,
+)
+from octop.infra.agents.experts.published_creation import (
+    install_published_expert as install_published_expert_agent,
+)
+from octop.infra.agents.experts.published_creation import (
+    publish_agent_expert as publish_owned_agent_expert,
+)
+from octop.infra.agents.experts.published_creation import (
+    refresh_published_expert as refresh_owned_published_expert,
+)
+from octop.infra.agents.experts.snapshot_store import read_snapshot_manifest
 from octop.infra.agents.settings.profile import dump_id_list, parse_id_list_json
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import GroupAccess
@@ -138,6 +157,41 @@ class MarketExpertInstallBody(v1_experts.FromExpertBody):
     tags: list[str] | None = Field(default=None, description=_TAGS_DESC)
 
 
+class MobilePublishExpertBody(v1_experts.PublishExpertBody):
+    role_type: MobileRoleType | None = Field(default=None, description=_ROLE_TYPE_DESC)
+    scene: str | None = Field(default=None, max_length=64, description=_SCENE_DESCRIPTION)
+    person: str | None = Field(default=None, max_length=128, description="Persona display name")
+    title: str | None = Field(
+        default=None, max_length=128, description="Persona title / role label"
+    )
+    tags: list[str] | None = Field(default=None, description=_TAGS_DESC)
+
+
+class MobileRefreshPublishedExpertBody(v1_experts.RefreshPublishedExpertBody):
+    role_type: MobileRoleType | None = Field(default=None, description=_ROLE_TYPE_DESC)
+    scene: str | None = Field(default=None, max_length=64, description=_SCENE_DESCRIPTION)
+    person: str | None = Field(default=None, max_length=128, description="Persona display name")
+    title: str | None = Field(
+        default=None, max_length=128, description="Persona title / role label"
+    )
+    tags: list[str] | None = Field(default=None, description=_TAGS_DESC)
+
+
+class MobileInstallPublishedExpertBody(v1_experts.FromExpertBody):
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Instance name; defaults to the published template name when omitted",
+    )
+    role_type: MobileRoleType | None = Field(default=None, description=_ROLE_TYPE_DESC)
+    scene: str | None = Field(default=None, max_length=64, description=_SCENE_DESCRIPTION)
+    person: str | None = Field(default=None, max_length=128, description="Persona display name")
+    title: str | None = Field(
+        default=None, max_length=128, description="Persona title / role label"
+    )
+    tags: list[str] | None = Field(default=None, description=_TAGS_DESC)
+
+
 class MobileFromExpertBody(v1_experts.FromExpertBody):
     name: str = Field(min_length=1, description="Required non-blank instance name (never reuses)")
     role_type: MobileRoleType | None = Field(default=None, description=_ROLE_TYPE_DESC)
@@ -178,6 +232,9 @@ for _model in (
     MarketExpertCreateBody,
     MarketExpertUpdateBody,
     MarketExpertInstallBody,
+    MobilePublishExpertBody,
+    MobileRefreshPublishedExpertBody,
+    MobileInstallPublishedExpertBody,
     MobileFromExpertBody,
     MobileAgentPatchBody,
 ):
@@ -262,6 +319,17 @@ def _quick_prompt_dicts(prompts: list[QuickPromptResponse] | None) -> list[dict[
     return [v1_experts._quick_prompt_body_dict(p) for p in (prompts or [])]
 
 
+def _published_summary_v2(row: Any, server: Any) -> dict[str, Any]:
+    """v1 published summary enriched with the mobile profile stored in the manifest."""
+    manifest = read_snapshot_manifest(server.services.control_file_repo, row.id)
+    base = v1_experts._published_summary_dict(row, server)
+    base.update(snapshot_profile_from_manifest(manifest))
+    welcome = welcome_payload_from_manifest_data(manifest)
+    base["welcome_message"] = welcome["welcome_message"]
+    base["quick_prompts"] = welcome["quick_prompts"]
+    return base
+
+
 @router.get(
     "/agents",
     summary="List mobile agents (roster with role_type and profile fields)",
@@ -342,6 +410,230 @@ async def patch_mobile_agent(
     if row is None:
         raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
     return {**base, **_agent_profile_dict(row)}
+
+
+@router.get(
+    "/experts/published",
+    summary="List published market templates with mobile profile fields",
+)
+async def list_mobile_published_experts(
+    scene: str | None = Query(None, description=_SCENE_DESCRIPTION),
+    _: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> list[dict[str, Any]]:
+    """Published templates (shared by users on this instance) enriched from manifest."""
+    assert server.services is not None
+    items = [
+        _published_summary_v2(row, server)
+        for row in server.services.published_expert_repo.list_all()
+    ]
+    if scene:
+        items = [item for item in items if item.get("scene") == scene]
+    return items
+
+
+@router.get(
+    "/experts/published/{expert_id}",
+    summary="Get published market template detail with mobile fields",
+)
+async def get_mobile_published_expert(
+    expert_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Return v1 published detail (welcome, quick_prompts, files) plus manifest profile."""
+    base = await v1_experts.get_published_expert(expert_id, _=user, server=server)
+    assert server.services is not None
+    manifest = read_snapshot_manifest(server.services.control_file_repo, expert_id)
+    return {**base, **snapshot_profile_from_manifest(manifest)}
+
+
+@router.post(
+    "/experts/published/{expert_id}/install",
+    status_code=201,
+    summary="Recruit a private agent from a published template",
+)
+async def install_mobile_published_expert(
+    expert_id: str,
+    body: MobileInstallPublishedExpertBody,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Create a user-owned agent instance and inherit profile fields from the manifest.
+
+    ``name`` is optional for one-tap mobile recruit; when omitted it defaults to
+    the template name (suffixed if the user already owns an agent with that name).
+    """
+    assert server.app_runtime is not None
+    assert server.services is not None
+    registry = server.app_runtime.agent_registry
+    pub_row = v1_experts._require_published_expert(server, expert_id)
+    explicit_name = (body.name or "").strip()
+    if explicit_name:
+        resolved_name = explicit_name
+    else:
+        base_name = pub_row.name
+        taken = {r.name for r in registry.list_agents(user.id)}
+        resolved_name = base_name
+        suffix = 2
+        while resolved_name in taken and suffix <= 99:
+            resolved_name = f"{base_name} {suffix}"
+            suffix += 1
+
+    assert_user_backend_root_dirs(
+        user,
+        body.backend,
+        policy_repo=server.services.user_policy_repo,
+    )
+    kb_ids, servers = v1_experts._validated_session_defaults(
+        registry,
+        user.id,
+        knowledge_base_ids=body.knowledge_base_ids,
+        mcp_servers=body.mcp_servers,
+    )
+    patch, copies, report = v1_experts._composer_apply(body, user=user, server=server)
+    if body.visibility is not None:
+        GroupAccess(server.services.repos).validate_visibility(body.visibility, body.group_ids)
+
+    result = await install_published_expert_agent(
+        services=server.services,
+        registry=registry,
+        user=user,
+        expert_id=expert_id,
+        options=PublishedExpertInstallOptions(
+            name=resolved_name,
+            description=body.description or "",
+            providers=body.providers,
+            default_model=body.default_model,
+            backend=body.backend,
+            workspace_dir=body.workspace_dir,
+            skill_package_ids=body.skill_package_ids,
+            knowledge_base_ids=kb_ids,
+            mcp_servers=servers,
+            color=body.color,
+            agent_id=body.agent_id,
+            welcome_message=body.welcome_message,
+            runtime_config=persisted_agent_settings(body, exclude_unset=True),
+            enable_trajectory=body.enable_trajectory,
+            conversation_mode=body.conversation_mode,
+            workspace_patch=patch,
+            composer_copies=copies,
+            composer_report=report,
+            quick_prompts=v1_experts._quick_prompts_from_body(body),
+            inherit_manifest_profile=True,
+            role_type=body.role_type,
+            scene=clean_profile_text(body.scene),
+            person=clean_profile_text(body.person),
+            title=clean_profile_text(body.title),
+            tags=clean_profile_tags(body.tags) if body.tags is not None else None,
+        ),
+    )
+    if body.visibility is not None:
+        await apply_agent_audience(
+            server,
+            str(result["agent_id"]),
+            visibility=body.visibility,
+            group_ids=body.group_ids,
+            shared=None,
+        )
+    result.update(report.as_api_fields())
+    created_row = registry.get_row(str(result["agent_id"]))
+    if created_row is not None:
+        result.update(_agent_profile_dict(created_row))
+    return result
+
+
+@router.post(
+    "/agents/{agent_id}/publish-expert",
+    status_code=201,
+    summary="Publish an agent as a market template with mobile profile (admin only)",
+)
+async def publish_mobile_agent_expert(
+    agent_id: str,
+    body: MobilePublishExpertBody,
+    user: User = Depends(require_admin()),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Snapshot into the shared published market; writes profile keys into manifest."""
+    source = require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+    assert server.app_runtime is not None
+    assert server.services is not None
+    workspace = server.app_runtime.agent_registry.workspace_for_agent(agent_id)
+    if workspace is None:
+        raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+    welcome_zh, welcome_en = v1_experts._publish_welcome_fields(body.welcome_message)
+    async with workspace_write_guard(server, agent_id):
+        row = await publish_owned_agent_expert(
+            services=server.services,
+            registry=server.app_runtime.agent_registry,
+            user=user,
+            source=source,
+            workspace=workspace,
+            name=body.name,
+            description=body.description,
+            slug=body.slug,
+            welcome_message_zh=welcome_zh,
+            welcome_message_en=welcome_en,
+            quick_prompts=tuple(
+                v1_experts._quick_prompt_body_dict(p) for p in (body.quick_prompts or [])
+            ),
+            role_type=body.role_type,
+            scene=clean_profile_text(body.scene),
+            person=clean_profile_text(body.person),
+            title=clean_profile_text(body.title),
+            tags=clean_profile_tags(body.tags) if body.tags is not None else None,
+        )
+    return _published_summary_v2(row, server)
+
+
+@router.post(
+    "/experts/published/{expert_id}/refresh",
+    summary="Refresh a market template and its mobile profile (admin only)",
+)
+async def refresh_mobile_published_expert(
+    expert_id: str,
+    body: MobileRefreshPublishedExpertBody | None = None,
+    user: User = Depends(require_admin()),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Refresh from source agent workspace; omitted profile fields are preserved."""
+    row = v1_experts._require_published_expert(server, expert_id)
+    if row.source_agent_id is None:
+        raise OctopError(ErrorCode.NOT_FOUND, "published expert source agent not found")
+    source = require_agent_owner_row(row.source_agent_id, user=user, as_user=None, server=server)
+    assert server.app_runtime is not None
+    assert server.services is not None
+    workspace = server.app_runtime.agent_registry.workspace_for_agent(row.source_agent_id)
+    if workspace is None:
+        raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {row.source_agent_id!r} not found")
+    welcome_zh: str | None = None
+    welcome_en: str | None = None
+    quick_prompts: tuple[dict[str, Any], ...] | None = None
+    if body is not None:
+        if body.welcome_message is not None:
+            welcome_zh, welcome_en = v1_experts._publish_welcome_fields(body.welcome_message)
+        if body.quick_prompts is not None:
+            quick_prompts = tuple(v1_experts._quick_prompt_body_dict(p) for p in body.quick_prompts)
+    async with workspace_write_guard(server, row.source_agent_id):
+        updated = await refresh_owned_published_expert(
+            services=server.services,
+            registry=server.app_runtime.agent_registry,
+            user=user,
+            expert_id=expert_id,
+            source=source,
+            workspace=workspace,
+            name=body.name if body is not None else None,
+            description=body.description if body is not None else None,
+            welcome_message_zh=welcome_zh,
+            welcome_message_en=welcome_en,
+            quick_prompts=quick_prompts,
+            role_type=body.role_type if body is not None else None,
+            scene=body.scene if body is not None else None,
+            person=body.person if body is not None else None,
+            title=body.title if body is not None else None,
+            tags=body.tags if body is not None else None,
+        )
+    return _published_summary_v2(updated, server)
 
 
 @router.get(

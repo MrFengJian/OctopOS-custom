@@ -1,4 +1,9 @@
 import { request } from "../request";
+import type {
+  InstallPublishedExpertBody,
+  InstalledPublishedExpert,
+  PublishedExpert,
+} from "./publishedExperts";
 
 /** Mobile roster tab: expert vs assistant instance. */
 export type MobileRoleType = "expert" | "assistant";
@@ -26,6 +31,27 @@ export type MobileFromExpertBody = MobileProfileFields & {
   [key: string]: unknown;
 };
 
+export interface MobilePublishExpertBody extends MobileProfileFields {
+  name: string;
+  description?: string;
+  slug?: string;
+  welcome_message?: { zh?: string; en?: string };
+  quick_prompts?: InstallPublishedExpertBody["quick_prompts"];
+}
+
+export type MobileRefreshPublishedExpertBody =
+  Partial<MobilePublishExpertBody> & {
+    name?: string;
+  };
+
+export type MobileInstallPublishedExpertBody = Omit<
+  InstallPublishedExpertBody,
+  "name"
+> &
+  MobileProfileFields & {
+    name?: string;
+  };
+
 export type MobileAgentPatchBody = MobileProfileFields & {
   [key: string]: unknown;
 };
@@ -37,17 +63,34 @@ export interface MobileCreatedAgent {
   copy_skill_errors?: string[];
 }
 
+/** A shared template as the mobile market sees it (profile fields included). */
+export type MobilePublishedExpert = PublishedExpert &
+  MobileResolvedProfile & {
+    welcome_message?: { zh?: string; en?: string };
+    quick_prompts?: InstallPublishedExpertBody["quick_prompts"];
+  };
+
+/** Shared-template detail: the list row plus the snapshot file inventory. */
+export interface MobilePublishedExpertDetail extends MobilePublishedExpert {
+  files?: string[];
+  file_contents?: Record<string, string> | { name: string; content: string }[];
+}
+
 export const MOBILE_SCENE_OPTIONS: { value: string; labelKey: string }[] = [
   { value: "finance", labelKey: "experts.mobileProfile.sceneFinance" },
   { value: "pr", labelKey: "experts.mobileProfile.scenePr" },
   { value: "sales", labelKey: "experts.mobileProfile.sceneSales" },
+  { value: "legal", labelKey: "experts.mobileProfile.sceneLegal" },
   { value: "ai", labelKey: "experts.mobileProfile.sceneAi" },
 ];
 
 const agentPath = (agentId: string) =>
   `/v2/agents/${encodeURIComponent(agentId)}`;
 
-/** Client for the additive /api/v2 roster and bundled-expert endpoints. */
+const publishedPath = (expertId: string) =>
+  `/v2/experts/published/${encodeURIComponent(expertId)}`;
+
+/** Client for the additive /api/v2 roster, shared market and bundled-expert endpoints. */
 export const mobileV2Api = {
   listAgents: <T = Array<Record<string, unknown>>>(roleType?: MobileRoleType) =>
     request<T>(
@@ -76,4 +119,43 @@ export const mobileV2Api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  /* ── Shared market path (templates published on this instance) ── */
+
+  listPublished: (scene?: string) =>
+    request<MobilePublishedExpert[]>(
+      scene
+        ? `/v2/experts/published?scene=${encodeURIComponent(scene)}`
+        : "/v2/experts/published",
+    ),
+
+  getPublished: <T = MobilePublishedExpertDetail>(expertId: string) =>
+    request<T>(publishedPath(expertId)),
+
+  publishExpert: (agentId: string, body: MobilePublishExpertBody) =>
+    request<MobilePublishedExpert>(`${agentPath(agentId)}/publish-expert`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  refreshPublished: (
+    expertId: string,
+    body?: MobileRefreshPublishedExpertBody,
+  ) =>
+    request<MobilePublishedExpert>(`${publishedPath(expertId)}/refresh`, {
+      method: "POST",
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+
+  installPublished: (
+    expertId: string,
+    body: MobileInstallPublishedExpertBody,
+  ) =>
+    request<InstalledPublishedExpert & MobileResolvedProfile>(
+      `${publishedPath(expertId)}/install`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
 };

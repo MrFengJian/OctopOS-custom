@@ -27,9 +27,11 @@ What it does (as an admin user over HTTP):
    portraits live in the market snapshot; every install inherits them, so no
    temporary source agents are ever created.
    Items typed ``assistant`` in the prototype (audio/image/video/music/ppt roles and
-   market items ``opinion`` 舆情监测助手 / ``board`` 董事会秘书) keep
-   ``role_type="assistant"`` and ``scene="ai"`` so they sit under the market's
-   智能助手 chip and land in the user's 助手 tab.
+   market item ``opinion`` 舆情监测助手) keep ``role_type="assistant"`` and
+   ``scene="ai"`` so they sit under the market's 智能助手 chip and land in the
+   user's 助手 tab. Market item ``board`` 董事会秘书 is an assistant too but is
+   categorised under the 法律援助 chip (``scene="legal"``) because its subject
+   matter is 公司法程序合规；the standing role ``legal`` 法律专家 shares that chip.
 
 Examples (run from anywhere, using the OctopOS project .venv):
 
@@ -119,7 +121,7 @@ ROLE_KNOWLEDGE: dict[str, dict[str, Any]] = {
         },
     },
     "legal": {
-        "scene": None,
+        "scene": "legal",
         "method": (
             "以风险识别-影响评估-条款防控为主线，结合中国大陆现行法律法规与商业惯例，"
             "区分不可触碰的红线风险、可谈判的交易风险和可用流程对冲的管理风险。"
@@ -306,7 +308,7 @@ MARKET_SCENE_BY_ITEM_ID = {
     "pr": "pr",
     "keyaccount": "sales",
     "opinion": "ai",
-    "board": "ai",
+    "board": "legal",
 }
 
 ROLE_I18N_EN: dict[str, dict[str, Any]] = {
@@ -826,7 +828,7 @@ def build_plan(
         "strategy": "finance",
         "brand": "pr",
         "sales": "sales",
-        "legal": None,
+        "legal": "legal",
         "audio": "ai",
         "image": "ai",
         "video": "ai",

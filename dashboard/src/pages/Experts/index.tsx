@@ -2,13 +2,17 @@
  * Experts page — redesigned as Agents Management Centre.
  *
  * Tab A: user's experts, shown as a card grid with start/stop/edit/delete.
- * Tab B: octop.cloud expert market, plus templates published by users on this instance.
+ * Tab B: the expert market, which keeps the original inner switcher between
+ *        the admin-curated catalog (new `/api/v2/market/experts`) and the
+ *        templates shared by users (`/api/v2/experts/published`).
  *
  * API (all via request() which already prefixes /api):
  *   GET  /experts/default                 → blank expert seed
  *   GET  /experts/published               → templates shared by users (v1)
  *   GET  /v2/market/experts               → admin-curated mobile market cards
  *   POST /v2/market/experts/{id}/install  → recruit an agent from the market
+ *   GET  /v2/experts/published            → user-shared templates (market tab)
+ *   POST /v2/experts/published/{id}/install → recruit a shared template
  *   GET  /agents                          → via AgentContext
  *   POST /agents/from-expert/{id}         → create agent (via CreateFromExpertDrawer)
  *   POST /agents/{id}/start|stop          → lifecycle (via AgentCard)
@@ -59,7 +63,7 @@ import TeamDrawer from "./components/TeamDrawer";
 import type { TeamRecord } from "../../api/modules/teams";
 import { TeamCard } from "./components/TeamCard";
 import AgentExpertsTable from "./components/AgentExpertsTable";
-import ExpertMarketTab from "./components/ExpertMarketTab";
+import ExpertMarketSource from "./components/ExpertMarketSource";
 import { OctopEmptyMascot } from "../../components/EmptyState";
 import { isOwnedExpert, ownedExperts } from "../../utils/sharedExpert";
 import {
@@ -780,12 +784,15 @@ export default function ExpertsPage() {
 
   const marketContent = useMemo(
     () => (
-      <ExpertMarketTab
+      <ExpertMarketSource
         lang={lang}
         installedExpertIds={installedMarketExpertIds}
         agents={ownedAgents}
         onRequestCreate={(expert) =>
           setCreateSource({ kind: "market", expert })
+        }
+        onRequestInstall={(expert) =>
+          setCreateSource({ kind: "published", expert })
         }
       />
     ),

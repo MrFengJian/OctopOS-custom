@@ -364,21 +364,15 @@ async def test_market_experts_install_counting_delete_and_isolation(
     assert still_there.status_code == 200
 
 
-async def test_removed_v2_market_routes_and_v1_share_untouched(
+async def test_v2_share_path_restored_and_isolated_from_curated_market(
     env: tuple[Any, Any, dict[str, str]],
 ) -> None:
     client, _srv, admin_auth = env
     peer_auth = await create_user(client, admin_auth, username="mkt_legacy")
 
-    # Removed v2 market/share publish routes are gone.
-    assert (await client.get("/api/v2/experts/published", headers=admin_auth)).status_code == 404
-    # POST falls through to the SPA static mount (GET/HEAD only) -> 405.
-    assert (
-        await client.post("/api/v2/experts/published/some-id/install", headers=admin_auth, json={})
-    ).status_code in (404, 405)
-    assert (
-        await client.post("/api/v2/experts/published/some-id/refresh", headers=admin_auth, json={})
-    ).status_code in (404, 405)
+    # The v2 shared-template path is live again.
+    shared_list = await client.get("/api/v2/experts/published", headers=admin_auth)
+    assert shared_list.status_code == 200
 
     # v1 share publish/install still works for normal users.
     created_agent = await client.post(
@@ -386,14 +380,6 @@ async def test_removed_v2_market_routes_and_v1_share_untouched(
     )
     assert created_agent.status_code == 201, created_agent.text
     source_id = created_agent.json()["agent_id"]
-    assert (
-        await client.post(
-            f"/api/v2/agents/{source_id}/publish-expert",
-            headers=admin_auth,
-            json={"name": "legacy-v2"},
-        )
-    ).status_code in (404, 405)
-
     published = await client.post(
         f"/api/agents/{source_id}/publish-expert",
         headers=peer_auth,
@@ -402,10 +388,30 @@ async def test_removed_v2_market_routes_and_v1_share_untouched(
     assert published.status_code == 201, published.text
     published_id = published.json()["id"]
 
-    v1_list = await client.get("/api/experts/published", headers=admin_auth)
-    assert v1_list.status_code == 200
-    assert published_id in {item["id"] for item in v1_list.json()}
+    # The v1 template shows up in the v2 shared listing as well.
+    v2_shared = await client.get("/api/v2/experts/published", headers=admin_auth)
+    assert published_id in {item["id"] for item in v2_shared.json()}
 
+    # An admin can attach the mobile profile to it through the v2 refresh route.
+    refreshed = await client.post(
+        f"/api/v2/experts/published/{published_id}/refresh",
+        headers=admin_auth,
+        json={"scene": "finance", "tags": ["预算"]},
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["scene"] == "finance"
+    assert refreshed.json()["tags"] == ["预算"]
+
+    # v2 install creates a private instance for the caller.
+    installed_v2 = await client.post(
+        f"/api/v2/experts/published/{published_id}/install",
+        headers=admin_auth,
+        json={"name": "v2 fork"},
+    )
+    assert installed_v2.status_code == 201, installed_v2.text
+    assert installed_v2.json()["published_expert_id"] == published_id
+
+    # v1 install keeps working too.
     installed = await client.post(
         f"/api/experts/published/{published_id}/install",
         headers=admin_auth,

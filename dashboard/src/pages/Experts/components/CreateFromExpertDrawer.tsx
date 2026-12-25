@@ -13,6 +13,7 @@ import {
 import {
   mobileV2Api,
   type MobileProfileFields,
+  type MobilePublishedExpert,
   type MobileRoleType,
 } from "../../../api/modules/mobileV2";
 import MobileProfileFormItems from "./MobileProfileFormItems";
@@ -135,7 +136,8 @@ interface ExpertDetail {
 
 export type CreateFromTemplateSource =
   | { kind: "builtin"; expert: ExpertSummary }
-  | { kind: "market"; expert: MarketExpert };
+  | { kind: "market"; expert: MarketExpert }
+  | { kind: "published"; expert: MobilePublishedExpert };
 
 interface CreateFromExpertDrawerProps {
   open: boolean;
@@ -318,6 +320,7 @@ export default function CreateFromExpertDrawer({
   const sourceKey = useMemo(() => {
     if (!source) return "";
     if (source.kind === "builtin") return `builtin:${source.expert.id}`;
+    if (source.kind === "published") return `published:${source.expert.id}`;
     return `market:${source.expert.id}`;
   }, [source]);
   const listPrompts = useMemo(
@@ -381,6 +384,14 @@ export default function CreateFromExpertDrawer({
       source.kind === "market"
         ? marketExpertsApi
             .get(source.expert.id)
+            .then<ExpertDetail>((detail) => ({
+              ...detail,
+              file_contents: detail.file_contents ?? {},
+              quick_prompts: normalizeQuickPrompts(detail.quick_prompts),
+            }))
+        : source.kind === "published"
+        ? mobileV2Api
+            .getPublished(source.expert.id)
             .then<ExpertDetail>((detail) => ({
               ...detail,
               file_contents: detail.file_contents ?? {},
@@ -591,6 +602,17 @@ export default function CreateFromExpertDrawer({
           ...payload,
           ...mobileProfile,
         });
+      } else if (source.kind === "published") {
+        const created = await mobileV2Api.installPublished(source.expert.id, {
+          ...payload,
+          ...mobileProfile,
+        });
+        body = {
+          agent_id: created.agent_id,
+          name: created.name,
+          hub_skill_errors: created.hub_skill_errors,
+          copy_skill_errors: created.copy_skill_errors,
+        };
       } else {
         const created = await marketExpertsApi.install(source.expert.id, {
           ...payload,
